@@ -2,6 +2,15 @@
 
 All notable changes to **PrasaTek NetLab** by **PrasaTek System Solutions** are documented in this file.
 
+## [2.2.0] - 2026-12-17
+
+### Added — Production Admin & Super Admin Management System
+- **Custom-Claim Role Authentication**: Unified sign-in flow refreshes Firebase ID tokens (`getIdTokenResult(true)`), enforces `admin === true` and `superAdmin === true` Custom Claims, and automatically routes admins/super-admins to `/admin` and students to `/`.
+- **First Super Admin Bootstrap CLI (`scripts/create-super-admin.js`)**: Idempotent Firebase Admin SDK script granting initial `{ admin: true, superAdmin: true }` claims on an existing Firebase Auth account with `system/bootstrap` duplication protection.
+- **Full Admin & Super Admin Dashboard (`src/components/admin/`)**: 12 protected routes (`/admin`, `/admin/users`, `/admin/roles`, `/admin/courses`, `/admin/lessons`, `/admin/quizzes`, `/admin/students`, `/admin/certificates`, `/admin/announcements`, `/admin/reports`, `/admin/audit-logs`, `/admin/settings`).
+- **Server-Side Admin API (`server.ts`, `src/server/firebaseAdmin.ts`)**: Express + Vite server providing ID token & claim-verified user management, role assignment, account enable/disable/deletion, server-graded managed quizzes (`/quizKeys` answer protection), and immutable `/auditLogs`.
+- **Student Dashboard Announcements & Runtime Settings**: Live Super Admin announcements banner and maintenance/registration runtime controls synced via Firestore.
+
 ## [2.1.0] - 2026-12-17
 
 ### Fixed — Firebase, Firestore & Security Rules

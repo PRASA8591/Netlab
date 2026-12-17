@@ -10,6 +10,7 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   createEmptyLearningProgress,
+  type AuthClaims,
   type LanguageCode,
   type LearningProgress,
   type UserProfile,
@@ -44,6 +45,8 @@ export function buildUserProfilePayload(
     displayName: displayName.trim() || email.split('@')[0] || 'Network Engineer',
     role: 'student',
     preferredLanguage,
+    disabled: false,
+    projectCount: 0,
     learningProgress: createEmptyLearningProgress(),
   };
 }
@@ -53,7 +56,10 @@ function normalizeUserProfile(raw: Record<string, unknown>, fallbackUser?: User)
   const rawProg = (raw.learningProgress as Partial<LearningProgress> | undefined) || {};
   const roleVal = raw.role as UserRole | undefined;
   const validRole: UserRole =
-    roleVal === 'admin' || roleVal === 'instructor' || roleVal === 'student'
+    roleVal === 'super_admin' ||
+    roleVal === 'admin' ||
+    roleVal === 'instructor' ||
+    roleVal === 'student'
       ? roleVal
       : 'student';
 
@@ -65,6 +71,8 @@ function normalizeUserProfile(raw: Record<string, unknown>, fallbackUser?: User)
     email: String(raw.email || fallbackUser?.email || ''),
     role: validRole,
     preferredLanguage: raw.preferredLanguage === 'si' ? 'si' : 'en',
+    disabled: Boolean(raw.disabled),
+    projectCount: typeof raw.projectCount === 'number' ? raw.projectCount : 0,
     learningProgress: {
       completedLessons: Array.isArray(rawProg.completedLessons) ? rawProg.completedLessons : [],
       completedCourses: Array.isArray(rawProg.completedCourses) ? rawProg.completedCourses : [],
@@ -82,6 +90,7 @@ function normalizeUserProfile(raw: Record<string, unknown>, fallbackUser?: User)
     },
     createdAt: timestampToMillis(raw.createdAt, Date.now()),
     updatedAt: timestampToMillis(raw.updatedAt, Date.now()),
+    lastLoginAt: raw.lastLoginAt ? timestampToMillis(raw.lastLoginAt, Date.now()) : undefined,
   };
 }
 
@@ -94,7 +103,8 @@ function normalizeUserProfile(raw: Record<string, unknown>, fallbackUser?: User)
 export async function ensureUserProfile(
   user: User,
   preferredLanguage: LanguageCode = 'en',
-  overrideDisplayName?: string
+  overrideDisplayName?: string,
+  options?: { recordLogin?: boolean }
 ): Promise<UserProfile> {
   const existingTask = inFlightProfileSync.get(user.uid);
   if (existingTask) {
@@ -112,13 +122,16 @@ export async function ensureUserProfile(
         const raw = snap.data() as Record<string, unknown>;
         const normalized = normalizeUserProfile(raw, authedUser);
 
-        // Safely backfill only missing metadata without ever modifying `role`
+        // Safely backfill only missing metadata without ever modifying `role` or `disabled`
         const repairPatch: Record<string, unknown> = {};
         if (!raw.uid) repairPatch.uid = authedUser.uid;
         if (!raw.email && authedUser.email) repairPatch.email = authedUser.email;
         if (!raw.displayName && (overrideDisplayName || authedUser.displayName)) {
           repairPatch.displayName =
             overrideDisplayName?.trim() || authedUser.displayName || normalized.displayName;
+        }
+        if (options?.recordLogin) {
+          repairPatch.lastLoginAt = serverTimestamp();
         }
         if (Object.keys(repairPatch).length > 0) {
           repairPatch.uid = authedUser.uid;
@@ -129,6 +142,7 @@ export async function ensureUserProfile(
             displayName: String(repairPatch.displayName || normalized.displayName),
             email: String(repairPatch.email || normalized.email),
             updatedAt: Date.now(),
+            lastLoginAt: options?.recordLogin ? Date.now() : normalized.lastLoginAt,
           };
         }
         return normalized;
@@ -147,12 +161,14 @@ export async function ensureUserProfile(
           ...payload,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
         })
       );
       return {
         ...payload,
         createdAt: Date.now(),
         updatedAt: Date.now(),
+        lastLoginAt: Date.now(),
       };
     } catch (err) {
       throw handleFirestoreError(err, OperationType.WRITE, path, preferredLanguage);
@@ -169,18 +185,39 @@ export async function ensureUserProfile(
   }
 }
 
+export function extractAuthClaimsFromMap(claims: Record<string, unknown> | undefined): AuthClaims {
+  const isSuperAdmin = claims?.superAdmin === true;
+  const isAdmin = isSuperAdmin || claims?.admin === true;
+  return {
+    isAdmin,
+    isSuperAdmin,
+    effectiveRole: isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'student',
+  };
+}
+
 /**
- * Strictly checks Firebase Auth Custom Claims (`admin === true`) to match
- * Firestore Security Rules `request.auth.token.admin == true`.
+ * Retrieves and optionally force-refreshes the Firebase ID Token to verify
+ * Custom Claims (`admin === true` or `superAdmin === true`).
+ * Never trusts localStorage or client-editable Firestore fields.
  */
-export async function checkIsAdmin(user: User | null): Promise<boolean> {
-  if (!user) return false;
-  try {
-    const tokenResult = await user.getIdTokenResult();
-    return tokenResult.claims?.admin === true;
-  } catch {
-    return false;
+export async function resolveAuthClaims(
+  user: User | null,
+  forceRefresh = false
+): Promise<AuthClaims> {
+  if (!user) {
+    return { isAdmin: false, isSuperAdmin: false, effectiveRole: 'student' };
   }
+  try {
+    const tokenResult = await user.getIdTokenResult(forceRefresh);
+    return extractAuthClaimsFromMap(tokenResult.claims as Record<string, unknown>);
+  } catch {
+    return { isAdmin: false, isSuperAdmin: false, effectiveRole: 'student' };
+  }
+}
+
+export async function checkIsAdmin(user: User | null, forceRefresh = false): Promise<boolean> {
+  const claims = await resolveAuthClaims(user, forceRefresh);
+  return claims.isAdmin;
 }
 
 export async function registerWithEmail(
@@ -188,7 +225,7 @@ export async function registerWithEmail(
   password: string,
   displayName?: string,
   preferredLanguage: LanguageCode = 'en'
-): Promise<{ user: User; profile: UserProfile }> {
+): Promise<{ user: User; profile: UserProfile; claims: AuthClaims }> {
   const cleanEmail = email.trim();
   const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Network Engineer';
   const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
@@ -197,11 +234,15 @@ export async function registerWithEmail(
   await updateProfile(credential.user, { displayName: cleanName });
 
   // Deduplicated via inFlightProfileSync if onAuthStateChanged fires concurrently
-  const profile = await ensureUserProfile(credential.user, preferredLanguage, cleanName);
+  const [profile, claims] = await Promise.all([
+    ensureUserProfile(credential.user, preferredLanguage, cleanName, { recordLogin: true }),
+    resolveAuthClaims(credential.user, true),
+  ]);
 
   return {
     user: credential.user,
     profile,
+    claims,
   };
 }
 
@@ -209,10 +250,14 @@ export async function loginWithEmail(
   email: string,
   password: string,
   preferredLanguage: LanguageCode = 'en'
-): Promise<{ user: User; profile: UserProfile }> {
+): Promise<{ user: User; profile: UserProfile; claims: AuthClaims }> {
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-  const profile = await ensureUserProfile(credential.user, preferredLanguage);
-  return { user: credential.user, profile };
+  // Refresh ID token immediately so newly-granted Custom Claims take effect on login
+  const [claims, profile] = await Promise.all([
+    resolveAuthClaims(credential.user, true),
+    ensureUserProfile(credential.user, preferredLanguage, undefined, { recordLogin: true }),
+  ]);
+  return { user: credential.user, profile, claims };
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {

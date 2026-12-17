@@ -14,11 +14,12 @@ import { UI_TRANSLATIONS } from '../i18n/translations';
 import type { LanguageCode } from '../types/academy';
 
 interface NavbarProps {
-  currentView: 'dashboard' | 'academy' | 'workspace';
-  onNavigate: (view: 'dashboard' | 'academy' | 'workspace') => void;
+  currentView: 'dashboard' | 'academy' | 'workspace' | 'admin';
+  onNavigate: (view: 'dashboard' | 'academy' | 'workspace' | 'admin') => void;
   hasActiveProject: boolean;
   user: User | null;
   isAdmin?: boolean;
+  isSuperAdmin?: boolean;
   lang: LanguageCode;
   onToggleLang: (lang: LanguageCode) => void;
   theme: 'dark' | 'light';
@@ -36,6 +37,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   hasActiveProject,
   user,
   isAdmin = false,
+  isSuperAdmin = false,
   lang,
   onToggleLang,
   theme,
@@ -116,14 +118,18 @@ export const Navbar: React.FC<NavbarProps> = ({
           <span>{t.tools}</span>
         </button>
 
-        {isAdmin && onOpenAdmin && (
+        {isAdmin && (
           <button
             type="button"
-            onClick={onOpenAdmin}
-            className="py-1 flex items-center gap-1 text-amber-500 hover:text-amber-400 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent"
+            onClick={() => (onOpenAdmin ? onOpenAdmin() : onNavigate('admin'))}
+            className={`py-1 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              currentView === 'admin'
+                ? 'border-amber-500 text-amber-500'
+                : 'border-transparent text-amber-500/90 hover:text-amber-400'
+            }`}
           >
             <Shield className="w-3.5 h-3.5" />
-            <span>{t.admin}</span>
+            <span>{isSuperAdmin ? 'Super Admin' : t.admin}</span>
           </button>
         )}
       </nav>

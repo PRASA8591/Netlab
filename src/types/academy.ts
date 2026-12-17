@@ -2,7 +2,27 @@ import type { TopologyState } from './network';
 
 export type LanguageCode = 'en' | 'si';
 
-export type UserRole = 'student' | 'instructor' | 'admin';
+export type UserRole = 'student' | 'instructor' | 'admin' | 'super_admin';
+
+export type AdminRouteSection =
+  | 'overview'
+  | 'users'
+  | 'courses'
+  | 'lessons'
+  | 'quizzes'
+  | 'students'
+  | 'certificates'
+  | 'announcements'
+  | 'reports'
+  | 'roles'
+  | 'audit-logs'
+  | 'settings';
+
+export interface AuthClaims {
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  effectiveRole: 'student' | 'admin' | 'super_admin';
+}
 
 export interface BilingualText {
   en: string;
@@ -30,8 +50,11 @@ export interface UserProfile {
   role: UserRole;
   preferredLanguage: LanguageCode;
   learningProgress: LearningProgress;
+  disabled?: boolean;
+  projectCount?: number;
   createdAt: number;
   updatedAt: number;
+  lastLoginAt?: number;
 }
 
 export type QuizQuestionType =
@@ -51,6 +74,133 @@ export interface QuizQuestion {
   acceptedAnswers?: string[];
   explanation: BilingualText;
   points: number;
+}
+
+export type PublicQuizQuestion = Omit<QuizQuestion, 'correctAnswer' | 'acceptedAnswers' | 'explanation'>;
+
+export interface QuizAnswerKeyEntry {
+  questionId: string;
+  type: QuizQuestionType;
+  correctAnswer: string | number;
+  acceptedAnswers?: string[];
+  explanation: BilingualText;
+  points: number;
+}
+
+export interface ManagedCourseRecord {
+  courseId: string;
+  level: number;
+  titleEn: string;
+  titleSi: string;
+  subtitleEn: string;
+  subtitleSi: string;
+  descriptionEn: string;
+  descriptionSi: string;
+  illustrationKind: LabDiagramKind;
+  illustrationUrl?: string;
+  prerequisites: string[];
+  estimatedHours: number;
+  passingScorePercent: number;
+  published: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface ManagedLessonRecord {
+  lessonId: string;
+  courseId: string;
+  order: number;
+  titleEn: string;
+  titleSi: string;
+  introEn: string;
+  introSi: string;
+  explanationEn: string;
+  explanationSi: string;
+  diagramKind: LabDiagramKind;
+  realWorldEn: string;
+  realWorldSi: string;
+  practicalExerciseEn: string;
+  practicalExerciseSi: string;
+  summaryEn: string;
+  summarySi: string;
+  keyTerms: Array<{ term: string; definitionEn: string; definitionSi: string }>;
+  published: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface ManagedQuizRecord {
+  quizId: string;
+  courseId: string;
+  lessonId?: string;
+  titleEn: string;
+  titleSi: string;
+  passingScorePercent: number;
+  timeLimitMinutes: number;
+  published: boolean;
+  questions: PublicQuizQuestion[];
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface ManagedQuizWithKeys extends ManagedQuizRecord {
+  answerKeys: Record<string, QuizAnswerKeyEntry>;
+}
+
+export interface AnnouncementRecord {
+  id: string;
+  titleEn: string;
+  titleSi: string;
+  bodyEn: string;
+  bodySi: string;
+  severity: 'info' | 'important' | 'maintenance';
+  published: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  createdBy: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorUid: string;
+  actorEmail?: string;
+  action: string;
+  target: string;
+  details?: string;
+  timestamp: number;
+}
+
+export interface SystemSettingsRecord {
+  maintenanceMode: boolean;
+  allowNewRegistrations: boolean;
+  requireEmailVerificationForCerts: boolean;
+  defaultLanguage: LanguageCode;
+  maxGuestMigrationBatch: number;
+  platformNoticeEn: string;
+  platformNoticeSi: string;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface AdminUserSummary {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  claims: {
+    admin: boolean;
+    superAdmin: boolean;
+  };
+  disabled: boolean;
+  preferredLanguage: LanguageCode;
+  projectCount: number;
+  completedLessonsCount: number;
+  completedCoursesCount: number;
+  totalPoints: number;
+  createdAt: number;
+  lastSignInTime?: number;
+  learningProgress?: LearningProgress;
 }
 
 export type LabDiagramKind =
@@ -130,6 +280,9 @@ export interface CourseLevel {
   passingScorePercent: number;
   published: boolean;
   certificateTitle: BilingualText;
+  prerequisites?: string[];
+  illustrationKind?: LabDiagramKind;
+  illustrationUrl?: string;
   lessons: Lesson[];
 }
 

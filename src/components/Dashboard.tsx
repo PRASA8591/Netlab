@@ -19,13 +19,19 @@ import {
   X,
   AlertCircle,
   Loader2,
+  Megaphone,
   Search,
+  ShieldAlert,
   WifiOff,
 } from 'lucide-react';
 import { UI_TRANSLATIONS } from '../i18n/translations';
 import { STARTER_TEMPLATES } from '../models/starterTopologies';
 import type { GuestMigrationItemStatus } from '../services/projectService';
-import type { LanguageCode } from '../types/academy';
+import type {
+  AnnouncementRecord,
+  LanguageCode,
+  SystemSettingsRecord,
+} from '../types/academy';
 import type { NetLabProject } from '../types/network';
 
 interface DashboardProps {
@@ -37,6 +43,8 @@ interface DashboardProps {
   guestProjects: NetLabProject[];
   loadingCloud: boolean;
   cloudError: string | null;
+  announcements?: AnnouncementRecord[];
+  systemSettings?: SystemSettingsRecord;
   onRetryCloudSync: () => void;
   onOpenAcademy: () => void;
   onCreateProject: (name: string, description: string, templateId: string) => Promise<void>;
@@ -61,6 +69,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   guestProjects,
   loadingCloud,
   cloudError,
+  announcements = [],
+  systemSettings,
   onRetryCloudSync,
   onOpenAcademy,
   onCreateProject,
@@ -247,6 +257,61 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
             <span>{t.offlineBanner}</span>
           </div>
+        )}
+
+        {systemSettings?.maintenanceMode && (
+          <div className="flex items-start gap-2.5 p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-300">
+            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-[var(--nl-text-primary)]">
+                {lang === 'si' ? 'පද්ධති නඩත්තු දැනුම්දීම' : 'Scheduled Platform Maintenance'}
+              </div>
+              <p className="mt-0.5 text-[var(--nl-text-secondary)]">
+                {(lang === 'si'
+                  ? systemSettings.platformNoticeSi || systemSettings.platformNoticeEn
+                  : systemSettings.platformNoticeEn) ||
+                  (lang === 'si'
+                    ? 'PrasaTek NetLab හි පද්ධති නඩත්තු කටයුතු සිදුවෙමින් පවතී.'
+                    : 'Maintenance is active. Local simulator work remains available.')}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {announcements.length > 0 && (
+          <section className="space-y-2.5" aria-label="Platform Announcements">
+            {announcements.slice(0, 3).map((ann) => (
+              <div
+                key={ann.id}
+                className={`p-4 rounded-xl border flex items-start gap-3 ${
+                  ann.severity === 'maintenance'
+                    ? 'bg-amber-500/10 border-amber-500/35'
+                    : ann.severity === 'important'
+                    ? 'bg-sky-500/10 border-sky-500/35'
+                    : 'bg-[var(--nl-bg-surface)] border-[var(--nl-border)]'
+                }`}
+              >
+                <Megaphone
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    ann.severity === 'maintenance' ? 'text-amber-400' : 'text-sky-400'
+                  }`}
+                />
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[var(--nl-text-primary)]">
+                      {lang === 'si' ? ann.titleSi || ann.titleEn : ann.titleEn}
+                    </span>
+                    <span className="text-[11px] font-mono text-[var(--nl-text-muted)]">
+                      {new Date(ann.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <p className="text-[var(--nl-text-secondary)] mt-1 leading-relaxed">
+                    {lang === 'si' ? ann.bodySi || ann.bodyEn : ann.bodyEn}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </section>
         )}
 
         {/* Account & Migration Notice */}

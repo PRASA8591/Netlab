@@ -15,19 +15,30 @@ import {
 } from 'lucide-react';
 import { getLessonById, searchAcademyLessons } from '../../data/curriculum';
 import { UI_TRANSLATIONS, pickText } from '../../i18n/translations';
+import type { ServerQuizGradeResponse } from '../../services/adminService';
 import type {
   CertificateRecord,
   CourseLevel,
   LanguageCode,
   LearningProgress,
   Lesson,
+  ManagedQuizRecord,
+  QuizAttempt,
 } from '../../types/academy';
+import { QuizRunner } from './QuizRunner';
 
 interface AcademyHomeProps {
   courses: CourseLevel[];
   lang: LanguageCode;
+  uid?: string;
   progress: LearningProgress;
   certificates: CertificateRecord[];
+  managedQuizzes?: ManagedQuizRecord[];
+  onServerGradeQuiz?: (
+    quizId: string,
+    answers: Record<string, string | number>
+  ) => Promise<ServerQuizGradeResponse>;
+  onQuizAttempt?: (attempt: QuizAttempt) => void;
   onOpenLesson: (lessonId: string) => void;
   onLaunchLab: (lesson: Lesson) => void;
   onClaimCertificate: (course: CourseLevel) => void;
@@ -37,13 +48,18 @@ interface AcademyHomeProps {
 export const AcademyHome: React.FC<AcademyHomeProps> = ({
   courses,
   lang,
+  uid = 'guest',
   progress,
   certificates,
+  managedQuizzes = [],
+  onServerGradeQuiz,
+  onQuizAttempt,
   onOpenLesson,
   onLaunchLab,
   onClaimCertificate,
   onViewCertificate,
 }) => {
+  const [activeCourseQuiz, setActiveCourseQuiz] = useState<ManagedQuizRecord | null>(null);
   const t = UI_TRANSLATIONS[lang].academy;
   const [tab, setTab] = useState<'courses' | 'bookmarks' | 'notes' | 'certificates'>('courses');
   const [searchQuery, setSearchQuery] = useState('');
@@ -426,6 +442,70 @@ export const AcademyHome: React.FC<AcademyHomeProps> = ({
                           );
                         })}
                       </div>
+
+                      {course.prerequisites && course.prerequisites.length > 0 && (
+                        <div className="text-[11px] text-[var(--nl-text-muted)]">
+                          {lang === 'si' ? 'පූර්ව අවශ්‍යතා:' : 'Prerequisites:'}{' '}
+                          <span className="font-mono">{course.prerequisites.join(', ')}</span>
+                        </div>
+                      )}
+
+                      {managedQuizzes
+                        .filter((mq) => mq.courseId === course.id && !mq.lessonId)
+                        .map((mq) => (
+                          <div
+                            key={mq.quizId}
+                            className="p-3 rounded-lg bg-[var(--nl-bg-surface)] border border-sky-500/30 flex items-center justify-between gap-3"
+                          >
+                            <div className="text-xs">
+                              <div className="font-semibold text-[var(--nl-text-primary)]">
+                                {lang === 'si' ? mq.titleSi || mq.titleEn : mq.titleEn}
+                              </div>
+                              <div className="text-[11px] text-[var(--nl-text-muted)]">
+                                {mq.questions.length} Questions · {mq.passingScorePercent}% pass
+                                {mq.timeLimitMinutes > 0 ? ` · ${mq.timeLimitMinutes} min` : ''}
+                              </div>
+                            </div>
+                            {onServerGradeQuiz && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveCourseQuiz((curr) =>
+                                    curr?.quizId === mq.quizId ? null : mq
+                                  )
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium shrink-0"
+                              >
+                                {activeCourseQuiz?.quizId === mq.quizId
+                                  ? lang === 'si'
+                                    ? 'වසන්න'
+                                    : 'Close Quiz'
+                                  : lang === 'si'
+                                  ? 'ඇගයීම අරඹන්න'
+                                  : 'Take Assessment'}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+
+                      {activeCourseQuiz &&
+                        activeCourseQuiz.courseId === course.id &&
+                        onServerGradeQuiz && (
+                          <div className="p-4 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]">
+                            <QuizRunner
+                              key={activeCourseQuiz.quizId}
+                              courseId={course.id}
+                              uid={uid}
+                              questions={activeCourseQuiz.questions}
+                              passingScorePercent={activeCourseQuiz.passingScorePercent}
+                              timeLimitMinutes={activeCourseQuiz.timeLimitMinutes}
+                              managedQuizId={activeCourseQuiz.quizId}
+                              onServerGrade={onServerGradeQuiz}
+                              onAttemptCompleted={onQuizAttempt}
+                              lang={lang}
+                            />
+                          </div>
+                        )}
 
                       <div className="pt-2 border-t border-[var(--nl-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="text-[var(--nl-text-muted)]">

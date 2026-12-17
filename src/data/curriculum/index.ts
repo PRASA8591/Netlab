@@ -1,5 +1,11 @@
 import type { CourseMetadataOverride } from '../../services/academyService';
-import type { CourseLevel, LanguageCode, Lesson } from '../../types/academy';
+import type {
+  CourseLevel,
+  LanguageCode,
+  Lesson,
+  ManagedCourseRecord,
+  ManagedLessonRecord,
+} from '../../types/academy';
 import { LEVEL_1_COURSE } from './level1';
 import { LEVEL_2_COURSE } from './level2';
 import { LEVEL_3_COURSE } from './level3';
@@ -25,6 +31,170 @@ export const ACADEMY_COURSES: CourseLevel[] = [
 ];
 
 export const ALL_LESSONS: Lesson[] = ACADEMY_COURSES.flatMap((c) => c.lessons);
+
+function managedLessonToLesson(ml: ManagedLessonRecord, courseLevel: number, existing?: Lesson): Lesson {
+  return {
+    id: ml.lessonId,
+    courseId: ml.courseId,
+    order: ml.order,
+    level: courseLevel,
+    title: {
+      en: ml.titleEn || existing?.title.en || 'Untitled Lesson',
+      si: ml.titleSi || existing?.title.si || ml.titleEn || 'මාතෘකාවක් නැති පාඩම',
+    },
+    objectives: existing?.objectives || [
+      { en: 'Understand core lesson concepts', si: 'මූලික පාඩම් සංකල්ප අවබෝධ කර ගන්න' },
+      { en: 'Apply configuration in topology labs', si: 'ජාල සැලසුම් තුළ වින්‍යාසය යොදන්න' },
+      { en: 'Verify knowledge with assessment', si: 'ඇගයීම මගින් දැනුම තහවුරු කර ගන්න' },
+    ],
+    intro: {
+      en: ml.introEn || existing?.intro.en || '',
+      si: ml.introSi || existing?.intro.si || ml.introEn || '',
+    },
+    explanationEn: ml.explanationEn || existing?.explanationEn || '',
+    explanationSi: ml.explanationSi || existing?.explanationSi || ml.explanationEn || '',
+    diagramKind: ml.diagramKind || existing?.diagramKind || 'fundamentals-lan',
+    diagramCaption: existing?.diagramCaption || {
+      en: `${ml.titleEn || 'Lesson'} Architecture Diagram`,
+      si: `${ml.titleSi || ml.titleEn || 'පාඩම'} ජාල සැලසුම් සටහන`,
+    },
+    realWorldExample: {
+      en: ml.realWorldEn || existing?.realWorldExample.en || '',
+      si: ml.realWorldSi || existing?.realWorldExample.si || ml.realWorldEn || '',
+    },
+    technicalExample: existing?.technicalExample || {
+      en: 'Use PrasaTek CLI or interface inspector to verify addressing and reachability.',
+      si: 'IP ලිපින හා සම්බන්ධතාවය පරීක්ෂා කිරීමට PrasaTek CLI භාවිතා කරන්න.',
+    },
+    practicalDemo: {
+      en: ml.practicalExerciseEn || existing?.practicalDemo.en || '',
+      si: ml.practicalExerciseSi || existing?.practicalDemo.si || ml.practicalExerciseEn || '',
+    },
+    keyTerms:
+      ml.keyTerms && ml.keyTerms.length > 0
+        ? ml.keyTerms.map((k) => ({
+            term: k.term,
+            definition: { en: k.definitionEn, si: k.definitionSi || k.definitionEn },
+          }))
+        : existing?.keyTerms || [],
+    summary: {
+      en: ml.summaryEn || existing?.summary.en || '',
+      si: ml.summarySi || existing?.summary.si || ml.summaryEn || '',
+    },
+    knowledgeCheck: existing?.knowledgeCheck || {
+      id: `${ml.lessonId}-kc`,
+      type: 'true-false',
+      prompt: {
+        en: 'Review the key terms above before proceeding to the lesson assessment.',
+        si: 'පාඩම් ඇගයීමට පෙර ඉහත ප්‍රධාන පද සමාලෝචනය කරන්න.',
+      },
+      options: [
+        { en: 'Ready to continue', si: 'ඉදිරියට යාමට සූදානම්' },
+        { en: 'Need another review', si: 'නැවත සමාලෝචනය අවශ්‍යයි' },
+      ],
+      correctAnswer: 0,
+      explanation: {
+        en: 'Proceed to the quiz or practical lab below when ready.',
+        si: 'සූදානම් වූ පසු පහත ප්‍රශ්නාවලිය වෙත යන්න.',
+      },
+      points: 10,
+    },
+    quiz: existing?.quiz || [],
+    lab: existing?.lab,
+  };
+}
+
+export function mergeAcademyCatalog(
+  baseCourses: CourseLevel[],
+  managedCourses: ManagedCourseRecord[],
+  managedLessons: ManagedLessonRecord[],
+  includeUnpublished = false
+): CourseLevel[] {
+  const courseMap = new Map<string, CourseLevel>();
+
+  for (const c of baseCourses) {
+    courseMap.set(c.id, { ...c, lessons: [...c.lessons] });
+  }
+
+  for (const mc of managedCourses) {
+    const existing = courseMap.get(mc.courseId);
+    if (existing) {
+      courseMap.set(mc.courseId, {
+        ...existing,
+        level: mc.level || existing.level,
+        title: {
+          en: mc.titleEn || existing.title.en,
+          si: mc.titleSi || existing.title.si,
+        },
+        subtitle: {
+          en: mc.subtitleEn || existing.subtitle.en,
+          si: mc.subtitleSi || existing.subtitle.si,
+        },
+        description: {
+          en: mc.descriptionEn || existing.description.en,
+          si: mc.descriptionSi || existing.description.si,
+        },
+        estimatedHours: mc.estimatedHours || existing.estimatedHours,
+        passingScorePercent: mc.passingScorePercent || existing.passingScorePercent,
+        published: mc.published,
+        prerequisites: mc.prerequisites,
+        illustrationKind: mc.illustrationKind || existing.illustrationKind,
+        illustrationUrl: mc.illustrationUrl || existing.illustrationUrl,
+      });
+    } else {
+      courseMap.set(mc.courseId, {
+        id: mc.courseId,
+        level: mc.level || courseMap.size + 1,
+        title: { en: mc.titleEn || mc.courseId, si: mc.titleSi || mc.titleEn || mc.courseId },
+        subtitle: {
+          en: mc.subtitleEn || 'Custom Academy Module',
+          si: mc.subtitleSi || mc.subtitleEn || 'අභිරුචි ඇකඩමි මට්ටම',
+        },
+        description: {
+          en: mc.descriptionEn || '',
+          si: mc.descriptionSi || mc.descriptionEn || '',
+        },
+        estimatedHours: mc.estimatedHours || 2,
+        passingScorePercent: mc.passingScorePercent || 70,
+        published: mc.published,
+        certificateTitle: {
+          en: `PrasaTek NetLab — ${mc.titleEn || mc.courseId}`,
+          si: `PrasaTek NetLab — ${mc.titleSi || mc.titleEn || mc.courseId}`,
+        },
+        prerequisites: mc.prerequisites || [],
+        illustrationKind: mc.illustrationKind || 'fundamentals-lan',
+        illustrationUrl: mc.illustrationUrl,
+        lessons: [],
+      });
+    }
+  }
+
+  for (const ml of managedLessons) {
+    const parent = courseMap.get(ml.courseId);
+    if (!parent) continue;
+    const idx = parent.lessons.findIndex((l) => l.id === ml.lessonId);
+    if (!ml.published && !includeUnpublished) {
+      if (idx >= 0) {
+        parent.lessons.splice(idx, 1);
+      }
+      continue;
+    }
+    const existing = idx >= 0 ? parent.lessons[idx] : undefined;
+    const mergedLesson = managedLessonToLesson(ml, parent.level, existing);
+    if (idx >= 0) {
+      parent.lessons[idx] = mergedLesson;
+    } else {
+      parent.lessons.push(mergedLesson);
+    }
+  }
+
+  return Array.from(courseMap.values())
+    .map((c) => ({
+      ...c,
+      lessons: [...c.lessons].sort((a, b) => a.order - b.order),
+    }))
+    .sort((a, b) => a.level - b.level);
+}
 
 export function applyCourseOverrides(
   courses: CourseLevel[],

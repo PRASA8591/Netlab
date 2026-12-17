@@ -15,11 +15,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import { UI_TRANSLATIONS, pickText } from '../../i18n/translations';
+import type { ServerQuizGradeResponse } from '../../services/adminService';
 import type {
   CourseLevel,
   LanguageCode,
   LearningProgress,
   Lesson,
+  ManagedQuizRecord,
   QuizAttempt,
 } from '../../types/academy';
 import { LessonDiagram } from './LessonDiagram';
@@ -39,6 +41,11 @@ interface LessonViewProps {
   onToggleBookmark: (lessonId: string) => void;
   onSaveNote: (lessonId: string, note: string) => void;
   onMarkLessonComplete: (lessonId: string) => void;
+  managedQuiz?: ManagedQuizRecord;
+  onServerGradeQuiz?: (
+    quizId: string,
+    answers: Record<string, string | number>
+  ) => Promise<ServerQuizGradeResponse>;
   onQuizAttempt: (attempt: QuizAttempt) => void;
   onLaunchLab: (lesson: Lesson) => void;
 }
@@ -81,6 +88,8 @@ export const LessonView: React.FC<LessonViewProps> = ({
   onToggleBookmark,
   onSaveNote,
   onMarkLessonComplete,
+  managedQuiz,
+  onServerGradeQuiz,
   onQuizAttempt,
   onLaunchLab,
 }) => {
@@ -363,18 +372,34 @@ export const LessonView: React.FC<LessonViewProps> = ({
         {/* 12. Lesson Quiz */}
         <section className="p-5 rounded-xl bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-3">
           <h2 className="text-sm font-semibold text-[var(--nl-text-primary)]">
-            {t.lessonQuiz}
+            {managedQuiz ? (lang === 'si' ? managedQuiz.titleSi || managedQuiz.titleEn : managedQuiz.titleEn) : t.lessonQuiz}
           </h2>
-          <QuizRunner
-            key={`${lesson.id}-quiz`}
-            courseId={course.id}
-            lessonId={lesson.id}
-            uid={uid}
-            questions={lesson.quiz}
-            passingScorePercent={course.passingScorePercent}
-            lang={lang}
-            onAttemptCompleted={onQuizAttempt}
-          />
+          {managedQuiz && managedQuiz.questions.length > 0 && onServerGradeQuiz ? (
+            <QuizRunner
+              key={`${lesson.id}-managed-${managedQuiz.quizId}`}
+              courseId={course.id}
+              lessonId={lesson.id}
+              uid={uid}
+              questions={managedQuiz.questions}
+              passingScorePercent={managedQuiz.passingScorePercent || course.passingScorePercent}
+              timeLimitMinutes={managedQuiz.timeLimitMinutes}
+              managedQuizId={managedQuiz.quizId}
+              onServerGrade={onServerGradeQuiz}
+              lang={lang}
+              onAttemptCompleted={onQuizAttempt}
+            />
+          ) : (
+            <QuizRunner
+              key={`${lesson.id}-quiz`}
+              courseId={course.id}
+              lessonId={lesson.id}
+              uid={uid}
+              questions={lesson.quiz}
+              passingScorePercent={course.passingScorePercent}
+              lang={lang}
+              onAttemptCompleted={onQuizAttempt}
+            />
+          )}
         </section>
 
         {/* 15. Personal Notes Editor */}

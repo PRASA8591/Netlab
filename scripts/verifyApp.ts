@@ -295,4 +295,136 @@ test('simulatePing runs end-to-end across fixed L3 Gateway lab', () => {
   assert.equal(simulatePing(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections).success, true);
 });
 
+// 5. Admin & Super Admin Security, Custom Claims, Route Guards & Bootstrap Checks
+import { mergeAcademyCatalog } from '../src/data/curriculum';
+import { extractAuthClaimsFromMap } from '../src/services/authService';
+import {
+  adminSectionToPath,
+  guardAdminRoute,
+  parseAppRoute,
+} from '../src/utils/adminRoutes';
+
+test('extractAuthClaimsFromMap strictly enforces server Custom Claims', () => {
+  assert.deepEqual(extractAuthClaimsFromMap(undefined), {
+    isAdmin: false,
+    isSuperAdmin: false,
+    effectiveRole: 'student',
+  });
+  assert.deepEqual(extractAuthClaimsFromMap({ admin: true }), {
+    isAdmin: true,
+    isSuperAdmin: false,
+    effectiveRole: 'admin',
+  });
+  assert.deepEqual(extractAuthClaimsFromMap({ superAdmin: true }), {
+    isAdmin: true,
+    isSuperAdmin: true,
+    effectiveRole: 'super_admin',
+  });
+  assert.deepEqual(extractAuthClaimsFromMap({ role: 'super_admin' }), {
+    isAdmin: false,
+    isSuperAdmin: false,
+    effectiveRole: 'student',
+  });
+});
+
+test('Protected /admin route parser & RBAC guard block students and restrict Super Admin sections', () => {
+  assert.deepEqual(parseAppRoute('/admin'), { view: 'admin', adminSection: 'overview' });
+  assert.deepEqual(parseAppRoute('/admin/users'), { view: 'admin', adminSection: 'users' });
+  assert.deepEqual(parseAppRoute('/admin/audit-logs'), {
+    view: 'admin',
+    adminSection: 'audit-logs',
+  });
+
+  const studentClaims = extractAuthClaimsFromMap({});
+  const adminClaims = extractAuthClaimsFromMap({ admin: true });
+  const superClaims = extractAuthClaimsFromMap({ admin: true, superAdmin: true });
+
+  assert.equal(guardAdminRoute('overview', studentClaims).allowed, false);
+  assert.equal(guardAdminRoute('overview', studentClaims).fallbackView, 'dashboard');
+  assert.equal(guardAdminRoute('users', adminClaims).allowed, true);
+  assert.equal(guardAdminRoute('roles', adminClaims).allowed, false);
+  assert.equal(guardAdminRoute('audit-logs', adminClaims).allowed, false);
+  assert.equal(guardAdminRoute('settings', adminClaims).allowed, false);
+  assert.equal(guardAdminRoute('roles', superClaims).allowed, true);
+  assert.equal(guardAdminRoute('audit-logs', superClaims).allowed, true);
+  assert.equal(guardAdminRoute('settings', superClaims).allowed, true);
+  assert.equal(adminSectionToPath('overview'), '/admin');
+  assert.equal(adminSectionToPath('quizzes'), '/admin/quizzes');
+});
+
+test('mergeAcademyCatalog preserves built-in 10 levels while merging admin courses & lessons', () => {
+  const merged = mergeAcademyCatalog(
+    ACADEMY_COURSES,
+    [
+      {
+        courseId: 'custom-l11',
+        level: 11,
+        titleEn: 'Cloud SDN Foundations',
+        titleSi: 'Cloud SDN මූලිකාංග',
+        subtitleEn: 'Modern SDN',
+        subtitleSi: 'SDN',
+        descriptionEn: 'Admin added course',
+        descriptionSi: 'පරිපාලක පාඨමාලාව',
+        illustrationKind: 'enterprise-campus',
+        prerequisites: ['level-10'],
+        estimatedHours: 4,
+        passingScorePercent: 75,
+        published: true,
+        updatedAt: Date.now(),
+      },
+    ],
+    [
+      {
+        lessonId: 'l11-01',
+        courseId: 'custom-l11',
+        order: 1,
+        titleEn: 'Control vs Data Plane',
+        titleSi: 'Control සහ Data Plane',
+        introEn: 'Intro',
+        introSi: 'හැඳින්වීම',
+        explanationEn: 'Explanation text',
+        explanationSi: 'පැහැදිලි කිරීම',
+        diagramKind: 'enterprise-campus',
+        realWorldEn: 'SD-WAN',
+        realWorldSi: 'SD-WAN',
+        practicalExerciseEn: 'Inspect flows',
+        practicalExerciseSi: 'පරීක්ෂා කරන්න',
+        summaryEn: 'Summary',
+        summarySi: 'සාරාංශය',
+        keyTerms: [],
+        published: true,
+        updatedAt: Date.now(),
+      },
+    ],
+    false
+  );
+  assert.equal(merged.length, 11);
+  assert.equal(merged[10].lessons.length, 1);
+  assert.equal(merged[10].lessons[0].title.en, 'Control vs Data Plane');
+});
+
+test('firestore.rules protects superAdmin, quizKeys, auditLogs, system/bootstrap, and self-escalation', () => {
+  const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.match(rules, /request\.auth\.token\.superAdmin\s*==\s*true/);
+  assert.match(rules, /match \/quizKeys\/\{quizId\}/);
+  assert.match(rules, /match \/announcements\/\{announcementId\}/);
+  assert.match(rules, /match \/auditLogs\/\{logId\}/);
+  assert.match(rules, /allow write:\s*if false;/);
+  assert.match(rules, /match \/system\/\{docId\}/);
+  assert.match(rules, /isValidUserSelfUpdate/);
+});
+
+test('Super Admin bootstrap script & Express Admin API server files exist with safety guards', () => {
+  const bootstrapSrc = fs.readFileSync(path.resolve('scripts/create-super-admin.js'), 'utf8');
+  assert.match(bootstrapSrc, /setCustomUserClaims/);
+  assert.match(bootstrapSrc, /superAdmin:\s*true/);
+  assert.match(bootstrapSrc, /collection\(['"]system['"]\)\.doc\(['"]bootstrap['"]\)/);
+
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.match(serverSrc, /\/api\/admin\/users\/:uid\/role/);
+  assert.match(serverSrc, /\/api\/quiz\/grade/);
+  assert.match(serverSrc, /requireSuperAdmin/);
+});
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+

@@ -6,16 +6,16 @@ import { Navbar } from './components/Navbar';
 import { ProfileModal } from './components/ProfileModal';
 import { Workspace } from './components/Workspace';
 import { AcademyHome } from './components/academy/AcademyHome';
-import { AdminPanelModal } from './components/academy/AdminPanelModal';
 import { CertificateModal } from './components/academy/CertificateModal';
 import { LessonView } from './components/academy/LessonView';
+import { AdminDashboard } from './components/admin/AdminDashboard';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
 import {
   ACADEMY_COURSES,
-  applyCourseOverrides,
   getAdjacentLessons,
   getLessonById,
+  mergeAcademyCatalog,
 } from './data/curriculum';
 import { validateLabTopology } from './engine/labValidator';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
@@ -24,7 +24,6 @@ import {
   generateVerificationCode,
   loadCloudCertificates,
   loadCloudQuizAttempts,
-  loadCourseOverrides,
   loadGuestCertificates,
   loadGuestLearningProgress,
   loadGuestQuizResults,
@@ -36,12 +35,22 @@ import {
   saveGuestQuizResult,
   syncCloudBookmark,
   syncCloudNote,
-  type CourseMetadataOverride,
 } from './services/academyService';
 import {
-  checkIsAdmin,
+  DEFAULT_SYSTEM_SETTINGS,
+  gradeManagedQuizOnServer,
+  loadAllManagedQuizzesAdmin,
+  loadAnnouncements,
+  loadManagedCourses,
+  loadManagedLessons,
+  loadPublishedManagedQuizzes,
+  loadSystemSettings,
+  type ServerQuizGradeResponse,
+} from './services/adminService';
+import {
   ensureUserProfile,
   logoutUser,
+  resolveAuthClaims,
   subscribeToAuth,
 } from './services/authService';
 import {
@@ -66,31 +75,60 @@ import {
 } from './services/projectService';
 import {
   createEmptyLearningProgress,
+  type AdminRouteSection,
+  type AnnouncementRecord,
+  type AuthClaims,
   type CertificateRecord,
   type CourseLevel,
   type LabValidationReport,
   type LanguageCode,
   type LearningProgress,
   type Lesson,
+  type ManagedCourseRecord,
+  type ManagedLessonRecord,
+  type ManagedQuizRecord,
+  type ManagedQuizWithKeys,
   type QuizAttempt,
   type SaveSyncStatus,
+  type SystemSettingsRecord,
   type UserProfile,
 } from './types/academy';
 import type { NetLabProject, ProjectShareEntry, TopologyState } from './types/network';
+import { adminSectionToPath, guardAdminRoute, parseAppRoute } from './utils/adminRoutes';
 
 const THEME_KEY = 'prasatek_netlab_theme';
 const LANG_KEY = 'prasatek_netlab_lang';
 
+const EMPTY_CLAIMS: AuthClaims = {
+  isAdmin: false,
+  isSuperAdmin: false,
+  effectiveRole: 'student',
+};
+
+function pushUrlPath(nextPath: string) {
+  if (typeof window === 'undefined') return;
+  if (window.location.pathname !== nextPath) {
+    window.history.pushState({}, '', nextPath);
+  }
+}
+
 export default function App() {
+  const initialRoute = useMemo(
+    () =>
+      parseAppRoute(
+        typeof window !== 'undefined' ? window.location.pathname : '/'
+      ),
+    []
+  );
+
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [authClaims, setAuthClaims] = useState<AuthClaims>(EMPTY_CLAIMS);
   const [authReady, setAuthReady] = useState(false);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [toolsModalOpen, setToolsModalOpen] = useState(false);
-  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [shareModalProject, setShareModalProject] = useState<NetLabProject | null>(null);
   const [userRev, setUserRev] = useState(0);
 
@@ -114,9 +152,13 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  const [currentView, setCurrentView] = useState<'dashboard' | 'academy' | 'workspace'>(
-    'dashboard'
+  const [currentView, setCurrentView] = useState<
+    'dashboard' | 'academy' | 'workspace' | 'admin'
+  >(initialRoute.view);
+  const [adminSection, setAdminSection] = useState<AdminRouteSection>(
+    initialRoute.adminSection
   );
+
   const [guestProjects, setGuestProjects] = useState<NetLabProject[]>(() => loadGuestProjects());
   const [cloudProjects, setCloudProjects] = useState<NetLabProject[]>([]);
   const [sharedProjects, setSharedProjects] = useState<NetLabProject[]>([]);
@@ -128,10 +170,16 @@ export default function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [migrationItems, setMigrationItems] = useState<GuestMigrationItemStatus[]>([]);
 
-  // Academy state
-  const [courseOverrides, setCourseOverrides] = useState<
-    Record<string, CourseMetadataOverride>
-  >({});
+  // Managed Academy, Announcements & System Settings state
+  const [managedCourses, setManagedCourses] = useState<ManagedCourseRecord[]>([]);
+  const [managedLessons, setManagedLessons] = useState<ManagedLessonRecord[]>([]);
+  const [publishedQuizzes, setPublishedQuizzes] = useState<ManagedQuizRecord[]>([]);
+  const [adminQuizzes, setAdminQuizzes] = useState<ManagedQuizWithKeys[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [systemSettings, setSystemSettings] = useState<SystemSettingsRecord>(
+    DEFAULT_SYSTEM_SETTINGS
+  );
+
   const [learningProgress, setLearningProgress] = useState<LearningProgress>(() =>
     loadGuestLearningProgress()
   );
@@ -145,9 +193,72 @@ export default function App() {
   const [viewingCertificate, setViewingCertificate] = useState<CertificateRecord | null>(null);
 
   const courses = useMemo(
-    () => applyCourseOverrides(ACADEMY_COURSES, courseOverrides),
-    [courseOverrides]
+    () =>
+      mergeAcademyCatalog(
+        ACADEMY_COURSES,
+        managedCourses,
+        managedLessons,
+        authClaims.isAdmin && currentView === 'admin'
+      ),
+    [managedCourses, managedLessons, authClaims.isAdmin, currentView]
   );
+
+  // Route navigation helper syncing SPA state & browser URL cleanly
+  const navigateToView = useCallback(
+    (view: 'dashboard' | 'academy' | 'workspace' | 'admin', section?: AdminRouteSection) => {
+      if (view === 'admin') {
+        const requested = section || adminSection || 'overview';
+        const guard = guardAdminRoute(requested, authClaims);
+        if (!guard.allowed && guard.fallbackView === 'dashboard') {
+          setCurrentView('dashboard');
+          pushUrlPath('/');
+          if (!user) setAuthModalOpen(true);
+          return;
+        }
+        setAdminSection(guard.resolvedSection);
+        setCurrentView('admin');
+        pushUrlPath(adminSectionToPath(guard.resolvedSection));
+        return;
+      }
+      setCurrentView(view);
+      if (view === 'dashboard') pushUrlPath('/');
+      if (view === 'academy') pushUrlPath('/academy');
+      if (view === 'workspace') pushUrlPath('/simulator');
+    },
+    [adminSection, authClaims, user]
+  );
+
+  // Handle browser back/forward navigation
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseAppRoute(window.location.pathname);
+      setCurrentView(parsed.view);
+      setAdminSection(parsed.adminSection);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Enforce protected Admin / Super Admin route guards whenever authReady or claims update
+  useEffect(() => {
+    if (!authReady) return;
+    if (currentView === 'admin') {
+      const guard = guardAdminRoute(adminSection, authClaims);
+      if (!guard.allowed) {
+        if (guard.fallbackView === 'dashboard') {
+          setCurrentView('dashboard');
+          pushUrlPath('/');
+          if (!user) setAuthModalOpen(true);
+        } else {
+          setAdminSection(guard.resolvedSection);
+          pushUrlPath(adminSectionToPath(guard.resolvedSection));
+        }
+      }
+    } else if (currentView === 'workspace' && !activeProject) {
+      setCurrentView('dashboard');
+      pushUrlPath('/');
+    }
+  }, [authReady, currentView, adminSection, authClaims, user, activeProject]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -163,17 +274,14 @@ export default function App() {
     }
   }, [theme]);
 
-  const handleChangeLanguage = useCallback(
-    (nextLang: LanguageCode) => {
-      setLang(nextLang);
-      try {
-        localStorage.setItem(LANG_KEY, nextLang);
-      } catch {
-        // Ignore storage error
-      }
-    },
-    []
-  );
+  const handleChangeLanguage = useCallback((nextLang: LanguageCode) => {
+    setLang(nextLang);
+    try {
+      localStorage.setItem(LANG_KEY, nextLang);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -189,26 +297,50 @@ export default function App() {
   const langRef = useRef<LanguageCode>(lang);
   langRef.current = lang;
 
-  const refreshCourseOverrides = useCallback(async (adminFlag = false) => {
-    const overrides = await loadCourseOverrides(adminFlag);
-    setCourseOverrides(overrides);
-  }, []);
+  const refreshAcademyCatalogAndSettings = useCallback(
+    async (adminFlag = false, currentUser: User | null = null) => {
+      const [mCourses, mLessons, pubQuizzes, anns, sysSettings, admQuizzes] = await Promise.all([
+        loadManagedCourses(adminFlag),
+        loadManagedLessons(adminFlag),
+        loadPublishedManagedQuizzes(),
+        loadAnnouncements(adminFlag),
+        loadSystemSettings(),
+        adminFlag && currentUser
+          ? loadAllManagedQuizzesAdmin(currentUser).catch(() => [] as ManagedQuizWithKeys[])
+          : Promise.resolve([] as ManagedQuizWithKeys[]),
+      ]);
+      setManagedCourses(mCourses);
+      setManagedLessons(mLessons);
+      setPublishedQuizzes(pubQuizzes);
+      setAnnouncements(anns);
+      setSystemSettings(sysSettings);
+      if (adminFlag) setAdminQuizzes(admQuizzes);
+    },
+    []
+  );
 
   useEffect(() => {
-    refreshCourseOverrides(isAdmin);
-  }, [refreshCourseOverrides, isAdmin]);
+    refreshAcademyCatalogAndSettings(authClaims.isAdmin, user);
+  }, [refreshAcademyCatalogAndSettings, authClaims.isAdmin, user]);
 
   const hydrateAccountData = useCallback(
-    async (firebaseUser: User, preloadedProfile?: UserProfile) => {
+    async (
+      firebaseUser: User,
+      preloadedProfile?: UserProfile,
+      preloadedClaims?: AuthClaims,
+      forceTokenRefresh = false
+    ): Promise<AuthClaims> => {
       const currentLang = langRef.current;
       setLoadingCloud(true);
       setCloudError(null);
       try {
-        const [profile, adminFlag, owned, shared, quizzes, certs] = await Promise.all([
+        const [profile, claims, owned, shared, quizzes, certs] = await Promise.all([
           preloadedProfile
             ? Promise.resolve(preloadedProfile)
             : ensureUserProfile(firebaseUser, currentLang),
-          checkIsAdmin(firebaseUser),
+          preloadedClaims
+            ? Promise.resolve(preloadedClaims)
+            : resolveAuthClaims(firebaseUser, forceTokenRefresh),
           loadCloudProjects(firebaseUser.uid),
           firebaseUser.email
             ? loadSharedWithMeProjects(firebaseUser.email).catch(() => [])
@@ -218,14 +350,16 @@ export default function App() {
         ]);
 
         setUserProfile(profile);
-        setIsAdmin(adminFlag);
+        setAuthClaims(claims);
         setCloudProjects(owned);
         setSharedProjects(shared.filter((s) => s.ownerId !== firebaseUser.uid));
         setLearningProgress(profile.learningProgress || createEmptyLearningProgress());
         setQuizAttempts(quizzes);
         setCertificates(certs);
+        return claims;
       } catch (err) {
         setCloudError(formatFirestoreError(err, currentLang));
+        return EMPTY_CLAIMS;
       } finally {
         setLoadingCloud(false);
       }
@@ -236,18 +370,21 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = subscribeToAuth((firebaseUser) => {
       setUser(firebaseUser);
-      setAuthReady(true);
       if (firebaseUser) {
-        hydrateAccountData(firebaseUser);
+        hydrateAccountData(firebaseUser, undefined, undefined, false).finally(() => {
+          setAuthReady(true);
+        });
       } else {
         setUserProfile(null);
-        setIsAdmin(false);
+        setAuthClaims(EMPTY_CLAIMS);
+        setAdminQuizzes([]);
         setCloudProjects([]);
         setSharedProjects([]);
         setCloudError(null);
         setLearningProgress(loadGuestLearningProgress());
         setQuizAttempts(loadGuestQuizResults());
         setCertificates(loadGuestCertificates());
+        setAuthReady(true);
       }
     });
     return unsubscribe;
@@ -337,7 +474,7 @@ export default function App() {
         setSaveError(null);
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
-        setCurrentView('workspace');
+        navigateToView('workspace');
       } catch (err) {
         const msg = formatFirestoreError(err, lang);
         setSaveStatus('error');
@@ -351,7 +488,7 @@ export default function App() {
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
       setSaveStatus('saved');
-      setCurrentView('workspace');
+      navigateToView('workspace');
     }
   };
 
@@ -369,7 +506,7 @@ export default function App() {
     } else {
       setActiveProject(project);
     }
-    setCurrentView('workspace');
+    navigateToView('workspace');
   };
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
@@ -480,7 +617,7 @@ export default function App() {
 
     if (activeProject?.id === project.id) {
       setActiveProject(null);
-      setCurrentView('dashboard');
+      navigateToView('dashboard');
     }
   };
 
@@ -502,7 +639,7 @@ export default function App() {
         );
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
-        setCurrentView('workspace');
+        navigateToView('workspace');
       } catch (err) {
         throw new Error(formatFirestoreError(err, lang));
       }
@@ -510,7 +647,7 @@ export default function App() {
       const saved = saveGuestProject(imported, 'Imported JSON topology');
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
-      setCurrentView('workspace');
+      navigateToView('workspace');
     }
   };
 
@@ -580,9 +717,11 @@ export default function App() {
 
   const handleLogout = async () => {
     await logoutUser();
-    if (activeProject?.storageType === 'cloud') {
-      setActiveProject(null);
+    setAuthClaims(EMPTY_CLAIMS);
+    if (activeProject?.storageType === 'cloud' || currentView === 'admin') {
+      if (activeProject?.storageType === 'cloud') setActiveProject(null);
       setCurrentView('dashboard');
+      pushUrlPath('/');
     }
   };
 
@@ -590,7 +729,7 @@ export default function App() {
 
   const handleOpenLesson = (lessonId: string) => {
     setActiveLessonId(lessonId);
-    setCurrentView('academy');
+    navigateToView('academy');
     const updated: LearningProgress = {
       ...learningProgress,
       currentLessonId: lessonId,
@@ -676,6 +815,23 @@ export default function App() {
     }
   };
 
+  const handleServerGradeQuiz = useCallback(
+    async (
+      quizId: string,
+      answers: Record<string, string | number>
+    ): Promise<ServerQuizGradeResponse> => {
+      if (!user) {
+        throw new Error(
+          lang === 'si'
+            ? 'සේවාදායකයෙන් ඇගයීම සඳහා කරුණාකර පිවිසෙන්න.'
+            : 'Please sign in to submit server-graded quizzes.'
+        );
+      }
+      return gradeManagedQuizOnServer(user, quizId, answers);
+    },
+    [user, lang]
+  );
+
   const handleLaunchLab = (lesson: Lesson) => {
     if (!lesson.lab) return;
     const starterTopology = lesson.lab.buildStarterTopology();
@@ -692,7 +848,7 @@ export default function App() {
     setActiveLabReport(null);
     setActiveProject(labProj);
     setSaveStatus('idle');
-    setCurrentView('workspace');
+    navigateToView('workspace');
   };
 
   const handleValidateLab = (lesson: Lesson, topologySnapshot: TopologyState) => {
@@ -759,6 +915,13 @@ export default function App() {
 
   const activeLessonMatch = activeLessonId ? getLessonById(activeLessonId, courses) : undefined;
   const adjacentLessons = activeLessonId ? getAdjacentLessons(activeLessonId, courses) : {};
+  const activeLessonManagedQuiz = useMemo(
+    () =>
+      activeLessonId
+        ? publishedQuizzes.find((q) => q.lessonId === activeLessonId && q.published)
+        : undefined,
+    [activeLessonId, publishedQuizzes]
+  );
 
   const isActiveReadOnly = Boolean(
     activeProject &&
@@ -777,16 +940,17 @@ export default function App() {
       <Navbar
         key={userRev}
         currentView={currentView}
-        onNavigate={setCurrentView}
+        onNavigate={(v) => navigateToView(v)}
         hasActiveProject={Boolean(activeProject)}
         user={user}
-        isAdmin={isAdmin}
+        isAdmin={authClaims.isAdmin}
+        isSuperAdmin={authClaims.isSuperAdmin}
         lang={lang}
         onToggleLang={handleChangeLanguage}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenTools={() => setToolsModalOpen(true)}
-        onOpenAdmin={() => setAdminModalOpen(true)}
+        onOpenAdmin={() => navigateToView('admin', 'overview')}
         onOpenProfile={() => setProfileModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={handleLogout}
@@ -794,8 +958,27 @@ export default function App() {
 
       {!authReady ? (
         <div className="flex-1 flex items-center justify-center text-sm text-[var(--nl-text-muted)]">
-          Initializing PrasaTek NetLab...
+          Initializing PrasaTek NetLab & verifying Firebase session...
         </div>
+      ) : currentView === 'admin' && authClaims.isAdmin && user ? (
+        <AdminDashboard
+          user={user}
+          isAdmin={authClaims.isAdmin}
+          isSuperAdmin={authClaims.isSuperAdmin}
+          activeSection={adminSection}
+          onSelectSection={(section) => navigateToView('admin', section)}
+          onBackToStudentDashboard={() => navigateToView('dashboard')}
+          lang={lang}
+          courses={courses}
+          managedCourses={managedCourses}
+          managedLessons={managedLessons}
+          managedQuizzes={adminQuizzes}
+          announcements={announcements}
+          systemSettings={systemSettings}
+          onRefreshAcademyContent={() =>
+            refreshAcademyCatalogAndSettings(authClaims.isAdmin, user)
+          }
+        />
       ) : currentView === 'workspace' && activeProject ? (
         <Workspace
           project={activeProject}
@@ -808,7 +991,7 @@ export default function App() {
           onValidateLab={handleValidateLab}
           onReturnToLesson={() => {
             if (activeLabLesson) setActiveLessonId(activeLabLesson.id);
-            setCurrentView('academy');
+            navigateToView('academy');
           }}
           onRetrySave={handleSaveProject}
           onSaveProject={handleSaveProject}
@@ -817,7 +1000,7 @@ export default function App() {
           onExportSvg={exportTopologyAsSvg}
           onExportPng={exportTopologyAsPng}
           onOpenTools={() => setToolsModalOpen(true)}
-          onBackToDashboard={() => setCurrentView('dashboard')}
+          onBackToDashboard={() => navigateToView('dashboard')}
         />
       ) : currentView === 'academy' ? (
         activeLessonMatch ? (
@@ -835,6 +1018,8 @@ export default function App() {
             onToggleBookmark={handleToggleBookmark}
             onSaveNote={handleSaveNote}
             onMarkLessonComplete={handleMarkLessonComplete}
+            managedQuiz={activeLessonManagedQuiz}
+            onServerGradeQuiz={handleServerGradeQuiz}
             onQuizAttempt={handleQuizAttempt}
             onLaunchLab={handleLaunchLab}
           />
@@ -842,8 +1027,12 @@ export default function App() {
           <AcademyHome
             courses={courses}
             lang={lang}
+            uid={user?.uid || 'guest'}
             progress={learningProgress}
             certificates={certificates}
+            managedQuizzes={publishedQuizzes}
+            onServerGradeQuiz={handleServerGradeQuiz}
+            onQuizAttempt={handleQuizAttempt}
             onOpenLesson={handleOpenLesson}
             onLaunchLab={handleLaunchLab}
             onClaimCertificate={handleClaimCertificate}
@@ -860,10 +1049,12 @@ export default function App() {
           guestProjects={guestProjects}
           loadingCloud={loadingCloud}
           cloudError={cloudError}
+          announcements={announcements.filter((a) => a.published)}
+          systemSettings={systemSettings}
           onRetryCloudSync={() => {
-            if (user) hydrateAccountData(user);
+            if (user) hydrateAccountData(user, undefined, undefined, true);
           }}
-          onOpenAcademy={() => setCurrentView('academy')}
+          onOpenAcademy={() => navigateToView('academy')}
           onCreateProject={handleCreateProject}
           onOpenProject={handleOpenProject}
           onRenameProject={handleRenameProject}
@@ -880,10 +1071,20 @@ export default function App() {
 
       <AuthModal
         isOpen={authModalOpen}
+        allowRegistrations={systemSettings.allowNewRegistrations}
         lang={lang}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={(signedInUser, profile) => {
-          hydrateAccountData(signedInUser, profile);
+        onSuccess={async (signedInUser, profile, claims) => {
+          setAuthClaims(claims);
+          await hydrateAccountData(signedInUser, profile, claims, true);
+          if (claims.isSuperAdmin || claims.isAdmin) {
+            setAdminSection('overview');
+            setCurrentView('admin');
+            pushUrlPath('/admin');
+          } else {
+            setCurrentView('dashboard');
+            pushUrlPath('/');
+          }
         }}
       />
 
@@ -913,16 +1114,6 @@ export default function App() {
         project={activeProject}
         lang={lang}
         onClose={() => setToolsModalOpen(false)}
-      />
-
-      <AdminPanelModal
-        isOpen={adminModalOpen}
-        isAdmin={isAdmin}
-        courses={courses}
-        overrides={courseOverrides}
-        lang={lang}
-        onSavedOverride={() => refreshCourseOverrides(isAdmin)}
-        onClose={() => setAdminModalOpen(false)}
       />
 
       <CertificateModal

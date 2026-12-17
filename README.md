@@ -142,32 +142,98 @@ lessons/{lessonId}                      # Published lessons collection (if overr
 quizzes/{quizId}                        # Published quizzes collection (if overridden remotely)
 ```
 
-## 16. Authentication
+## 16. Authentication & Role Routing
 - **Guest Mode**: Full simulator and Academy access stored in browser `localStorage`; no registration required.
-- **Email & Password Registration / Sign In / Password Reset**: Powered by Firebase Auth (`authService.ts`). Passwords are never stored in Firestore.
-- **Role-Based Access**: Self-registration always assigns `role: 'student'`. Administrator access (`AdminPanelModal`) requires a server-issued **Firebase Auth Custom Claim** (`admin: true`).
+- **Unified Login Flow**: Administrators, Super Administrators, and Students all sign in through the standard Firebase Authentication flow (`AuthModal.tsx`).
+- **Custom Claim Verification (`authService.ts`)**: Upon login, the client force-refreshes the Firebase ID token (`getIdTokenResult(true)`) and inspects server-signed Custom Claims (`admin === true`, `superAdmin === true`). Clients never trust `localStorage` or client-editable Firestore `role` fields for admin privilege decisions:
+  - `superAdmin: true` -> Redirects to Super Admin Dashboard (`/admin`)
+  - `admin: true` -> Redirects to Admin Dashboard (`/admin`)
+  - Default user -> Redirects to Student Dashboard (`/`)
 
 ---
 
-## 17. Technology Stack
+## 17. Admin & Super Admin System
+
+### Admin System Overview
+PrasaTek NetLab includes a protected administrative console (`/admin/*`) backed by Firebase Auth Custom Claims, hardened Firestore Security Rules (`firestore.rules`), and a trusted Express + Firebase Admin SDK backend (`server.ts`, `src/server/firebaseAdmin.ts`).
+
+### Admin Roles
+1. **`STUDENT`**: Standard learner role (`role: 'student'`, no admin claims). Full access to the network simulator, 10-level bilingual Academy, labs, notes, bookmarks, and certificates.
+2. **`ADMIN`** (`{ admin: true }`): Manage Academy courses, bilingual lessons, quizzes, student analytics, certificate verification, and student account enable/disable actions. Cannot promote admins, delete users, read audit logs, or alter system settings.
+3. **`SUPER ADMIN`** (`{ admin: true, superAdmin: true }`): Full unrestricted platform governance—includes appointing/revoking Admins, permanent user deletion, publishing Student Dashboard announcements, reviewing immutable server audit logs (`/auditLogs`), and configuring runtime system settings (`/system/settings`).
+
+### First Super Admin Setup
+Provision your first Super Admin account from a trusted local terminal using an existing Firebase Authentication account (`--email` or `--uid`):
+
+```bash
+# 1. Create or confirm your account in Firebase Auth (via the NetLab Sign-Up dialog or Firebase Console)
+# 2. Download a Service Account private key from Firebase Console > Project Settings > Service Accounts
+#    Save it outside Git as ./serviceAccountKey.json (already ignored by .gitignore)
+# 3. Run the idempotent one-time bootstrap CLI:
+FIREBASE_SERVICE_ACCOUNT_PATH=./serviceAccountKey.json node scripts/create-super-admin.js --email your-admin@prasatek.com
+```
+
+The bootstrap script verifies the Auth account exists, guards against accidental duplicate initial Super Admins via `system/bootstrap`, assigns `{ admin: true, superAdmin: true }`, syncs `/users/{uid}`, and writes an audit event to `/auditLogs`.
+
+### Firebase Admin SDK Setup
+`src/server/firebaseAdmin.ts` initializes `firebase-admin` in Node/Express (`server.ts`) using **either**:
+- `FIREBASE_SERVICE_ACCOUNT_PATH` (path to local JSON key file), or
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (inline JSON string configured in server/deployment secret manager), or
+- `GOOGLE_APPLICATION_CREDENTIALS` (GCP Application Default Credentials).
+
+### Service Account Security
+- **NEVER commit `serviceAccountKey.json` or `*firebase-adminsdk*.json` to Git** (`.gitignore` excludes them by default).
+- **NEVER store Admin SDK credentials in `VITE_*` variables**, `localStorage`, browser bundles, or client source files.
+- Keep `FIREBASE_SERVICE_ACCOUNT_JSON` strictly in server-side environment secrets.
+
+### Admin Login Instructions
+1. After running `scripts/create-super-admin.js`, open PrasaTek NetLab and click **Sign In** with that email and password (or **Sign Out** and **Sign In** if already logged in so your ID token refreshes).
+2. You are automatically routed to `/admin` with full **Super Admin** navigation unlocked (`Overview`, `Users`, `Role Management`, `Courses`, `Lessons`, `Quizzes`, `Student Analytics`, `Certificates`, `Announcements`, `Reports`, `Audit Logs`, `Admin Settings`).
+
+### Custom Claims Architecture
+Custom Claims are minted exclusively server-side (`admin.auth().setCustomUserClaims(...)`) via `scripts/create-super-admin.js` or `POST /api/admin/users/:uid/role` (accessible only to verified `superAdmin === true` callers). Both Express middlewares (`verifyAuth` / `requireAdminClaim`) and `firestore.rules` (`isAdmin()`, `isSuperAdmin()`) enforce those claims independently.
+
+### Firestore Security Rules
+[`firestore.rules`](firestore.rules) enforces strict role separation:
+- `quizKeys/{quizId}`: Readable & writable **only** by `isAdmin()` (students cannot read quiz answer keys).
+- `courses/{id}`, `lessons/{id}`, `quizzes/{id}`: Readable when `published == true` or `isAdmin()`; writable only by `isAdmin()`.
+- `announcements/{id}` & `system/settings`: Writable only by `isSuperAdmin()`.
+- `system/bootstrap`: Readable only by `isSuperAdmin()`; `allow write: if false` for clients.
+- `auditLogs/{logId}`: Readable only by `isSuperAdmin()`; `allow write: if false` for clients (written strictly via Admin SDK).
+- `users/{uid}`: Owners cannot self-modify `role` or `disabled`; account deletion (`allow delete: if false`) is restricted to the Admin SDK endpoint.
+
+### Admin Management & Protected Routes
+- **Routes**: `/admin`, `/admin/users`, `/admin/roles`, `/admin/courses`, `/admin/lessons`, `/admin/quizzes`, `/admin/students`, `/admin/certificates`, `/admin/announcements`, `/admin/reports`, `/admin/audit-logs`, `/admin/settings`.
+- **Quiz Grading Protection**: Custom managed quizzes store prompts in `/quizzes` and answer keys in `/quizKeys`, graded exclusively on the server via `POST /api/quiz/grade`.
+
+### Admin Troubleshooting
+- **Signed in as Super Admin, but still see Student Dashboard**: Ensure you signed out and back in after running `create-super-admin.js` so Firebase mints a fresh ID token with Custom Claims.
+- **Role Management / User Disable shows "Admin SDK Server Credentials Not Mounted"**: Confirm `server.ts` (`npm run dev` / `npm start`) has `FIREBASE_SERVICE_ACCOUNT_PATH` or `FIREBASE_SERVICE_ACCOUNT_JSON` set in server environment variables.
+- **`Missing or insufficient permissions` inside `/admin/certificates` or `/admin/announcements`**: Deploy the latest [`firestore.rules`](firestore.rules) to Firebase Console (`netlab-7c157`).
+
+---
+
+## 18. Technology Stack
 Verified directly from `package.json`:
 - **Frontend**: React `19.0.1`, React DOM `19.0.1`
 - **Language**: TypeScript `7.0.2`
 - **Bundler / Dev Server**: Vite `8.3.0`, `@vitejs/plugin-react` `6.1.1`
+- **Backend / Admin API**: Express `4.21.2`, Firebase Admin SDK `14.7.0`
 - **Styling**: Tailwind CSS `4.3.3`, `@tailwindcss/vite` `4.3.3`, Autoprefixer `10.4.21`
 - **Icons**: Lucide React `0.546.0`
-- **Backend / Cloud SDK**: Firebase Web SDK `13.5.1` (Auth + Cloud Firestore)
-- **Utilities / Tooling**: `tsx` `4.21.0`, `esbuild` `0.25.0`, `dotenv` `17.2.3`, `express` `4.21.2`
+- **Client Cloud SDK**: Firebase Web SDK `13.5.1` (Auth + Cloud Firestore)
+- **Utilities / Tooling**: `tsx` `4.21.0`, `esbuild` `0.25.0`, `dotenv` `17.2.3`
 
-## 18. Project Architecture
-- **Presentation Layer (`src/components/`)**: Modular workspace canvas, sidebars, configuration modals, dashboard, auth/profile modals, and Academy pages.
+## 19. Project Architecture
+- **Presentation Layer (`src/components/`)**: Modular workspace canvas, sidebars, configuration modals, dashboard, auth/profile modals, Academy pages, and `src/components/admin/` (`AdminDashboard.tsx`, `AdminContentManager.tsx`).
 - **Simulation & Validation Engine (`src/engine/`)**: Pure deterministic TypeScript engines (`simulationEngine.ts`, `routingEngine.ts`, `stpEngine.ts`, `iosCliEngine.ts`, `ipUtils.ts`, `topologyAnalyzer.ts`, `labValidator.ts`).
-- **Cloud & Local Persistence Layer (`src/services/`)**: Singleton Firebase client, race-free auth/profile service, serialized cloud/local project storage with verified guest migration, and Academy progress persistence.
-- **Bilingual Curriculum (`src/data/curriculum/`)**: 10 typed TypeScript level modules generating all 90 bilingual lessons and quizzes.
+- **Server & Admin API (`server.ts`, `src/server/`)**: Express API verifying Firebase ID tokens & Custom Claims (`admin`, `superAdmin`), managing Auth accounts, grading `/quizKeys`, and recording immutable `/auditLogs`.
+- **Cloud & Local Persistence Layer (`src/services/`)**: Singleton Firebase client, Custom Claim auth/profile service, serialized cloud/local project storage with verified guest migration, Academy persistence, and Admin CRUD service.
+- **Bilingual Curriculum (`src/data/curriculum/`)**: 10 typed TypeScript level modules merged dynamically with Firestore course/lesson overrides.
 
 ---
 
-## 19. Installation Instructions
+## 20. Installation Instructions
 Prerequisites: **Node.js >= 20** and **npm >= 10**.
 
 ```bash
@@ -179,60 +245,39 @@ cd prasatek-netlab
 npm install
 ```
 
-## 20. Local Development Instructions
+## 21. Local Development Instructions
 ```bash
-# Start Vite dev server on http://localhost:3000
+# Start integrated Express + Vite dev server on http://localhost:3000
 npm run dev
 
 # Run TypeScript type check
 npm run lint
 
-# Run automated simulation, curriculum & Firebase integrity checks
+# Run automated simulation, curriculum, RBAC & server checks
 npx tsx scripts/verifyApp.ts
 ```
 
-## 21. Environment Configuration
-Copy `.env.example` to `.env.local` if deploying with custom Firebase project overrides (otherwise PrasaTek NetLab falls back cleanly to `netlab-7c157`):
+## 22. Environment Configuration
+Copy `.env.example` to `.env.local` if deploying with custom Firebase overrides or mounting server Admin SDK credentials:
 
 ```bash
 cp .env.example .env.local
 ```
 
-See [`.env.example`](.env.example) for the complete list of `VITE_FIREBASE_*` keys.
+See [`.env.example`](.env.example) for client `VITE_FIREBASE_*` keys and optional server-only `FIREBASE_SERVICE_ACCOUNT_PATH` / `FIREBASE_SERVICE_ACCOUNT_JSON`.
 
-> **Important Security Note**: Firebase Web SDK parameters (`apiKey`, `projectId`, `appId`, etc.) are **public client-side configuration** required by browser SDKs—not private secrets. Never place Firebase Admin service account JSON files, private keys, or database passwords in `.env`, `README.md`, or GitHub. Real protection comes from **Firestore Security Rules** and **HTTP referrer / API restrictions** configured in Google Cloud Console.
+> **Important Security Note**: Firebase Web SDK parameters (`apiKey`, `projectId`, `appId`, etc.) are public client configuration required by browser SDKs. Never place Firebase Admin service account JSON files or private keys in `VITE_*` variables, Git commits, or `README.md`.
 
-## 22. Firebase Setup
-1. Open [Firebase Console](https://console.firebase.google.com/) and select project **`netlab-7c157`** (or your own project).
-2. Enable **Authentication > Sign-in method > Email/Password**.
-3. Provision **Cloud Firestore Database** in production mode.
-4. Under **Authentication > Settings > Authorized domains**, add `localhost` and your production Vercel domain (`*.vercel.app` or custom domain).
-5. *(Optional Admin Setup)* To grant a trusted user Admin access for the Academy Admin Console, assign a Firebase Custom Claim (`{ admin: true }`) using the Firebase Admin SDK in a secure script or Cloud Function:
-   ```js
-   await admin.auth().setCustomUserClaims(uid, { admin: true });
-   ```
-
-## 23. Firestore Security Rules Setup
-Publish [`firestore.rules`](firestore.rules) directly in Firebase Console or via CLI:
-
-### Via Firebase Console (Recommended Quick Publish)
-1. Open **Firebase Console > Project `netlab-7c157` > Firestore Database > Rules**.
-2. Copy the entire contents of [`firestore.rules`](firestore.rules) in this repository.
-3. Paste into the Rules editor and click **Publish**.
-
-### Via Firebase CLI
-```bash
-npm install -g firebase-tools
-firebase login
-firebase use netlab-7c157
-firebase deploy --only firestore:rules
-```
+## 23. Firebase & Security Rules Setup
+1. Open [Firebase Console](https://console.firebase.google.com/) and select **`netlab-7c157`**.
+2. Enable **Authentication > Sign-in method > Email/Password** and add `localhost` + your production domain under **Authorized domains**.
+3. Publish [`firestore.rules`](firestore.rules) via **Firestore Database > Rules** or CLI (`firebase deploy --only firestore:rules`).
 
 ## 24. Production Build
 ```bash
 npm run build
-# Outputs production static bundle to dist/
-npm run preview
+# Static frontend outputs to dist/; full-stack Express server starts via:
+npm start
 ```
 
 ## 25. Vercel Deployment
@@ -240,17 +285,7 @@ npm run preview
 
 1. Import the GitHub repository in [Vercel](https://vercel.com/).
 2. Optionally add `VITE_FIREBASE_*` environment variables under **Project Settings > Environment Variables**.
-3. Deploy — **Live Deployment URL**: `[Configure your deployed Vercel URL, e.g. https://prasatek-netlab.vercel.app]`.
-4. Add your deployed Vercel hostname to **Firebase Console > Authentication > Settings > Authorized domains**.
-
-## 26. GitHub Deployment Workflow
-```bash
-git status
-git add .
-git commit -m "chore: repair Firebase Firestore integration and finalize bilingual Academy"
-git push origin main
-```
-Repository URL placeholder: `https://github.com/<your-org>/prasatek-netlab` *(replace with your published repository URL)*.
+3. Add your deployed Vercel hostname to **Firebase Console > Authentication > Settings > Authorized domains**.
 
 ---
 

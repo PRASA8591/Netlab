@@ -8,19 +8,21 @@ import {
   registerWithEmail,
   sendPasswordReset,
 } from '../services/authService';
-import type { LanguageCode, UserProfile } from '../types/academy';
+import type { AuthClaims, LanguageCode, UserProfile } from '../types/academy';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialMode?: 'login' | 'register' | 'reset';
+  allowRegistrations?: boolean;
   lang: LanguageCode;
   onClose: () => void;
-  onSuccess: (user: User, profile: UserProfile) => void;
+  onSuccess: (user: User, profile: UserProfile, claims: AuthClaims) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   initialMode = 'login',
+  allowRegistrations = true,
   lang,
   onClose,
   onSuccess,
@@ -72,9 +74,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       if (mode === 'login') {
         const result = await loginWithEmail(email, password, lang);
-        onSuccess(result.user, result.profile);
+        onSuccess(result.user, result.profile, result.claims);
         onClose();
       } else {
+        if (!allowRegistrations) {
+          setError(
+            lang === 'si'
+              ? 'නව ගිණුම් ලියාපදිංචිය දැනට පරිපාලක විසින් තාවකාලිකව අත්හිටුවා ඇත.'
+              : 'New user registrations are currently paused by the Super Administrator.'
+          );
+          setLoading(false);
+          return;
+        }
         if (password.length < 6) {
           setError(t.passwordTooShort);
           setLoading(false);
@@ -86,7 +97,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         const result = await registerWithEmail(email, password, displayName, lang);
-        onSuccess(result.user, result.profile);
+        onSuccess(result.user, result.profile, result.claims);
         onClose();
       }
     } catch (err) {

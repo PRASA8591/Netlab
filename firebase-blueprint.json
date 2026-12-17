@@ -8,11 +8,14 @@
         "uid": { "type": "string" },
         "displayName": { "type": "string" },
         "email": { "type": "string", "format": "email" },
-        "role": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "role": { "type": "string", "enum": ["student", "instructor", "admin", "super_admin"] },
+        "disabled": { "type": "boolean" },
+        "projectCount": { "type": "number" },
         "preferredLanguage": { "type": "string", "enum": ["en", "si"] },
         "learningProgress": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "role"]
     },
@@ -121,7 +124,19 @@
       "description": "Published Academy lessons readable publicly; managed exclusively by admins"
     },
     "/quizzes/{quizId}": {
-      "description": "Published Academy quizzes readable publicly; managed exclusively by admins"
+      "description": "Published Academy quizzes readable publicly (questions only); managed exclusively by admins"
+    },
+    "/quizKeys/{quizId}": {
+      "description": "Protected quiz answer keys strictly readable/writable by admins and server-side grading"
+    },
+    "/announcements/{announcementId}": {
+      "description": "Published platform announcements readable publicly; writable only by Super Admins"
+    },
+    "/system/{docId}": {
+      "description": "Runtime platform settings (/system/settings) and server bootstrap guard (/system/bootstrap)"
+    },
+    "/auditLogs/{logId}": {
+      "description": "Tamper-proof server audit logs readable by Super Admins; client writes blocked"
     }
   }
 }

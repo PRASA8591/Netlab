@@ -4,7 +4,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Authentication & Authorization Helpers
+    // Authentication & Custom-Claim Authorization Helpers
     // ===============================================================
 
     function signedIn() {
@@ -15,10 +15,17 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
-    // Strict server-verified Firebase Auth Custom Claim check for Admins.
-    // Never rely on client-writable profile fields for admin privileges.
+    // Strict server-verified Firebase Auth Custom Claims.
+    // Never trust client-editable Firestore role fields alone.
+    function isSuperAdmin() {
+      return signedIn() && request.auth.token.superAdmin == true;
+    }
+
     function isAdmin() {
-      return signedIn() && request.auth.token.admin == true;
+      return signedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.superAdmin == true
+      );
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -34,20 +41,24 @@ service cloud.firestore {
       let data = request.resource.data;
       return data.uid == uid
         && data.role == 'student'
+        && (!('disabled' in data) || data.disabled == false)
         && (!('email' in data) || data.email == null || data.email is string)
         && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
         && noSensitiveCredentialFields();
     }
 
-    function isValidUserUpdate(uid) {
+    function isValidUserSelfUpdate(uid) {
       let data = request.resource.data;
       let prev = resource.data;
       return data.uid == uid
         && (!('uid' in prev) || prev.uid == uid)
-        // Preserve existing role; block client self-escalation to admin/instructor
+        // Owners cannot escalate role or override account disable flags
         && (!('role' in prev)
           ? (!('role' in data) || data.role == 'student')
           : data.role == prev.role)
+        && (!('disabled' in prev)
+          ? (!('disabled' in data) || data.disabled == false)
+          : data.disabled == prev.disabled)
         && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
         && noSensitiveCredentialFields();
     }
@@ -67,10 +78,13 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) && isValidUserCreate(uid);
-      allow update: if (isOwner(uid) && isValidUserUpdate(uid)) || isAdmin();
+      // Owners update profile/progress safely; only Super Admin custom claim holders
+      // or trusted server Admin SDK may alter privileged metadata directly.
+      allow update: if (isOwner(uid) && isValidUserSelfUpdate(uid)) || isSuperAdmin();
+      // Account deletion is restricted to trusted server Admin SDK workflow
       allow delete: if false;
 
-      // User-owned network simulation topologies
+      // User-owned private network simulation topologies (strictly owner-private)
       match /projects/{projectId} {
         allow read, delete: if isOwner(uid);
         allow create: if isOwner(uid) && isValidProjectPayload(uid, projectId);
@@ -81,7 +95,8 @@ service cloud.firestore {
 
       // Learning progress summary documents
       match /progress/{progressId} {
-        allow read, create, update, delete: if isOwner(uid);
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update, delete: if isOwner(uid);
       }
 
       // Immutable quiz assessment history
@@ -99,7 +114,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // Earned PrasaTek NetLab Academy certificates
+      // Earned PrasaTek NetLab Academy certificates (immutable once issued)
       match /certificates/{certId} {
         allow read: if isOwner(uid) || isAdmin();
         allow create: if isOwner(uid)
@@ -108,15 +123,16 @@ service cloud.firestore {
           && isValidString(request.resource.data.studentName, 1, 140)
           && isValidString(request.resource.data.courseId, 1, 100)
           && isValidString(request.resource.data.verificationCode, 6, 80);
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isSuperAdmin();
       }
 
-      // User lesson bookmarks
+      // User lesson bookmarks (strictly private)
       match /bookmarks/{bookmarkId} {
         allow read, create, update, delete: if isOwner(uid);
       }
 
-      // User personal lesson notes
+      // User personal lesson notes (strictly private)
       match /notes/{noteId} {
         allow read, create, update, delete: if isOwner(uid);
       }
@@ -152,7 +168,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // PrasaTek NetLab Academy Content (Published = Public, Writes = Admin)
+    // PrasaTek NetLab Academy Content (Published = Public, Write = Admin)
     // ===============================================================
 
     match /courses/{courseId} {
@@ -173,6 +189,42 @@ service cloud.firestore {
     match /quizzes/{quizId} {
       allow read: if (resource != null && resource.data.published == true) || isAdmin();
       allow write: if isAdmin();
+    }
+
+    // Protected quiz answer keys — strictly unreadable by students
+    match /quizKeys/{quizId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ===============================================================
+    // Platform Announcements, System Settings & Immutable Audit Logs
+    // ===============================================================
+
+    match /announcements/{announcementId} {
+      allow read: if (resource != null && resource.data.published == true) || isAdmin();
+      allow write: if isSuperAdmin();
+    }
+
+    match /system/{docId} {
+      // Runtime settings (maintenance notice, registration toggle) are readable;
+      // Bootstrap lock (`system/bootstrap`) is readable only by Super Admin and never client-writable.
+      allow read: if docId == 'settings' || isSuperAdmin();
+      allow write: if docId == 'settings' && isSuperAdmin();
+    }
+
+    // Tamper-proof audit logs: readable only by Super Admins, writable ONLY via Firebase Admin SDK
+    match /auditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // Admin collectionGroup read access for Analytics & Certificate Verification
+    match /{path=**}/certificates/{certId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/quizResults/{resultId} {
+      allow read: if isAdmin();
     }
 
     // ===============================================================

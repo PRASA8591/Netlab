@@ -275,6 +275,23 @@ function sharedProjectsCol() {
   return collection(db, 'sharedProjects');
 }
 
+async function syncUserProjectCount(uid: string): Promise<void> {
+  try {
+    const snap = await getDocs(userProjectsCol(uid));
+    await setDoc(
+      doc(db, 'users', uid),
+      sanitizeForFirestore({
+        uid,
+        projectCount: snap.size,
+        updatedAt: serverTimestamp(),
+      }),
+      { merge: true }
+    );
+  } catch {
+    // Non-fatal metadata update
+  }
+}
+
 export interface GuestMigrationItemStatus {
   localProjectId: string;
   projectName: string;
@@ -400,6 +417,9 @@ export async function saveCloudProject(
       }
 
       clearAutoSaveDraft(clientSnapshot.id);
+      if (ownerId === authed.uid) {
+        syncUserProjectCount(ownerId).catch(() => {});
+      }
       return clientSnapshot;
     } catch (err) {
       throw handleFirestoreError(err, OperationType.WRITE, path);
@@ -495,6 +515,7 @@ export async function deleteCloudProject(uid: string, projectId: string): Promis
     await deleteDoc(ref);
     await deleteDoc(doc(db, 'sharedProjects', projectId)).catch(() => {});
     clearAutoSaveDraft(projectId);
+    syncUserProjectCount(uid).catch(() => {});
   } catch (err) {
     throw handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -616,6 +637,10 @@ export async function transferGuestProjectsToCloud(
         error: msg,
       });
     }
+  }
+
+  if (migrated.length > 0) {
+    await syncUserProjectCount(uid).catch(() => {});
   }
 
   return { migrated, failed };

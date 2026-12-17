@@ -1,21 +1,46 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, HelpCircle, RotateCcw, Shuffle, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  HelpCircle,
+  Loader2,
+  RotateCcw,
+  Shuffle,
+  XCircle,
+} from 'lucide-react';
 import { UI_TRANSLATIONS, pickText } from '../../i18n/translations';
-import type { LanguageCode, QuizAttempt, QuizQuestion } from '../../types/academy';
+import type { ServerQuizGradeResponse } from '../../services/adminService';
+import type {
+  LanguageCode,
+  PublicQuizQuestion,
+  QuizAttempt,
+  QuizQuestion,
+} from '../../types/academy';
 
 interface QuizRunnerProps {
   courseId: string;
   lessonId?: string;
   uid: string;
-  questions: QuizQuestion[];
+  questions: Array<QuizQuestion | PublicQuizQuestion>;
   passingScorePercent: number;
   lang: LanguageCode;
   singleCheckMode?: boolean;
+  managedQuizId?: string;
+  timeLimitMinutes?: number;
+  onServerGrade?: (
+    quizId: string,
+    answers: Record<string, string | number>
+  ) => Promise<ServerQuizGradeResponse>;
   onAttemptCompleted?: (attempt: QuizAttempt) => void;
 }
 
 function normalizeAnswer(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+function hasClientKey(q: QuizQuestion | PublicQuizQuestion): q is QuizQuestion {
+  return 'correctAnswer' in q;
 }
 
 export const QuizRunner: React.FC<QuizRunnerProps> = ({
@@ -26,12 +51,33 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   passingScorePercent,
   lang,
   singleCheckMode = false,
+  managedQuizId,
+  timeLimitMinutes = 0,
+  onServerGrade,
   onAttemptCompleted,
 }) => {
   const t = UI_TRANSLATIONS[lang].academy;
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string | number>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [grading, setGrading] = useState(false);
+  const [gradeError, setGradeError] = useState<string | null>(null);
+  const [serverResult, setServerResult] = useState<ServerQuizGradeResponse | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number>(
+    timeLimitMinutes > 0 ? timeLimitMinutes * 60 : 0
+  );
+
+  useEffect(() => {
+    setSecondsLeft(timeLimitMinutes > 0 ? timeLimitMinutes * 60 : 0);
+  }, [timeLimitMinutes, managedQuizId]);
+
+  useEffect(() => {
+    if (!timeLimitMinutes || timeLimitMinutes <= 0 || submitted) return;
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [timeLimitMinutes, submitted]);
 
   const orderedQuestions = useMemo(() => {
     if (shuffleSeed === 0 || questions.length <= 1) return questions;
@@ -43,7 +89,13 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     return copy;
   }, [questions, shuffleSeed]);
 
-  const checkQuestionCorrect = (q: QuizQuestion, val: string | number | undefined): boolean => {
+  const checkQuestionCorrect = (
+    q: QuizQuestion | PublicQuizQuestion,
+    val: string | number | undefined
+  ): boolean => {
+    if (!hasClientKey(q)) {
+      return serverResult?.perQuestion[q.id]?.correct ?? false;
+    }
     if (val === undefined || val === '') return false;
     if (q.type === 'mcq' || q.type === 'true-false') {
       return Number(val) === Number(q.correctAnswer);
@@ -56,6 +108,20 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   };
 
   const results = useMemo(() => {
+    if (serverResult) {
+      const perQuestion: Record<string, boolean> = {};
+      for (const [qId, detail] of Object.entries(serverResult.perQuestion)) {
+        perQuestion[qId] = detail.correct;
+      }
+      return {
+        score: serverResult.attempt.score,
+        maxScore: serverResult.attempt.maxScore,
+        percentage: serverResult.attempt.percentage,
+        passed: serverResult.attempt.passed,
+        perQuestion,
+      };
+    }
+
     let score = 0;
     let maxScore = 0;
     const perQuestion: Record<string, boolean> = {};
@@ -69,10 +135,31 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
     const passed = percentage >= passingScorePercent;
     return { score, maxScore, percentage, passed, perQuestion };
-  }, [orderedQuestions, answers, passingScorePercent]);
+  }, [orderedQuestions, answers, passingScorePercent, serverResult]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setGradeError(null);
+
+    if (managedQuizId && onServerGrade) {
+      setGrading(true);
+      try {
+        const res = await onServerGrade(managedQuizId, answers);
+        setServerResult(res);
+        setSubmitted(true);
+        if (onAttemptCompleted) {
+          onAttemptCompleted(res.attempt);
+        }
+      } catch (err) {
+        setGradeError(
+          err instanceof Error ? err.message : 'Unable to grade managed quiz on server.'
+        );
+      } finally {
+        setGrading(false);
+      }
+      return;
+    }
+
     setSubmitted(true);
     if (!singleCheckMode && onAttemptCompleted) {
       onAttemptCompleted({
@@ -92,34 +179,68 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const handleRetry = (randomize: boolean) => {
     setAnswers({});
     setSubmitted(false);
+    setServerResult(null);
+    setGradeError(null);
+    if (timeLimitMinutes > 0) setSecondsLeft(timeLimitMinutes * 60);
     if (randomize) setShuffleSeed((s) => s + 1);
   };
 
   if (questions.length === 0) return null;
 
+  const mins = Math.floor(secondsLeft / 60);
+  const secs = secondsLeft % 60;
+
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {!singleCheckMode && questions.length > 1 && (
-        <div className="flex items-center justify-between text-xs text-[var(--nl-text-muted)]">
+      {!singleCheckMode && (questions.length > 1 || timeLimitMinutes > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--nl-text-muted)]">
           <span>
             {lang === 'si'
               ? `ප්‍රශ්න ${questions.length} · සමත් වීමට ${passingScorePercent}%+`
               : `${questions.length} Questions · Pass threshold ${passingScorePercent}%`}
           </span>
-          <button
-            type="button"
-            onClick={() => handleRetry(true)}
-            className="inline-flex items-center gap-1 text-sky-500 hover:text-sky-400 font-medium"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
-            {lang === 'si' ? 'ප්‍රශ්න අහඹු ලෙස මාරු කරන්න' : 'Shuffle Questions'}
-          </button>
+          <div className="flex items-center gap-3">
+            {timeLimitMinutes > 0 && (
+              <span
+                className={`inline-flex items-center gap-1 font-mono tabular-nums ${
+                  secondsLeft <= 60 ? 'text-amber-500 font-semibold' : ''
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+              </span>
+            )}
+            {questions.length > 1 && (
+              <button
+                type="button"
+                onClick={() => handleRetry(true)}
+                className="inline-flex items-center gap-1 text-sky-500 hover:text-sky-400 font-medium"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                {lang === 'si' ? 'ප්‍රශ්න අහඹු ලෙස මාරු කරන්න' : 'Shuffle Questions'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {gradeError && (
+        <div className="p-3 rounded-lg border border-red-800/60 bg-red-950/40 text-xs text-red-200 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <span>{gradeError}</span>
         </div>
       )}
 
       {orderedQuestions.map((q, qIndex) => {
         const userVal = answers[q.id];
         const isCorrect = results.perQuestion[q.id];
+        const serverQ = serverResult?.perQuestion[q.id];
+        const expectedAnswer = hasClientKey(q)
+          ? q.acceptedAnswers?.[0] || q.correctAnswer
+          : serverQ?.expectedAnswer;
+        const explanation = hasClientKey(q)
+          ? q.explanation
+          : serverQ?.explanation || { en: '', si: '' };
 
         return (
           <div
@@ -142,8 +263,15 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               <div className="grid grid-cols-1 gap-2">
                 {q.options.map((opt, idx) => {
                   const selected = Number(userVal) === idx;
-                  const showCorrect = submitted && idx === Number(q.correctAnswer);
-                  const showWrong = submitted && selected && idx !== Number(q.correctAnswer);
+                  const showCorrect =
+                    submitted &&
+                    expectedAnswer !== undefined &&
+                    idx === Number(expectedAnswer);
+                  const showWrong =
+                    submitted &&
+                    selected &&
+                    expectedAnswer !== undefined &&
+                    idx !== Number(expectedAnswer);
                   return (
                     <button
                       key={idx}
@@ -184,16 +312,16 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] text-sm font-mono text-[var(--nl-text-primary)] focus:outline-none focus:border-sky-500"
                 />
-                {submitted && !isCorrect && (
+                {submitted && !isCorrect && expectedAnswer !== undefined && (
                   <p className="mt-1.5 text-xs font-mono text-emerald-500">
                     {lang === 'si' ? 'නිවැරදි පිළිතුර:' : 'Accepted Answer:'}{' '}
-                    {q.acceptedAnswers?.[0] || String(q.correctAnswer)}
+                    {String(expectedAnswer)}
                   </p>
                 )}
               </div>
             )}
 
-            {submitted && (
+            {submitted && (explanation.en || explanation.si) && (
               <div
                 className={`p-3 rounded-lg text-xs flex items-start gap-2 ${
                   isCorrect
@@ -206,7 +334,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 ) : (
                   <HelpCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 )}
-                <div>{pickText(q.explanation, lang)}</div>
+                <div>{pickText(explanation, lang)}</div>
               </div>
             )}
           </div>
@@ -217,10 +345,17 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
         {!submitted ? (
           <button
             type="submit"
-            disabled={Object.keys(answers).length === 0}
-            className="px-4 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium rounded-lg transition-colors"
+            disabled={grading || Object.keys(answers).length === 0}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium rounded-lg transition-colors"
           >
-            {singleCheckMode ? (lang === 'si' ? 'පිළිතුර පරීක්ෂා කරන්න' : 'Check Answer') : t.submitQuiz}
+            {grading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {singleCheckMode
+                ? lang === 'si'
+                  ? 'පිළිතුර පරීක්ෂා කරන්න'
+                  : 'Check Answer'
+                : t.submitQuiz}
+            </span>
           </button>
         ) : (
           <>
