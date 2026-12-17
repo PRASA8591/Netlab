@@ -1,17 +1,212 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  browserLocalPersistence,
+  getAuth,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
+import type { LanguageCode } from '../types/academy';
 
-const firebaseConfig = {
-  apiKey: "AIzaSyASsumTjTF9i_jz47nZ3hA8wINi2BdHaH8",
-  authDomain: "netlab-7c157.firebaseapp.com",
-  databaseURL: "https://netlab-7c157-default-rtdb.firebaseio.com",
-  projectId: "netlab-7c157",
-  storageBucket: "netlab-7c157.firebasestorage.app",
-  messagingSenderId: "78203095447",
-  appId: "1:78203095447:web:b2195d15809ac027e35cd2"
+const viteEnv =
+  (import.meta as unknown as { env?: Record<string, string | undefined> })?.env || {};
+
+export const firebaseConfig = {
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || 'AIzaSyASsumTjTF9i_jz47nZ3hA8wINi2BdHaH8',
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN || 'netlab-7c157.firebaseapp.com',
+  databaseURL:
+    viteEnv.VITE_FIREBASE_DATABASE_URL || 'https://netlab-7c157-default-rtdb.firebaseio.com',
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || 'netlab-7c157',
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || 'netlab-7c157.firebasestorage.app',
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || '78203095447',
+  appId: viteEnv.VITE_FIREBASE_APP_ID || '1:78203095447:web:b2195d15809ac027e35cd2',
 };
 
-export const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+// Initialize Firebase App strictly once (singleton)
+export const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const auth: Auth = getAuth(app);
+
+// Configure browser persistence safely when executing inside a browser window
+if (typeof window !== 'undefined') {
+  setPersistence(auth, browserLocalPersistence).catch(() => {
+    // Fallback to Firebase Auth default persistence if browser storage is restricted
+  });
+}
+
+// Initialize Firestore with ignoreUndefinedProperties so optional simulator properties never crash setDoc()
+function initDb(firebaseApp: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(firebaseApp, {
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    return getFirestore(firebaseApp);
+  }
+}
+
+export const db: Firestore = initDb(app);
+
+export const OperationType = {
+  CREATE: 'create',
+  UPDATE: 'update',
+  DELETE: 'delete',
+  LIST: 'list',
+  GET: 'get',
+  WRITE: 'write',
+} as const;
+
+export type OperationType = (typeof OperationType)[keyof typeof OperationType];
+
+export interface FirestoreErrorInfo {
+  error: string;
+  code: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string;
+    email?: string | null;
+    emailVerified?: boolean;
+  };
+}
+
+/**
+ * Recursively removes undefined values from objects and arrays before Firestore writes.
+ * Ensures clean serialization regardless of optional UI or simulator properties.
+ */
+export function sanitizeForFirestore<T>(input: T): T {
+  if (input === null || input === undefined) {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return input
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeForFirestore(item)) as unknown as T;
+  }
+  if (typeof input === 'object') {
+    const proto = Object.getPrototypeOf(input);
+    // Preserve Firestore FieldValue sentinels (serverTimestamp, increment) or Date instances
+    if (proto !== Object.prototype && proto !== null) {
+      return input;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+      if (value !== undefined) {
+        clean[key] = sanitizeForFirestore(value);
+      }
+    }
+    return clean as T;
+  }
+  return input;
+}
+
+/**
+ * Converts Firestore Timestamp, numeric epoch ms, or Date to epoch milliseconds.
+ */
+export function timestampToMillis(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (value && typeof value === 'object') {
+    const maybeTs = value as { toMillis?: () => number; seconds?: number };
+    if (typeof maybeTs.toMillis === 'function') {
+      return maybeTs.toMillis();
+    }
+    if (typeof maybeTs.seconds === 'number') {
+      return maybeTs.seconds * 1000;
+    }
+  }
+  return fallback;
+}
+
+export function classifyFirebaseError(error: unknown, lang: LanguageCode = 'en'): string {
+  if (!error || typeof error !== 'object') {
+    return lang === 'si'
+      ? 'Cloud දත්ත ගබඩාව සමඟ දෝෂයක් ඇති විය.'
+      : 'Cloud storage error occurred.';
+  }
+
+  const errObj = error as { code?: string; message?: string };
+  const code = (errObj.code || '').toLowerCase();
+  const message = errObj.message || '';
+
+  if (code === 'permission-denied' || message.includes('Missing or insufficient permissions')) {
+    return lang === 'si'
+      ? 'අවසරය ප්‍රතික්ෂේප විය: Firestore Security Rules හි /users/{uid} සහ /projects සඳහා අවසර පරීක්ෂා කරන්න.'
+      : 'Permission denied: Ensure Firestore Security Rules allow authenticated access to your /users/{uid} documents.';
+  }
+  if (code === 'unauthenticated') {
+    return lang === 'si'
+      ? 'ඔබගේ පිවිසුම් සැසිය අවලංගු වී ඇත. කරුණාකර නැවත Sign In වන්න.'
+      : 'Authentication required: Please sign in again to sync with Cloud Firestore.';
+  }
+  if (code === 'unavailable' || message.includes('offline')) {
+    return lang === 'si'
+      ? 'Cloud Firestore වෙත සම්බන්ධ විය නොහැක (Offline/Network Error). වෙනස්කම් තාවකාලිකව Local ලෙස සුරැකේ.'
+      : 'Cloud Firestore is offline or unreachable. Changes are preserved locally until reconnected.';
+  }
+  if (code === 'invalid-argument' || message.includes('Unsupported field value')) {
+    return lang === 'si'
+      ? 'වලංගු නොවන දත්ත ආකෘතියක් හඳුනාගත්තේය. කරුණාකර නැවත උත්සාහ කරන්න.'
+      : 'Invalid Firestore payload rejected by SDK. Please verify fields and retry.';
+  }
+  if (code === 'not-found') {
+    return lang === 'si'
+      ? 'ඉල්ලූ Cloud ලේඛනය හමු නොවීය.'
+      : 'Requested Cloud Firestore document was not found.';
+  }
+  if (code === 'resource-exhausted') {
+    return lang === 'si'
+      ? 'Firebase දත්ත සීමාව (Quota) ඉක්මවා ඇත. මඳ වේලාවකින් නැවත උත්සාහ කරන්න.'
+      : 'Firestore quota exceeded. Please wait briefly before retrying.';
+  }
+
+  return message || (lang === 'si' ? 'Cloud දෝෂයක් ඇති විය.' : 'Failed to sync with Cloud Firestore.');
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  lang: LanguageCode = 'en'
+): Error {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    code: (error as { code?: string })?.code || 'unknown',
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+    },
+  };
+  if (typeof console !== 'undefined' && console.error) {
+    console.error('[PrasaTek Firestore Error]', errInfo);
+  }
+  return new Error(classifyFirebaseError(error, lang));
+}
+
+export async function testFirestoreConnection(): Promise<{
+  connected: boolean;
+  reason?: string;
+}> {
+  try {
+    await getDocFromServer(doc(db, 'courses', 'level-1'));
+    return { connected: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('offline') || msg.toLowerCase().includes('unavailable')) {
+      return {
+        connected: false,
+        reason: 'Firestore server unreachable or client offline.',
+      };
+    }
+    // Missing document / permission on health check probe still means Firestore endpoint responded
+    return { connected: true };
+  }
+}

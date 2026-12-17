@@ -284,8 +284,15 @@ export interface ProjectRevision {
   connectionCount: number;
 }
 
+export interface SimulationSettings {
+  mode: SimulationMode;
+  speed: number;
+  gridSnap: boolean;
+}
+
 export interface NetLabProject {
   id: string;
+  projectId?: string;
   name: string;
   description: string;
   storageType: 'local' | 'cloud';
@@ -297,6 +304,7 @@ export interface NetLabProject {
   createdAt: number;
   updatedAt: number;
   topology: TopologyState;
+  simulationSettings?: SimulationSettings;
   schemaVersion: number;
 }
 

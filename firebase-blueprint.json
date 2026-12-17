@@ -1,0 +1,114 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered PrasaTek NetLab student/engineer profile stored at /users/{uid}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "si"] },
+        "learningProgress": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email"]
+    },
+    "NetLabProject": {
+      "title": "NetLabProject",
+      "description": "User-owned network topology project stored at /users/{uid}/projects/{projectId}",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "topology": { "type": "object" },
+        "devices": { "type": "array" },
+        "connections": { "type": "array" },
+        "simulationSettings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "id", "name", "ownerId", "topology"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "User quiz or level assessment score stored at /users/{uid}/quizResults/{resultId}",
+      "type": "object",
+      "properties": {
+        "resultId": { "type": "string" },
+        "uid": { "type": "string" },
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["resultId", "uid", "courseId", "score", "maxScore", "passed"]
+    },
+    "CertificateRecord": {
+      "title": "CertificateRecord",
+      "description": "Earned PrasaTek NetLab Academy certificate stored at /users/{uid}/certificates/{certId}",
+      "type": "object",
+      "properties": {
+        "certId": { "type": "string" },
+        "uid": { "type": "string" },
+        "studentName": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "verificationCode": { "type": "string" },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["certId", "uid", "studentName", "courseId", "verificationCode"]
+    },
+    "CourseOverride": {
+      "title": "CourseOverride",
+      "description": "Admin-managed Academy course catalog entry at /courses/{courseId}",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "level": { "type": "number" },
+        "published": { "type": "boolean" },
+        "titleEn": { "type": "string" },
+        "titleSi": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "level", "published"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-private user profile and Academy learning progress"
+    },
+    "/users/{uid}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/NetLabProject" },
+      "description": "Owner-private network simulation topologies"
+    },
+    "/users/{uid}/quizResults/{resultId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Owner-private lesson & level assessment history"
+    },
+    "/users/{uid}/certificates/{certId}": {
+      "schema": { "$ref": "#/entities/CertificateRecord" },
+      "description": "Owner-private earned PrasaTek NetLab course certificates"
+    },
+    "/sharedProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/NetLabProject" },
+      "description": "Collaboratively shared topologies"
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseOverride" },
+      "description": "Publicly readable Academy courses managed exclusively by admins"
+    },
+    "/admins/{uid}": {
+      "description": "Server-provisioned admin allowlist; never client-writable"
+    }
+  }
+}

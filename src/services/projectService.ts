@@ -2,10 +2,12 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
   where,
 } from 'firebase/firestore';
@@ -15,6 +17,7 @@ import {
   createDefaultServerServices,
   generateId,
 } from '../models/deviceFactory';
+import type { LanguageCode } from '../types/academy';
 import type {
   NetLabProject,
   NetworkDevice,
@@ -22,11 +25,20 @@ import type {
   ProjectShareEntry,
   TopologyState,
 } from '../types/network';
-import { db } from './firebase';
+import {
+  classifyFirebaseError,
+  db,
+  handleFirestoreError,
+  OperationType,
+  sanitizeForFirestore,
+  timestampToMillis,
+} from './firebase';
 
 const LOCAL_PROJECTS_KEY = 'prasatek_netlab_guest_projects_v1';
 const AUTOSAVE_PREFIX = 'prasatek_netlab_autosave_v1_';
 const CURRENT_SCHEMA_VERSION = 2;
+
+const inFlightCloudSaves = new Map<string, Promise<NetLabProject>>();
 
 // ---------- Backward Compatibility Normalizer ----------
 
@@ -85,14 +97,72 @@ export function normalizeTopology(topology: TopologyState): TopologyState {
 }
 
 export function normalizeProject(project: NetLabProject): NetLabProject {
+  const id = project.id || project.projectId || generateId('proj');
+  const topology = normalizeTopology(
+    project.topology || {
+      devices: (project as unknown as { devices?: NetworkDevice[] }).devices || [],
+      connections: (project as unknown as { connections?: TopologyState['connections'] }).connections || [],
+      groups: [],
+    }
+  );
+
   return {
     ...project,
-    topology: normalizeTopology(project.topology),
+    id,
+    projectId: id,
+    createdAt: timestampToMillis(project.createdAt, Date.now()),
+    updatedAt: timestampToMillis(project.updatedAt, Date.now()),
+    topology,
+    simulationSettings: project.simulationSettings || {
+      mode: 'realtime',
+      speed: 1,
+      gridSnap: true,
+    },
     shareAccess: project.shareAccess || 'private',
     sharedWith: Array.isArray(project.sharedWith) ? project.sharedWith : [],
     revisions: Array.isArray(project.revisions) ? project.revisions : [],
     schemaVersion: CURRENT_SCHEMA_VERSION,
   };
+}
+
+/**
+ * Builds the sanitized Firestore document payload with all required schema fields
+ * and serverTimestamp() handling. No undefined properties are retained.
+ */
+export function buildCloudProjectDocument(
+  uid: string,
+  project: NetLabProject,
+  revisionSummary = 'Saved cloud topology snapshot',
+  isNewDocument = false
+): {
+  clientSnapshot: NetLabProject;
+  firestorePayload: Record<string, unknown>;
+} {
+  const normalized = normalizeProject(project);
+  const now = Date.now();
+  const ownerId = normalized.ownerId || uid;
+  const revisions = appendRevision(normalized, revisionSummary);
+
+  const clientSnapshot: NetLabProject = {
+    ...normalized,
+    projectId: normalized.id,
+    storageType: 'cloud',
+    ownerId,
+    updatedAt: now,
+    revisions,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+  };
+
+  const firestorePayload = sanitizeForFirestore({
+    ...clientSnapshot,
+    projectId: clientSnapshot.id,
+    devices: clientSnapshot.topology.devices,
+    connections: clientSnapshot.topology.connections,
+    createdAt: isNewDocument ? serverTimestamp() : clientSnapshot.createdAt,
+    updatedAt: serverTimestamp(),
+  });
+
+  return { clientSnapshot, firestorePayload };
 }
 
 // ---------- Local Guest Storage & Auto-Save ----------
@@ -135,6 +205,7 @@ export function saveGuestProject(
   const normalized = normalizeProject(project);
   const updated: NetLabProject = {
     ...normalized,
+    projectId: normalized.id,
     storageType: 'local',
     updatedAt: Date.now(),
     revisions: appendRevision(normalized, revisionSummary),
@@ -203,64 +274,128 @@ function sharedProjectsCol() {
 }
 
 export async function loadCloudProjects(uid: string): Promise<NetLabProject[]> {
-  const q = query(userProjectsCol(uid), orderBy('updatedAt', 'desc'));
-  const snapshot = await getDocs(q);
-  const results: NetLabProject[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data() as NetLabProject;
-    if (data && data.id && data.topology) {
-      results.push(normalizeProject({ ...data, storageType: 'cloud', ownerId: uid }));
-    }
-  });
-  return results;
+  const path = `users/${uid}/projects`;
+  try {
+    const q = query(userProjectsCol(uid), orderBy('updatedAt', 'desc'));
+    const snapshot = await getDocs(q);
+    const results: NetLabProject[] = [];
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as NetLabProject;
+      if (data && (data.id || data.projectId || docSnap.id)) {
+        results.push(
+          normalizeProject({
+            ...data,
+            id: data.id || data.projectId || docSnap.id,
+            storageType: 'cloud',
+            ownerId: data.ownerId || uid,
+          })
+        );
+      }
+    });
+    results.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return results;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function loadCloudProjectById(
+  uid: string,
+  projectId: string
+): Promise<NetLabProject | null> {
+  const path = `users/${uid}/projects/${projectId}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'projects', projectId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as NetLabProject;
+    return normalizeProject({
+      ...data,
+      id: data.id || snap.id,
+      storageType: 'cloud',
+      ownerId: data.ownerId || uid,
+    });
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.GET, path);
+  }
 }
 
 export async function loadSharedWithMeProjects(userEmail: string): Promise<NetLabProject[]> {
   if (!userEmail) return [];
-  const q = query(
-    sharedProjectsCol(),
-    where('sharedWithEmails', 'array-contains', userEmail.toLowerCase())
-  );
-  const snapshot = await getDocs(q);
-  const results: NetLabProject[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data() as NetLabProject;
-    if (data && data.id && data.topology) {
-      results.push(normalizeProject({ ...data, storageType: 'cloud' }));
-    }
-  });
-  return results;
+  try {
+    const q = query(
+      sharedProjectsCol(),
+      where('sharedWithEmails', 'array-contains', userEmail.toLowerCase())
+    );
+    const snapshot = await getDocs(q);
+    const results: NetLabProject[] = [];
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as NetLabProject;
+      if (data && (data.id || docSnap.id) && data.topology) {
+        results.push(normalizeProject({ ...data, storageType: 'cloud' }));
+      }
+    });
+    return results;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.LIST, 'sharedProjects');
+  }
 }
 
 export async function saveCloudProject(
   uid: string,
   project: NetLabProject,
-  revisionSummary = 'Saved cloud topology snapshot'
+  revisionSummary = 'Saved cloud topology snapshot',
+  isNewDocument = false
 ): Promise<NetLabProject> {
-  const normalized = normalizeProject(project);
-  const updated: NetLabProject = {
-    ...normalized,
-    storageType: 'cloud',
-    ownerId: normalized.ownerId || uid,
-    updatedAt: Date.now(),
-    revisions: appendRevision(normalized, revisionSummary),
-    schemaVersion: CURRENT_SCHEMA_VERSION,
+  const projectKey = `${uid}:${project.id}`;
+  // Serialize overlapping saves for the same project document
+  const previous = inFlightCloudSaves.get(projectKey);
+  const executeSave = async (): Promise<NetLabProject> => {
+    const { clientSnapshot, firestorePayload } = buildCloudProjectDocument(
+      uid,
+      project,
+      revisionSummary,
+      isNewDocument
+    );
+    const ownerId = clientSnapshot.ownerId || uid;
+    const path = `users/${ownerId}/projects/${clientSnapshot.id}`;
+    const ref = doc(db, 'users', ownerId, 'projects', clientSnapshot.id);
+
+    try {
+      await setDoc(ref, firestorePayload, { merge: true });
+
+      if (clientSnapshot.shareAccess && clientSnapshot.shareAccess !== 'private') {
+        const sharedRef = doc(db, 'sharedProjects', clientSnapshot.id);
+        await setDoc(
+          sharedRef,
+          sanitizeForFirestore({
+            ...firestorePayload,
+            sharedWithEmails: (clientSnapshot.sharedWith || []).map((s) =>
+              s.email.toLowerCase()
+            ),
+          }),
+          { merge: true }
+        );
+      }
+
+      clearAutoSaveDraft(clientSnapshot.id);
+      return clientSnapshot;
+    } catch (err) {
+      throw handleFirestoreError(err, OperationType.WRITE, path);
+    }
   };
-  const ownerId = updated.ownerId || uid;
-  const ref = doc(db, 'users', ownerId, 'projects', updated.id);
-  await setDoc(ref, updated);
 
-  // Sync shared mirror if sharing is active
-  if (updated.shareAccess && updated.shareAccess !== 'private') {
-    const sharedRef = doc(db, 'sharedProjects', updated.id);
-    await setDoc(sharedRef, {
-      ...updated,
-      sharedWithEmails: (updated.sharedWith || []).map((s) => s.email.toLowerCase()),
-    });
+  const chainedPromise = previous
+    ? previous.catch(() => undefined).then(executeSave)
+    : executeSave();
+
+  inFlightCloudSaves.set(projectKey, chainedPromise);
+  try {
+    return await chainedPromise;
+  } finally {
+    if (inFlightCloudSaves.get(projectKey) === chainedPromise) {
+      inFlightCloudSaves.delete(projectKey);
+    }
   }
-
-  clearAutoSaveDraft(updated.id);
-  return updated;
 }
 
 export async function updateProjectSharing(
@@ -273,24 +408,41 @@ export async function updateProjectSharing(
     throw new Error('Only the project owner can modify sharing permissions.');
   }
   const updated: NetLabProject = {
-    ...project,
+    ...normalizeProject(project),
     shareAccess,
     sharedWith,
     updatedAt: Date.now(),
   };
-  const ref = doc(db, 'users', uid, 'projects', updated.id);
-  await setDoc(ref, updated);
+  const path = `users/${uid}/projects/${updated.id}`;
+  try {
+    const ref = doc(db, 'users', uid, 'projects', updated.id);
+    await setDoc(
+      ref,
+      sanitizeForFirestore({
+        ...updated,
+        updatedAt: serverTimestamp(),
+      }),
+      { merge: true }
+    );
 
-  const sharedRef = doc(db, 'sharedProjects', updated.id);
-  if (shareAccess === 'private' && sharedWith.length === 0) {
-    await deleteDoc(sharedRef).catch(() => {});
-  } else {
-    await setDoc(sharedRef, {
-      ...updated,
-      sharedWithEmails: sharedWith.map((s) => s.email.toLowerCase()),
-    });
+    const sharedRef = doc(db, 'sharedProjects', updated.id);
+    if (shareAccess === 'private' && sharedWith.length === 0) {
+      await deleteDoc(sharedRef).catch(() => {});
+    } else {
+      await setDoc(
+        sharedRef,
+        sanitizeForFirestore({
+          ...updated,
+          updatedAt: serverTimestamp(),
+          sharedWithEmails: sharedWith.map((s) => s.email.toLowerCase()),
+        }),
+        { merge: true }
+      );
+    }
+    return updated;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, path);
   }
-  return updated;
 }
 
 export function subscribeToSharedProject(
@@ -307,16 +459,21 @@ export function subscribeToSharedProject(
       }
     },
     (err) => {
-      if (onError) onError(err);
+      if (onError) onError(handleFirestoreError(err, OperationType.GET, `sharedProjects/${projectId}`));
     }
   );
 }
 
 export async function deleteCloudProject(uid: string, projectId: string): Promise<void> {
-  const ref = doc(db, 'users', uid, 'projects', projectId);
-  await deleteDoc(ref);
-  await deleteDoc(doc(db, 'sharedProjects', projectId)).catch(() => {});
-  clearAutoSaveDraft(projectId);
+  const path = `users/${uid}/projects/${projectId}`;
+  try {
+    const ref = doc(db, 'users', uid, 'projects', projectId);
+    await deleteDoc(ref);
+    await deleteDoc(doc(db, 'sharedProjects', projectId)).catch(() => {});
+    clearAutoSaveDraft(projectId);
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 export async function transferGuestProjectsToCloud(
@@ -331,15 +488,17 @@ export async function transferGuestProjectsToCloud(
 
   const transferred: NetLabProject[] = [];
   for (const proj of toTransfer) {
+    const newId = generateId('proj');
     const cloudCopy: NetLabProject = {
       ...proj,
-      id: generateId('proj'),
+      id: newId,
+      projectId: newId,
       storageType: 'cloud',
       ownerId: uid,
-      ownerEmail,
+      ownerEmail: ownerEmail || undefined,
       updatedAt: Date.now(),
     };
-    const saved = await saveCloudProject(uid, cloudCopy, 'Transferred from Guest Mode');
+    const saved = await saveCloudProject(uid, cloudCopy, 'Transferred from Guest Mode', true);
     transferred.push(saved);
     deleteGuestProject(proj.id);
   }
@@ -357,8 +516,10 @@ export function createNewProject(
   ownerEmail?: string
 ): NetLabProject {
   const now = Date.now();
+  const id = generateId('proj');
   return normalizeProject({
-    id: generateId('proj'),
+    id,
+    projectId: id,
     name: name.trim() || 'Untitled Network',
     description: description.trim(),
     storageType,
@@ -378,6 +539,11 @@ export function createNewProject(
     createdAt: now,
     updatedAt: now,
     topology,
+    simulationSettings: {
+      mode: 'realtime',
+      speed: 1,
+      gridSnap: true,
+    },
     schemaVersion: CURRENT_SCHEMA_VERSION,
   });
 }
@@ -394,6 +560,7 @@ export function exportProjectToJson(project: NetLabProject): void {
       name: project.name,
       description: project.description,
       topology: project.topology,
+      simulationSettings: project.simulationSettings,
     },
   };
 
@@ -613,16 +780,6 @@ export function parseImportedProjectJson(
   );
 }
 
-export function formatFirestoreError(error: unknown): string {
-  if (!error || typeof error !== 'object') {
-    return 'Cloud storage error occurred.';
-  }
-  const code = (error as { code?: string }).code || '';
-  if (code === 'permission-denied') {
-    return 'Firestore permission denied. Ensure Cloud Firestore security rules allow authenticated user access to /users/{uid}/projects.';
-  }
-  if (code === 'unavailable') {
-    return 'Cloud Firestore is offline or unreachable. Changes remain auto-saved locally.';
-  }
-  return (error as { message?: string }).message || 'Failed to sync project with Cloud Firestore.';
+export function formatFirestoreError(error: unknown, lang: LanguageCode = 'en'): string {
+  return classifyFirebaseError(error, lang);
 }

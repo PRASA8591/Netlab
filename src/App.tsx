@@ -1,14 +1,48 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { AuthModal } from './components/AuthModal';
 import { Dashboard } from './components/Dashboard';
 import { Navbar } from './components/Navbar';
 import { ProfileModal } from './components/ProfileModal';
 import { Workspace } from './components/Workspace';
+import { AcademyHome } from './components/academy/AcademyHome';
+import { AdminPanelModal } from './components/academy/AdminPanelModal';
+import { CertificateModal } from './components/academy/CertificateModal';
+import { LessonView } from './components/academy/LessonView';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
+import {
+  ACADEMY_COURSES,
+  applyCourseOverrides,
+  getAdjacentLessons,
+  getLessonById,
+} from './data/curriculum';
+import { validateLabTopology } from './engine/labValidator';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
-import { logoutUser, subscribeToAuth } from './services/authService';
+import {
+  applyLessonCompletionToProgress,
+  generateVerificationCode,
+  loadCloudCertificates,
+  loadCloudQuizAttempts,
+  loadCourseOverrides,
+  loadGuestCertificates,
+  loadGuestLearningProgress,
+  loadGuestQuizResults,
+  saveCloudCertificate,
+  saveCloudLearningProgress,
+  saveCloudQuizAttempt,
+  saveGuestCertificate,
+  saveGuestLearningProgress,
+  saveGuestQuizResult,
+  type CourseMetadataOverride,
+} from './services/academyService';
+import {
+  checkIsAdmin,
+  ensureUserProfile,
+  logoutUser,
+  subscribeToAuth,
+} from './services/authService';
+import { formatFirestoreError } from './services/projectService';
 import {
   createNewProject,
   deleteCloudProject,
@@ -16,7 +50,6 @@ import {
   exportProjectToJson,
   exportTopologyAsPng,
   exportTopologyAsSvg,
-  formatFirestoreError,
   loadAutoSaveDraft,
   loadCloudProjects,
   loadGuestProjects,
@@ -28,16 +61,33 @@ import {
   transferGuestProjectsToCloud,
   updateProjectSharing,
 } from './services/projectService';
-import type { NetLabProject, ProjectShareEntry } from './types/network';
+import {
+  createEmptyLearningProgress,
+  type CertificateRecord,
+  type CourseLevel,
+  type LabValidationReport,
+  type LanguageCode,
+  type LearningProgress,
+  type Lesson,
+  type QuizAttempt,
+  type SaveSyncStatus,
+  type UserProfile,
+} from './types/academy';
+import type { NetLabProject, ProjectShareEntry, TopologyState } from './types/network';
 
 const THEME_KEY = 'prasatek_netlab_theme';
+const LANG_KEY = 'prasatek_netlab_lang';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [toolsModalOpen, setToolsModalOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [shareModalProject, setShareModalProject] = useState<NetLabProject | null>(null);
   const [userRev, setUserRev] = useState(0);
 
@@ -49,17 +99,51 @@ export default function App() {
     }
   });
 
+  const [lang, setLang] = useState<LanguageCode>(() => {
+    try {
+      return localStorage.getItem(LANG_KEY) === 'si' ? 'si' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  const [currentView, setCurrentView] = useState<'dashboard' | 'workspace'>('dashboard');
+  const [currentView, setCurrentView] = useState<'dashboard' | 'academy' | 'workspace'>(
+    'dashboard'
+  );
   const [guestProjects, setGuestProjects] = useState<NetLabProject[]>(() => loadGuestProjects());
   const [cloudProjects, setCloudProjects] = useState<NetLabProject[]>([]);
   const [sharedProjects, setSharedProjects] = useState<NetLabProject[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeProject, setActiveProject] = useState<NetLabProject | null>(null);
+
+  const [saveStatus, setSaveStatus] = useState<SaveSyncStatus>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Academy state
+  const [courseOverrides, setCourseOverrides] = useState<
+    Record<string, CourseMetadataOverride>
+  >({});
+  const [learningProgress, setLearningProgress] = useState<LearningProgress>(() =>
+    loadGuestLearningProgress()
+  );
+  const [, setQuizAttempts] = useState<QuizAttempt[]>(() => loadGuestQuizResults());
+  const [certificates, setCertificates] = useState<CertificateRecord[]>(() =>
+    loadGuestCertificates()
+  );
+  const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
+  const [activeLabLesson, setActiveLabLesson] = useState<Lesson | null>(null);
+  const [activeLabReport, setActiveLabReport] = useState<LabValidationReport | null>(null);
+  const [viewingCertificate, setViewingCertificate] = useState<CertificateRecord | null>(null);
+
+  const courses = useMemo(
+    () => applyCourseOverrides(ACADEMY_COURSES, courseOverrides),
+    [courseOverrides]
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -71,9 +155,21 @@ export default function App() {
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage quota error
     }
   }, [theme]);
+
+  const handleChangeLanguage = useCallback(
+    (nextLang: LanguageCode) => {
+      setLang(nextLang);
+      try {
+        localStorage.setItem(LANG_KEY, nextLang);
+      } catch {
+        // Ignore storage error
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -86,37 +182,68 @@ export default function App() {
     };
   }, []);
 
-  const refreshCloudProjects = useCallback(async (uid: string, email?: string | null) => {
-    setLoadingCloud(true);
-    setCloudError(null);
-    try {
-      const [owned, shared] = await Promise.all([
-        loadCloudProjects(uid),
-        email ? loadSharedWithMeProjects(email) : Promise.resolve([]),
-      ]);
-      setCloudProjects(owned);
-      setSharedProjects(shared.filter((s) => s.ownerId !== uid));
-    } catch (err) {
-      setCloudError(formatFirestoreError(err));
-    } finally {
-      setLoadingCloud(false);
-    }
+  const refreshCourseOverrides = useCallback(async () => {
+    const overrides = await loadCourseOverrides();
+    setCourseOverrides(overrides);
   }, []);
+
+  useEffect(() => {
+    refreshCourseOverrides();
+  }, [refreshCourseOverrides]);
+
+  const hydrateAccountData = useCallback(
+    async (firebaseUser: User, preloadedProfile?: UserProfile) => {
+      setLoadingCloud(true);
+      setCloudError(null);
+      try {
+        const [profile, adminFlag, owned, shared, quizzes, certs] = await Promise.all([
+          preloadedProfile
+            ? Promise.resolve(preloadedProfile)
+            : ensureUserProfile(firebaseUser, lang),
+          checkIsAdmin(firebaseUser),
+          loadCloudProjects(firebaseUser.uid),
+          firebaseUser.email
+            ? loadSharedWithMeProjects(firebaseUser.email)
+            : Promise.resolve([]),
+          loadCloudQuizAttempts(firebaseUser.uid, lang).catch(() => []),
+          loadCloudCertificates(firebaseUser.uid, lang).catch(() => []),
+        ]);
+
+        setUserProfile(profile);
+        setIsAdmin(adminFlag || profile.role === 'admin');
+        setCloudProjects(owned);
+        setSharedProjects(shared.filter((s) => s.ownerId !== firebaseUser.uid));
+        setLearningProgress(profile.learningProgress || createEmptyLearningProgress());
+        setQuizAttempts(quizzes);
+        setCertificates(certs);
+      } catch (err) {
+        setCloudError(formatFirestoreError(err, lang));
+      } finally {
+        setLoadingCloud(false);
+      }
+    },
+    [lang]
+  );
 
   useEffect(() => {
     const unsubscribe = subscribeToAuth((firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
       if (firebaseUser) {
-        refreshCloudProjects(firebaseUser.uid, firebaseUser.email);
+        hydrateAccountData(firebaseUser);
       } else {
+        setUserProfile(null);
+        setIsAdmin(false);
         setCloudProjects([]);
         setSharedProjects([]);
         setCloudError(null);
+        setLearningProgress(loadGuestLearningProgress());
+        setQuizAttempts(loadGuestQuizResults());
+        setCertificates(loadGuestCertificates());
       }
     });
     return unsubscribe;
-  }, [refreshCloudProjects]);
+  }, [hydrateAccountData]);
 
   // Live Firestore subscription when collaborating on a shared project
   useEffect(() => {
@@ -140,6 +267,41 @@ export default function App() {
     return unsub;
   }, [activeProject?.id, activeProject?.storageType, activeProject?.shareAccess]);
 
+  const persistLearningProgress = useCallback(
+    async (nextProgress: LearningProgress) => {
+      setLearningProgress(nextProgress);
+      if (user) {
+        try {
+          await saveCloudLearningProgress(user.uid, nextProgress, lang);
+        } catch (err) {
+          setCloudError(formatFirestoreError(err, lang));
+        }
+      } else {
+        saveGuestLearningProgress(nextProgress);
+      }
+    },
+    [user, lang]
+  );
+
+  const computeCompletedCourseIds = useCallback(
+    (progress: LearningProgress): string[] => {
+      return courses
+        .filter((c) => {
+          const allLessonsDone = c.lessons.every((l) =>
+            progress.completedLessons.includes(l.id)
+          );
+          const allLabsDone = c.lessons
+            .filter((l) => Boolean(l.lab))
+            .every((l) => l.lab && progress.completedLabs.includes(l.lab.id));
+          return allLessonsDone && allLabsDone;
+        })
+        .map((c) => c.id);
+    },
+    [courses]
+  );
+
+  // ---------- Simulator Project Handlers ----------
+
   const handleCreateProject = async (
     name: string,
     description: string,
@@ -148,6 +310,8 @@ export default function App() {
     const template =
       STARTER_TEMPLATES.find((t) => t.id === templateId) || STARTER_TEMPLATES[0];
     const topology = template.build();
+    setActiveLabLesson(null);
+    setActiveLabReport(null);
 
     if (user) {
       const draft = createNewProject(
@@ -159,24 +323,35 @@ export default function App() {
         user.email || undefined
       );
       try {
-        const saved = await saveCloudProject(user.uid, draft, 'Initial project creation');
+        setSaveStatus('saving');
+        const saved = await saveCloudProject(user.uid, draft, 'Initial project creation', true);
+        setSaveStatus('saved');
+        setSaveError(null);
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
         setCurrentView('workspace');
       } catch (err) {
-        setCloudError(formatFirestoreError(err));
-        throw new Error(formatFirestoreError(err));
+        const msg = formatFirestoreError(err, lang);
+        setSaveStatus('error');
+        setSaveError(msg);
+        setCloudError(msg);
+        throw new Error(msg);
       }
     } else {
       const draft = createNewProject(name, description, topology, 'local');
       const saved = saveGuestProject(draft, 'Initial project creation');
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
+      setSaveStatus('saved');
       setCurrentView('workspace');
     }
   };
 
   const handleOpenProject = (project: NetLabProject) => {
+    setActiveLabLesson(null);
+    setActiveLabReport(null);
+    setSaveStatus('idle');
+    setSaveError(null);
     const autoDraft = loadAutoSaveDraft(project.id);
     if (autoDraft && autoDraft.updatedAt > (project.updatedAt || 0)) {
       setActiveProject({
@@ -191,31 +366,44 @@ export default function App() {
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
     if (updatedProject.storageType === 'cloud' && user) {
+      setSaveStatus('saving');
+      setSaveError(null);
       try {
         const targetUid = updatedProject.ownerId || user.uid;
         const saved = await saveCloudProject(
           targetUid,
           updatedProject,
-          'Updated topology configuration'
+          'Updated topology configuration',
+          false
         );
         if (targetUid === user.uid) {
-          setCloudProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+          setCloudProjects((prev) => {
+            const exists = prev.some((p) => p.id === saved.id);
+            return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev];
+          });
         } else {
           setSharedProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
         }
         setActiveProject(saved);
+        setSaveStatus('saved');
       } catch (err) {
-        throw new Error(formatFirestoreError(err));
+        const msg = formatFirestoreError(err, lang);
+        setSaveStatus('error');
+        setSaveError(msg);
+        throw new Error(msg);
       }
     } else {
       const saved = saveGuestProject(updatedProject, 'Updated topology configuration');
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
+      setSaveStatus('saved');
+      setSaveError(null);
     }
   };
 
   const handleSaveAsProject = async (sourceProject: NetLabProject, newName: string) => {
     if (user) {
+      setSaveStatus('saving');
       const draft = createNewProject(
         newName,
         sourceProject.description,
@@ -224,7 +412,13 @@ export default function App() {
         user.uid,
         user.email || undefined
       );
-      const saved = await saveCloudProject(user.uid, draft, `Saved copy from "${sourceProject.name}"`);
+      const saved = await saveCloudProject(
+        user.uid,
+        draft,
+        `Saved copy from "${sourceProject.name}"`,
+        true
+      );
+      setSaveStatus('saved');
       setCloudProjects((prev) => [saved, ...prev]);
       setActiveProject(saved);
     } else {
@@ -237,6 +431,7 @@ export default function App() {
       const saved = saveGuestProject(draft, `Saved copy from "${sourceProject.name}"`);
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
+      setSaveStatus('saved');
     }
   };
 
@@ -248,11 +443,11 @@ export default function App() {
     const updated = { ...project, name: newName };
     if (project.storageType === 'cloud' && user) {
       try {
-        const saved = await saveCloudProject(user.uid, updated, `Renamed to "${newName}"`);
+        const saved = await saveCloudProject(user.uid, updated, `Renamed to "${newName}"`, false);
         setCloudProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
         if (activeProject?.id === saved.id) setActiveProject(saved);
       } catch (err) {
-        setCloudError(formatFirestoreError(err));
+        setCloudError(formatFirestoreError(err, lang));
       }
     } else {
       const saved = saveGuestProject(updated, `Renamed to "${newName}"`);
@@ -267,7 +462,7 @@ export default function App() {
         await deleteCloudProject(user.uid, project.id);
         setCloudProjects((prev) => prev.filter((p) => p.id !== project.id));
       } catch (err) {
-        setCloudError(formatFirestoreError(err));
+        setCloudError(formatFirestoreError(err, lang));
         return;
       }
     } else {
@@ -291,12 +486,17 @@ export default function App() {
     );
     if (user) {
       try {
-        const saved = await saveCloudProject(user.uid, imported, 'Imported JSON topology');
+        const saved = await saveCloudProject(
+          user.uid,
+          imported,
+          'Imported JSON topology',
+          true
+        );
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
         setCurrentView('workspace');
       } catch (err) {
-        throw new Error(formatFirestoreError(err));
+        throw new Error(formatFirestoreError(err, lang));
       }
     } else {
       const saved = saveGuestProject(imported, 'Imported JSON topology');
@@ -316,7 +516,7 @@ export default function App() {
       setGuestProjects(loadGuestProjects());
       setCloudProjects((prev) => [...transferred, ...prev]);
     } catch (err) {
-      throw new Error(formatFirestoreError(err));
+      throw new Error(formatFirestoreError(err, lang));
     }
   };
 
@@ -326,7 +526,12 @@ export default function App() {
     sharedWith: ProjectShareEntry[]
   ) => {
     if (!user) return;
-    const updated = await updateProjectSharing(user.uid, project, shareAccess, sharedWith);
+    const updated = await updateProjectSharing(
+      user.uid,
+      project,
+      shareAccess,
+      sharedWith
+    );
     setCloudProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     if (activeProject?.id === updated.id) setActiveProject(updated);
   };
@@ -338,6 +543,174 @@ export default function App() {
       setCurrentView('dashboard');
     }
   };
+
+  // ---------- Academy Handlers ----------
+
+  const handleOpenLesson = (lessonId: string) => {
+    setActiveLessonId(lessonId);
+    setCurrentView('academy');
+    const updated: LearningProgress = {
+      ...learningProgress,
+      currentLessonId: lessonId,
+    };
+    persistLearningProgress(updated);
+  };
+
+  const handleToggleBookmark = (lessonId: string) => {
+    const exists = learningProgress.bookmarks.includes(lessonId);
+    const bookmarks = exists
+      ? learningProgress.bookmarks.filter((id) => id !== lessonId)
+      : [...learningProgress.bookmarks, lessonId];
+    persistLearningProgress({ ...learningProgress, bookmarks });
+  };
+
+  const handleSaveNote = (lessonId: string, note: string) => {
+    persistLearningProgress({
+      ...learningProgress,
+      notes: { ...learningProgress.notes, [lessonId]: note },
+    });
+  };
+
+  const handleMarkLessonComplete = (lessonId: string) => {
+    const already = learningProgress.completedLessons.includes(lessonId);
+    const tentative = {
+      ...learningProgress,
+      completedLessons: already
+        ? learningProgress.completedLessons
+        : [...learningProgress.completedLessons, lessonId],
+    };
+    const completedCourses = computeCompletedCourseIds(tentative);
+    const nextProgress = applyLessonCompletionToProgress(
+      learningProgress,
+      lessonId,
+      completedCourses,
+      already ? 0 : 25
+    );
+    persistLearningProgress(nextProgress);
+  };
+
+  const handleQuizAttempt = async (attempt: QuizAttempt) => {
+    if (user) {
+      try {
+        await saveCloudQuizAttempt(user.uid, attempt, lang);
+      } catch (err) {
+        setCloudError(formatFirestoreError(err, lang));
+      }
+    } else {
+      saveGuestQuizResult(attempt);
+    }
+    setQuizAttempts((prev) => [attempt, ...prev]);
+
+    if (attempt.lessonId) {
+      const prevBest = learningProgress.quizScores[attempt.lessonId] || 0;
+      const updatedScores = {
+        ...learningProgress.quizScores,
+        [attempt.lessonId]: Math.max(prevBest, attempt.percentage),
+      };
+      if (attempt.passed) {
+        const tentative = {
+          ...learningProgress,
+          quizScores: updatedScores,
+          completedLessons: learningProgress.completedLessons.includes(attempt.lessonId)
+            ? learningProgress.completedLessons
+            : [...learningProgress.completedLessons, attempt.lessonId],
+        };
+        const nextProgress = applyLessonCompletionToProgress(
+          { ...learningProgress, quizScores: updatedScores },
+          attempt.lessonId,
+          computeCompletedCourseIds(tentative),
+          prevBest < attempt.percentage ? 30 : 0
+        );
+        persistLearningProgress(nextProgress);
+      } else {
+        persistLearningProgress({ ...learningProgress, quizScores: updatedScores });
+      }
+    }
+  };
+
+  const handleLaunchLab = (lesson: Lesson) => {
+    if (!lesson.lab) return;
+    const starterTopology = lesson.lab.buildStarterTopology();
+    const labProj = createNewProject(
+      lesson.lab.title.en,
+      lesson.lab.scenario.en,
+      starterTopology,
+      'local',
+      user?.uid,
+      user?.email || undefined
+    );
+    labProj.id = `academy_lab_${lesson.lab.id}`;
+    setActiveLabLesson(lesson);
+    setActiveLabReport(null);
+    setActiveProject(labProj);
+    setSaveStatus('idle');
+    setCurrentView('workspace');
+  };
+
+  const handleValidateLab = (lesson: Lesson, topologySnapshot: TopologyState) => {
+    if (!lesson.lab) return;
+    const report = validateLabTopology(lesson.lab.validatorId, topologySnapshot, lang);
+    setActiveLabReport(report);
+
+    if (report.passed) {
+      const labAlreadyDone = learningProgress.completedLabs.includes(lesson.lab.id);
+      const completedLabs = labAlreadyDone
+        ? learningProgress.completedLabs
+        : [...learningProgress.completedLabs, lesson.lab.id];
+      const tentative: LearningProgress = {
+        ...learningProgress,
+        completedLabs,
+        completedLessons: learningProgress.completedLessons.includes(lesson.id)
+          ? learningProgress.completedLessons
+          : [...learningProgress.completedLessons, lesson.id],
+      };
+      const nextProgress = applyLessonCompletionToProgress(
+        { ...learningProgress, completedLabs },
+        lesson.id,
+        computeCompletedCourseIds(tentative),
+        labAlreadyDone ? 0 : 75
+      );
+      persistLearningProgress(nextProgress);
+    }
+  };
+
+  const handleClaimCertificate = async (course: CourseLevel) => {
+    const existing = certificates.find((c) => c.courseId === course.id);
+    if (existing) {
+      setViewingCertificate(existing);
+      return;
+    }
+
+    const cert: CertificateRecord = {
+      certId: `cert_${course.id}_${Date.now().toString(36)}`,
+      uid: user?.uid || 'guest',
+      studentName:
+        userProfile?.displayName ||
+        user?.displayName ||
+        user?.email?.split('@')[0] ||
+        'PrasaTek NetLab Student',
+      courseId: course.id,
+      courseTitle: lang === 'si' ? course.certificateTitle.si : course.certificateTitle.en,
+      verificationCode: generateVerificationCode(user?.uid || 'guest', course.id),
+      issuedAt: Date.now(),
+    };
+
+    if (user) {
+      try {
+        await saveCloudCertificate(user.uid, cert, lang);
+      } catch (err) {
+        setCloudError(formatFirestoreError(err, lang));
+      }
+    } else {
+      saveGuestCertificate(cert);
+    }
+
+    setCertificates((prev) => [cert, ...prev]);
+    setViewingCertificate(cert);
+  };
+
+  const activeLessonMatch = activeLessonId ? getLessonById(activeLessonId, courses) : undefined;
+  const adjacentLessons = activeLessonId ? getAdjacentLessons(activeLessonId, courses) : {};
 
   const isActiveReadOnly = Boolean(
     activeProject &&
@@ -359,22 +732,37 @@ export default function App() {
         onNavigate={setCurrentView}
         hasActiveProject={Boolean(activeProject)}
         user={user}
+        isAdmin={isAdmin}
+        lang={lang}
+        onToggleLang={handleChangeLanguage}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenTools={() => setToolsModalOpen(true)}
+        onOpenAdmin={() => setAdminModalOpen(true)}
         onOpenProfile={() => setProfileModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={handleLogout}
       />
 
       {!authReady ? (
-        <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
+        <div className="flex-1 flex items-center justify-center text-sm text-[var(--nl-text-muted)]">
           Initializing PrasaTek NetLab...
         </div>
       ) : currentView === 'workspace' && activeProject ? (
         <Workspace
           project={activeProject}
+          lang={lang}
           readOnly={isActiveReadOnly}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          activeLabLesson={activeLabLesson}
+          activeLabReport={activeLabReport}
+          onValidateLab={handleValidateLab}
+          onReturnToLesson={() => {
+            if (activeLabLesson) setActiveLessonId(activeLabLesson.id);
+            setCurrentView('academy');
+          }}
+          onRetrySave={handleSaveProject}
           onSaveProject={handleSaveProject}
           onSaveAsProject={handleSaveAsProject}
           onExportProject={exportProjectToJson}
@@ -383,15 +771,51 @@ export default function App() {
           onOpenTools={() => setToolsModalOpen(true)}
           onBackToDashboard={() => setCurrentView('dashboard')}
         />
+      ) : currentView === 'academy' ? (
+        activeLessonMatch ? (
+          <LessonView
+            course={activeLessonMatch.course}
+            lesson={activeLessonMatch.lesson}
+            prevLesson={adjacentLessons.prev}
+            nextLesson={adjacentLessons.next}
+            uid={user?.uid || 'guest'}
+            lang={lang}
+            progress={learningProgress}
+            onChangeLang={handleChangeLanguage}
+            onBackToCatalog={() => setActiveLessonId(null)}
+            onOpenLesson={handleOpenLesson}
+            onToggleBookmark={handleToggleBookmark}
+            onSaveNote={handleSaveNote}
+            onMarkLessonComplete={handleMarkLessonComplete}
+            onQuizAttempt={handleQuizAttempt}
+            onLaunchLab={handleLaunchLab}
+          />
+        ) : (
+          <AcademyHome
+            courses={courses}
+            lang={lang}
+            progress={learningProgress}
+            certificates={certificates}
+            onOpenLesson={handleOpenLesson}
+            onLaunchLab={handleLaunchLab}
+            onClaimCertificate={handleClaimCertificate}
+            onViewCertificate={(cert) => setViewingCertificate(cert)}
+          />
+        )
       ) : (
         <Dashboard
           user={user}
+          lang={lang}
           isOnline={isOnline}
           cloudProjects={cloudProjects}
           sharedProjects={sharedProjects}
           guestProjects={guestProjects}
           loadingCloud={loadingCloud}
           cloudError={cloudError}
+          onRetryCloudSync={() => {
+            if (user) hydrateAccountData(user);
+          }}
+          onOpenAcademy={() => setCurrentView('academy')}
           onCreateProject={handleCreateProject}
           onOpenProject={handleOpenProject}
           onRenameProject={handleRenameProject}
@@ -407,25 +831,55 @@ export default function App() {
 
       <AuthModal
         isOpen={authModalOpen}
+        lang={lang}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={() => {
-          if (user) refreshCloudProjects(user.uid, user.email);
+        onSuccess={(signedInUser, profile) => {
+          hydrateAccountData(signedInUser, profile);
         }}
       />
 
       <ProfileModal
         isOpen={profileModalOpen}
         user={user}
+        userProfile={userProfile}
+        lang={lang}
         cloudCount={cloudProjects.length}
         guestCount={guestProjects.length}
+        onChangeLang={handleChangeLanguage}
         onClose={() => setProfileModalOpen(false)}
-        onUpdated={() => setUserRev((r) => r + 1)}
+        onUpdated={(newName, nextLang) => {
+          setUserRev((r) => r + 1);
+          if (userProfile) {
+            setUserProfile({
+              ...userProfile,
+              displayName: newName,
+              preferredLanguage: nextLang,
+            });
+          }
+        }}
       />
 
       <NetworkToolsModal
         isOpen={toolsModalOpen}
         project={activeProject}
+        lang={lang}
         onClose={() => setToolsModalOpen(false)}
+      />
+
+      <AdminPanelModal
+        isOpen={adminModalOpen}
+        isAdmin={isAdmin}
+        courses={courses}
+        overrides={courseOverrides}
+        lang={lang}
+        onSavedOverride={refreshCourseOverrides}
+        onClose={() => setAdminModalOpen(false)}
+      />
+
+      <CertificateModal
+        certificate={viewingCertificate}
+        lang={lang}
+        onClose={() => setViewingCertificate(null)}
       />
 
       <ShareProjectModal

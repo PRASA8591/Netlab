@@ -1,33 +1,57 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { X, CheckCircle2, AlertCircle, Loader2, KeyRound } from 'lucide-react';
+import { UI_TRANSLATIONS } from '../i18n/translations';
 import {
   formatAuthError,
   sendPasswordReset,
   updateUserDisplayName,
 } from '../services/authService';
+import type { LanguageCode, UserProfile } from '../types/academy';
 
 interface ProfileModalProps {
   isOpen: boolean;
   user: User | null;
+  userProfile: UserProfile | null;
+  lang: LanguageCode;
   cloudCount: number;
   guestCount: number;
+  onChangeLang: (lang: LanguageCode) => void;
   onClose: () => void;
-  onUpdated: () => void;
+  onUpdated: (displayName: string, preferredLanguage: LanguageCode) => void;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
   user,
+  userProfile,
+  lang,
   cloudCount,
   guestCount,
+  onChangeLang,
   onClose,
   onUpdated,
 }) => {
-  const [displayName, setDisplayName] = useState(user?.displayName || '');
+  const [displayName, setDisplayName] = useState(
+    userProfile?.displayName || user?.displayName || ''
+  );
+  const [prefLang, setPrefLang] = useState<LanguageCode>(
+    userProfile?.preferredLanguage || lang
+  );
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const t = UI_TRANSLATIONS[lang].profile;
+
+  useEffect(() => {
+    if (isOpen && user) {
+      setDisplayName(userProfile?.displayName || user.displayName || '');
+      setPrefLang(userProfile?.preferredLanguage || lang);
+      setMsg(null);
+      setError(null);
+    }
+  }, [isOpen, user, userProfile, lang]);
 
   if (!isOpen || !user) return null;
 
@@ -37,11 +61,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setMsg(null);
     setError(null);
     try {
-      await updateUserDisplayName(displayName);
-      setMsg('Profile updated.');
-      onUpdated();
+      await updateUserDisplayName(displayName, prefLang);
+      onChangeLang(prefLang);
+      setMsg(t.updatedMsg);
+      onUpdated(displayName.trim(), prefLang);
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, lang));
     } finally {
       setSaving(false);
     }
@@ -55,7 +80,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       await sendPasswordReset(user.email);
       setMsg(`Password reset email sent to ${user.email}.`);
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, lang));
     }
   };
 
@@ -67,7 +92,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     >
       <div className="w-full max-w-md bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--nl-border)]">
-          <h2 className="text-base font-semibold">User Profile & Account</h2>
+          <h2 className="text-base font-semibold">{t.title}</h2>
           <button
             type="button"
             onClick={onClose}
@@ -81,13 +106,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         <div className="p-6 space-y-5 text-sm">
           <div className="grid grid-cols-2 gap-3 p-3.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs">
             <div>
-              <div className="text-slate-400">Cloud Projects</div>
+              <div className="text-slate-400">{t.cloudProjects}</div>
               <div className="text-lg font-semibold font-mono tabular-nums mt-0.5">
                 {cloudCount}
               </div>
             </div>
             <div>
-              <div className="text-slate-400">Local Guest Projects</div>
+              <div className="text-slate-400">{t.guestProjects}</div>
               <div className="text-lg font-semibold font-mono tabular-nums mt-0.5">
                 {guestCount}
               </div>
@@ -109,20 +134,34 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           )}
 
           <form onSubmit={handleSaveProfile} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">
-                Account Email
-              </label>
-              <input
-                type="text"
-                disabled
-                value={user.email || ''}
-                className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs text-slate-400"
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  {t.accountEmail}
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value={user.email || ''}
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs text-slate-400"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  {t.roleLabel}
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value={(userProfile?.role || 'student').toUpperCase()}
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs font-mono text-sky-400"
+                />
+              </div>
             </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1">
-                Display Name
+                {t.displayName}
               </label>
               <input
                 type="text"
@@ -132,6 +171,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
               />
             </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1">
+                {t.preferredLang}
+              </label>
+              <select
+                value={prefLang}
+                onChange={(e) => setPrefLang(e.target.value as LanguageCode)}
+                className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+              >
+                <option value="en">English (EN)</option>
+                <option value="si">සිංහල (Sinhala)</option>
+              </select>
+            </div>
+
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"
@@ -139,7 +193,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[var(--nl-border)] hover:bg-slate-800/40 rounded-lg transition-colors"
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                <span>Reset Password</span>
+                <span>{t.resetPassword}</span>
               </button>
               <button
                 type="submit"
@@ -147,7 +201,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 className="flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium rounded-lg transition-colors"
               >
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Save Profile</span>
+                <span>{t.saveProfile}</span>
               </button>
             </div>
           </form>

@@ -1,22 +1,27 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { X, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { UI_TRANSLATIONS } from '../i18n/translations';
 import {
   formatAuthError,
   loginWithEmail,
   registerWithEmail,
   sendPasswordReset,
 } from '../services/authService';
+import type { LanguageCode, UserProfile } from '../types/academy';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialMode?: 'login' | 'register' | 'reset';
+  lang: LanguageCode;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (user: User, profile: UserProfile) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   initialMode = 'login',
+  lang,
   onClose,
   onSuccess,
 }) => {
@@ -24,9 +29,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const t = UI_TRANSLATIONS[lang].auth;
+
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setSuccessMsg(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -36,7 +51,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccessMsg(null);
 
     if (!email.trim()) {
-      setError('Email address is required.');
+      setError(t.emailRequired);
       return;
     }
 
@@ -44,31 +59,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       if (mode === 'reset') {
         await sendPasswordReset(email);
-        setSuccessMsg('Password reset email sent. Check your inbox.');
+        setSuccessMsg(t.resetSuccess);
         setLoading(false);
         return;
       }
 
       if (!password) {
-        setError('Password is required.');
+        setError(t.passwordRequired);
         setLoading(false);
         return;
       }
 
       if (mode === 'login') {
-        await loginWithEmail(email, password);
+        const result = await loginWithEmail(email, password, lang);
+        onSuccess(result.user, result.profile);
+        onClose();
       } else {
         if (password.length < 6) {
-          setError('Password must be at least 6 characters.');
+          setError(t.passwordTooShort);
           setLoading(false);
           return;
         }
-        await registerWithEmail(email, password, displayName);
+        if (password !== confirmPassword) {
+          setError(t.passwordMismatch);
+          setLoading(false);
+          return;
+        }
+        const result = await registerWithEmail(email, password, displayName, lang);
+        onSuccess(result.user, result.profile);
+        onClose();
       }
-      onSuccess();
-      onClose();
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -91,10 +113,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             />
             <h2 id="auth-modal-title" className="text-base font-semibold">
               {mode === 'login'
-                ? 'Sign In to PrasaTek NetLab'
+                ? t.signInTitle
                 : mode === 'register'
-                ? 'Create NetLab Account'
-                : 'Reset Account Password'}
+                ? t.registerTitle
+                : t.resetTitle}
             </h2>
           </div>
           <button
@@ -122,7 +144,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Sign In
+              {t.signInTab}
             </button>
             <button
               type="button"
@@ -137,7 +159,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Register
+              {t.registerTab}
             </button>
             <button
               type="button"
@@ -152,7 +174,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Reset
+              {t.resetTab}
             </button>
           </div>
 
@@ -174,7 +196,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {mode === 'register' && (
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Full Name
+                  {t.fullName}
                 </label>
                 <input
                   type="text"
@@ -188,7 +210,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                Email Address
+                {t.email}
               </label>
               <input
                 type="email"
@@ -203,7 +225,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {mode !== 'reset' && (
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Password
+                  {t.password}
                 </label>
                 <input
                   type="password"
@@ -211,6 +233,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            )}
+
+            {mode === 'register' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                  {t.confirmPassword}
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
                   className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
                 />
               </div>
@@ -224,22 +262,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>
                 {mode === 'login'
-                  ? 'Sign In'
+                  ? t.signInBtn
                   : mode === 'register'
-                  ? 'Create Account'
-                  : 'Send Reset Link'}
+                  ? t.registerBtn
+                  : t.resetBtn}
               </span>
             </button>
           </form>
 
           <div className="mt-4 pt-4 border-t border-[var(--nl-border)] flex items-center justify-between text-xs text-slate-400">
-            <span>Prefer local browser storage?</span>
+            <span>{t.guestPrompt}</span>
             <button
               type="button"
               onClick={onClose}
               className="text-sky-400 hover:text-sky-300 font-medium whitespace-nowrap"
             >
-              Continue as Guest
+              {t.continueGuest}
             </button>
           </div>
         </div>
