@@ -1,52 +1,58 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Helper Functions
+    // Authentication & Authorization Helpers
     // ===============================================================
 
-    function isAuthenticated() {
+    function signedIn() {
       return request.auth != null;
     }
 
     function isOwner(uid) {
-      return isAuthenticated() && request.auth.uid == uid;
+      return signedIn() && request.auth.uid == uid;
     }
 
+    // Strict server-verified Firebase Auth Custom Claim check for Admins.
+    // Never rely on client-writable profile fields for admin privileges.
     function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return signedIn() && request.auth.token.admin == true;
     }
 
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function noSensitiveCredentialFields() {
+      return !('password' in request.resource.data)
+        && !('passwordHash' in request.resource.data);
+    }
+
     function isValidUserCreate(uid) {
       let data = request.resource.data;
       return data.uid == uid
+        && data.role == 'student'
         && (!('email' in data) || data.email == null || data.email is string)
         && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
-        // Clients can only self-register as 'student'; never allow self-escalation to 'admin'
-        && (!('role' in data) || data.role == 'student')
-        && (!('password' in data))
-        && (!('passwordHash' in data));
+        && noSensitiveCredentialFields();
     }
 
     function isValidUserUpdate(uid) {
       let data = request.resource.data;
       let prev = resource.data;
       return data.uid == uid
-        && (!('role' in data) || data.role == prev.role)
-        && (!('password' in data))
-        && (!('passwordHash' in data))
-        && (!('displayName' in data) || isValidString(data.displayName, 0, 120));
+        && (!('uid' in prev) || prev.uid == uid)
+        // Preserve existing role; block client self-escalation to admin/instructor
+        && (!('role' in prev)
+          ? (!('role' in data) || data.role == 'student')
+          : data.role == prev.role)
+        && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
+        && noSensitiveCredentialFields();
     }
 
-    function isValidProject(uid, projectId) {
+    function isValidProjectPayload(uid, projectId) {
       let data = request.resource.data;
       return data.ownerId == uid
         && (data.id == projectId || data.projectId == projectId)
@@ -54,81 +60,86 @@ service cloud.firestore {
         && data.topology is map;
     }
 
-    function isValidQuizAttempt(uid, resultId) {
-      let data = request.resource.data;
-      return data.uid == uid
-        && data.resultId == resultId
-        && data.courseId is string
-        && data.score is number
-        && data.maxScore is number
-        && data.score >= 0
-        && data.maxScore > 0
-        && data.passed is bool;
-    }
-
-    function isValidCertificate(uid, certId) {
-      let data = request.resource.data;
-      return data.uid == uid
-        && data.certId == certId
-        && isValidString(data.studentName, 1, 140)
-        && isValidString(data.courseId, 1, 100)
-        && isValidString(data.verificationCode, 6, 80);
-    }
-
     // ===============================================================
-    // User Profiles & Private Academy Progress
+    // User Profiles & Private Workspace / Academy Subcollections
     // ===============================================================
 
     match /users/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
+      allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) && isValidUserCreate(uid);
       allow update: if (isOwner(uid) && isValidUserUpdate(uid)) || isAdmin();
-      allow delete: if isAdmin();
+      allow delete: if false;
 
-      // User-owned network simulation projects
+      // User-owned network simulation topologies
       match /projects/{projectId} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && isValidProject(uid, projectId);
-        allow update: if isOwner(uid) && isValidProject(uid, projectId);
-        allow delete: if isOwner(uid);
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidProjectPayload(uid, projectId);
+        allow update: if isOwner(uid)
+          && (!('ownerId' in resource.data) || resource.data.ownerId == uid)
+          && isValidProjectPayload(uid, projectId);
       }
 
-      // User quiz & course assessment results
+      // Learning progress summary documents
+      match /progress/{progressId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      // Immutable quiz assessment history
       match /quizResults/{resultId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidQuizAttempt(uid, resultId);
-        allow update: if isOwner(uid) && isValidQuizAttempt(uid, resultId);
-        allow delete: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.uid == uid
+          && request.resource.data.resultId == resultId
+          && request.resource.data.courseId is string
+          && request.resource.data.score is number
+          && request.resource.data.maxScore is number
+          && request.resource.data.score >= 0
+          && request.resource.data.maxScore > 0
+          && request.resource.data.passed is bool;
+        allow update, delete: if false;
       }
 
-      // Earned PrasaTek NetLab course completion certificates
+      // Earned PrasaTek NetLab Academy certificates
       match /certificates/{certId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidCertificate(uid, certId);
-        allow update: if false;
-        allow delete: if isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.uid == uid
+          && request.resource.data.certId == certId
+          && isValidString(request.resource.data.studentName, 1, 140)
+          && isValidString(request.resource.data.courseId, 1, 100)
+          && isValidString(request.resource.data.verificationCode, 6, 80);
+        allow update, delete: if false;
+      }
+
+      // User lesson bookmarks
+      match /bookmarks/{bookmarkId} {
+        allow read, create, update, delete: if isOwner(uid);
+      }
+
+      // User personal lesson notes
+      match /notes/{noteId} {
+        allow read, create, update, delete: if isOwner(uid);
       }
     }
 
     // ===============================================================
-    // Shared Collaborative Projects
+    // Collaborative Shared Network Projects
     // ===============================================================
 
     match /sharedProjects/{projectId} {
-      allow read: if isAuthenticated() && (
+      allow read: if signedIn() && (
         resource.data.ownerId == request.auth.uid ||
         (request.auth.token.email != null &&
           'sharedWithEmails' in resource.data &&
           request.auth.token.email.lower() in resource.data.sharedWithEmails)
       );
 
-      allow create: if isAuthenticated()
+      allow create: if signedIn()
         && request.resource.data.ownerId == request.auth.uid
         && isValidString(request.resource.data.name, 1, 200)
         && request.resource.data.topology is map;
 
-      allow update: if isAuthenticated() && (
+      allow update: if signedIn() && (
         resource.data.ownerId == request.auth.uid ||
         (resource.data.shareAccess == 'edit' &&
           request.auth.token.email != null &&
@@ -137,31 +148,37 @@ service cloud.firestore {
           request.resource.data.ownerId == resource.data.ownerId)
       );
 
-      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
     }
 
     // ===============================================================
-    // Academy Courses & Admin Allowlist
+    // PrasaTek NetLab Academy Content (Published = Public, Writes = Admin)
     // ===============================================================
 
     match /courses/{courseId} {
-      allow read: if true;
+      allow read: if (resource != null && resource.data.published == true) || isAdmin();
       allow write: if isAdmin();
 
       match /lessons/{lessonId} {
-        allow read: if true;
+        allow read: if (resource != null && resource.data.published == true) || isAdmin();
         allow write: if isAdmin();
       }
     }
 
-    match /admins/{uid} {
-      // Users can read only their own admin marker to render Admin UI cleanly;
-      // Admin grants can ONLY be modified from Firebase Console / Admin SDK.
-      allow get: if isOwner(uid);
-      allow list, write: if false;
+    match /lessons/{lessonId} {
+      allow read: if (resource != null && resource.data.published == true) || isAdmin();
+      allow write: if isAdmin();
     }
 
-    // Explicit default deny for any unspecified collection
+    match /quizzes/{quizId} {
+      allow read: if (resource != null && resource.data.published == true) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // ===============================================================
+    // Default Deny Fallback
+    // ===============================================================
+
     match /{document=**} {
       allow read, write: if false;
     }

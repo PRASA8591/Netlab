@@ -14,7 +14,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "email"]
+      "required": ["uid", "email", "role"]
     },
     "NetLabProject": {
       "title": "NetLabProject",
@@ -23,6 +23,7 @@
       "properties": {
         "projectId": { "type": "string" },
         "id": { "type": "string" },
+        "migratedFromLocalId": { "type": "string" },
         "name": { "type": "string" },
         "description": { "type": "string" },
         "ownerId": { "type": "string" },
@@ -37,7 +38,7 @@
     },
     "QuizAttempt": {
       "title": "QuizAttempt",
-      "description": "User quiz or level assessment score stored at /users/{uid}/quizResults/{resultId}",
+      "description": "Immutable user quiz or level assessment score stored at /users/{uid}/quizResults/{resultId}",
       "type": "object",
       "properties": {
         "resultId": { "type": "string" },
@@ -91,13 +92,22 @@
       "schema": { "$ref": "#/entities/NetLabProject" },
       "description": "Owner-private network simulation topologies"
     },
+    "/users/{uid}/progress/{progressId}": {
+      "description": "Owner-private Academy progress checkpoint documents"
+    },
     "/users/{uid}/quizResults/{resultId}": {
       "schema": { "$ref": "#/entities/QuizAttempt" },
-      "description": "Owner-private lesson & level assessment history"
+      "description": "Owner-private immutable lesson & level assessment history"
     },
     "/users/{uid}/certificates/{certId}": {
       "schema": { "$ref": "#/entities/CertificateRecord" },
       "description": "Owner-private earned PrasaTek NetLab course certificates"
+    },
+    "/users/{uid}/bookmarks/{bookmarkId}": {
+      "description": "Owner-private bookmarked Academy lessons"
+    },
+    "/users/{uid}/notes/{noteId}": {
+      "description": "Owner-private personal lesson notes"
     },
     "/sharedProjects/{projectId}": {
       "schema": { "$ref": "#/entities/NetLabProject" },
@@ -105,10 +115,13 @@
     },
     "/courses/{courseId}": {
       "schema": { "$ref": "#/entities/CourseOverride" },
-      "description": "Publicly readable Academy courses managed exclusively by admins"
+      "description": "Published Academy courses readable publicly; managed exclusively by Firebase Custom Claim admins"
     },
-    "/admins/{uid}": {
-      "description": "Server-provisioned admin allowlist; never client-writable"
+    "/lessons/{lessonId}": {
+      "description": "Published Academy lessons readable publicly; managed exclusively by admins"
+    },
+    "/quizzes/{quizId}": {
+      "description": "Published Academy quizzes readable publicly; managed exclusively by admins"
     }
   }
 }

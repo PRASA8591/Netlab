@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { UI_TRANSLATIONS } from '../i18n/translations';
 import { STARTER_TEMPLATES } from '../models/starterTopologies';
+import type { GuestMigrationItemStatus } from '../services/projectService';
 import type { LanguageCode } from '../types/academy';
 import type { NetLabProject } from '../types/network';
 
@@ -45,7 +46,8 @@ interface DashboardProps {
   onDeleteProject: (project: NetLabProject) => Promise<void>;
   onExportProject: (project: NetLabProject) => void;
   onImportProjectFile: (file: File) => Promise<void>;
-  onTransferGuestToCloud: () => Promise<void>;
+  onTransferGuestToCloud: (onlyFailedIds?: string[]) => Promise<void>;
+  migrationItems?: GuestMigrationItemStatus[];
   onOpenShareModal: (project: NetLabProject) => void;
   onOpenAuth: () => void;
 }
@@ -69,6 +71,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onExportProject,
   onImportProjectFile,
   onTransferGuestToCloud,
+  migrationItems = [],
   onOpenShareModal,
   onOpenAuth,
 }) => {
@@ -123,11 +126,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   };
 
-  const handleTransfer = async () => {
+  const handleTransfer = async (failedOnlyIds?: string[]) => {
     setActionError(null);
     setTransferring(true);
     try {
-      await onTransferGuestToCloud();
+      await onTransferGuestToCloud(failedOnlyIds);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Transfer failed.');
     } finally {
@@ -264,27 +267,95 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {t.signInOrRegister}
             </button>
           </section>
-        ) : guestProjects.length > 0 ? (
-          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[var(--nl-bg-surface)] border border-sky-800/50 rounded-xl">
-            <div className="flex items-start gap-3">
-              <ArrowRightLeft className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
-              <div>
-                <h2 className="text-sm font-semibold">
-                  {guestProjects.length}{' '}
-                  {guestProjects.length === 1 ? t.migrateTitleSingular : t.migrateTitlePlural}
-                </h2>
-                <p className="text-xs text-[var(--nl-text-muted)] mt-0.5">{t.migrateDesc}</p>
+        ) : guestProjects.length > 0 || migrationItems.length > 0 ? (
+          <section className="p-4 bg-[var(--nl-bg-surface)] border border-sky-800/50 rounded-xl space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <ArrowRightLeft className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    {guestProjects.length}{' '}
+                    {guestProjects.length === 1 ? t.migrateTitleSingular : t.migrateTitlePlural}
+                  </h2>
+                  <p className="text-xs text-[var(--nl-text-muted)] mt-0.5">{t.migrateDesc}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {migrationItems.some((m) => m.status === 'failed') && (
+                  <button
+                    type="button"
+                    disabled={transferring}
+                    onClick={() =>
+                      handleTransfer(
+                        migrationItems
+                          .filter((m) => m.status === 'failed')
+                          .map((m) => m.localProjectId)
+                      )
+                    }
+                    className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{lang === 'si' ? 'අසාර්ථක ඒවා නැවත උත්සාහ කරන්න' : 'Retry Failed'}</span>
+                  </button>
+                )}
+                {guestProjects.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={transferring}
+                    onClick={() => handleTransfer()}
+                    className="flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {transferring && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{t.migrateBtn}</span>
+                  </button>
+                )}
               </div>
             </div>
-            <button
-              type="button"
-              disabled={transferring}
-              onClick={handleTransfer}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {transferring && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{t.migrateBtn}</span>
-            </button>
+
+            {migrationItems.length > 0 && (
+              <div className="pt-2 border-t border-[var(--nl-border)] space-y-2">
+                {migrationItems.map((item) => (
+                  <div
+                    key={item.localProjectId}
+                    className="flex items-start justify-between gap-3 text-xs px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{item.projectName}</div>
+                      {item.error && (
+                        <div className="text-red-400 mt-0.5 break-words">{item.error}</div>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 font-mono text-[11px] ${
+                        item.status === 'migrated'
+                          ? 'text-emerald-400'
+                          : item.status === 'failed'
+                          ? 'text-red-400'
+                          : 'text-sky-400'
+                      }`}
+                    >
+                      {item.status === 'uploading'
+                        ? lang === 'si'
+                          ? 'උඩුගත වෙමින්...'
+                          : 'Uploading...'
+                        : item.status === 'verifying'
+                        ? lang === 'si'
+                          ? 'සත්‍යාපනය වෙමින්...'
+                          : 'Verifying...'
+                        : item.status === 'migrated'
+                        ? lang === 'si'
+                          ? 'සාර්ථකයි'
+                          : 'Verified & Migrated'
+                        : item.status === 'failed'
+                        ? lang === 'si'
+                          ? 'අසාර්ථකයි'
+                          : 'Failed'
+                        : 'Pending'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         ) : null}
 

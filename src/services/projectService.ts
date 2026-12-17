@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   orderBy,
@@ -32,6 +33,7 @@ import {
   OperationType,
   sanitizeForFirestore,
   timestampToMillis,
+  waitForAuthenticatedUser,
 } from './firebase';
 
 const LOCAL_PROJECTS_KEY = 'prasatek_netlab_guest_projects_v1';
@@ -273,7 +275,21 @@ function sharedProjectsCol() {
   return collection(db, 'sharedProjects');
 }
 
+export interface GuestMigrationItemStatus {
+  localProjectId: string;
+  projectName: string;
+  status: 'pending' | 'uploading' | 'verifying' | 'migrated' | 'failed';
+  cloudProjectId?: string;
+  error?: string;
+}
+
+export interface GuestMigrationBatchResult {
+  migrated: NetLabProject[];
+  failed: Array<{ localProjectId: string; projectName: string; error: string }>;
+}
+
 export async function loadCloudProjects(uid: string): Promise<NetLabProject[]> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/projects`;
   try {
     const q = query(userProjectsCol(uid), orderBy('updatedAt', 'desc'));
@@ -303,6 +319,7 @@ export async function loadCloudProjectById(
   uid: string,
   projectId: string
 ): Promise<NetLabProject | null> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/projects/${projectId}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid, 'projects', projectId));
@@ -321,6 +338,7 @@ export async function loadCloudProjectById(
 
 export async function loadSharedWithMeProjects(userEmail: string): Promise<NetLabProject[]> {
   if (!userEmail) return [];
+  await waitForAuthenticatedUser();
   try {
     const q = query(
       sharedProjectsCol(),
@@ -346,17 +364,19 @@ export async function saveCloudProject(
   revisionSummary = 'Saved cloud topology snapshot',
   isNewDocument = false
 ): Promise<NetLabProject> {
-  const projectKey = `${uid}:${project.id}`;
+  const authed = await waitForAuthenticatedUser(project.ownerId || uid);
+  const effectiveUid = project.ownerId || authed.uid;
+  const projectKey = `${effectiveUid}:${project.id}`;
   // Serialize overlapping saves for the same project document
   const previous = inFlightCloudSaves.get(projectKey);
   const executeSave = async (): Promise<NetLabProject> => {
     const { clientSnapshot, firestorePayload } = buildCloudProjectDocument(
-      uid,
+      effectiveUid,
       project,
       revisionSummary,
       isNewDocument
     );
-    const ownerId = clientSnapshot.ownerId || uid;
+    const ownerId = clientSnapshot.ownerId || effectiveUid;
     const path = `users/${ownerId}/projects/${clientSnapshot.id}`;
     const ref = doc(db, 'users', ownerId, 'projects', clientSnapshot.id);
 
@@ -374,7 +394,9 @@ export async function saveCloudProject(
             ),
           }),
           { merge: true }
-        );
+        ).catch(() => {
+          // Do not fail primary owner save if collaboration mirror is restricted
+        });
       }
 
       clearAutoSaveDraft(clientSnapshot.id);
@@ -404,6 +426,7 @@ export async function updateProjectSharing(
   shareAccess: 'private' | 'view' | 'edit',
   sharedWith: ProjectShareEntry[]
 ): Promise<NetLabProject> {
+  await waitForAuthenticatedUser(uid);
   if (project.ownerId && project.ownerId !== uid) {
     throw new Error('Only the project owner can modify sharing permissions.');
   }
@@ -465,6 +488,7 @@ export function subscribeToSharedProject(
 }
 
 export async function deleteCloudProject(uid: string, projectId: string): Promise<void> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/projects/${projectId}`;
   try {
     const ref = doc(db, 'users', uid, 'projects', projectId);
@@ -476,33 +500,125 @@ export async function deleteCloudProject(uid: string, projectId: string): Promis
   }
 }
 
+/**
+ * Computes a deterministic cloud project ID for a local guest project so retries
+ * never create duplicate cloud documents in Firestore.
+ */
+export function getDeterministicMigratedId(localProjectId: string): string {
+  const safe = localProjectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.startsWith('mig_') ? safe : `mig_${safe}`;
+}
+
 export async function transferGuestProjectsToCloud(
   uid: string,
   ownerEmail?: string,
-  projectIds?: string[]
-): Promise<NetLabProject[]> {
+  projectIds?: string[],
+  onProgress?: (item: GuestMigrationItemStatus) => void,
+  lang: LanguageCode = 'en'
+): Promise<GuestMigrationBatchResult> {
+  await waitForAuthenticatedUser(uid);
   const guestProjects = loadGuestProjects();
   const toTransfer = projectIds
     ? guestProjects.filter((p) => projectIds.includes(p.id))
     : guestProjects;
 
-  const transferred: NetLabProject[] = [];
+  const existingCloud = await loadCloudProjects(uid).catch(() => [] as NetLabProject[]);
+  const existingById = new Map(existingCloud.map((p) => [p.id, p]));
+
+  const migrated: NetLabProject[] = [];
+  const failed: Array<{ localProjectId: string; projectName: string; error: string }> = [];
+
   for (const proj of toTransfer) {
-    const newId = generateId('proj');
-    const cloudCopy: NetLabProject = {
-      ...proj,
-      id: newId,
-      projectId: newId,
-      storageType: 'cloud',
-      ownerId: uid,
-      ownerEmail: ownerEmail || undefined,
-      updatedAt: Date.now(),
-    };
-    const saved = await saveCloudProject(uid, cloudCopy, 'Transferred from Guest Mode', true);
-    transferred.push(saved);
-    deleteGuestProject(proj.id);
+    const deterministicId = getDeterministicMigratedId(proj.id);
+
+    onProgress?.({
+      localProjectId: proj.id,
+      projectName: proj.name,
+      status: 'uploading',
+      cloudProjectId: deterministicId,
+    });
+
+    try {
+      // Prevent duplicates: if this exact deterministic cloud ID already exists, verify & reuse it
+      if (existingById.has(deterministicId)) {
+        const existing = existingById.get(deterministicId)!;
+        onProgress?.({
+          localProjectId: proj.id,
+          projectName: proj.name,
+          status: 'migrated',
+          cloudProjectId: existing.id,
+        });
+        migrated.push(existing);
+        deleteGuestProject(proj.id);
+        continue;
+      }
+
+      const cloudCopy: NetLabProject = {
+        ...proj,
+        id: deterministicId,
+        projectId: deterministicId,
+        storageType: 'cloud',
+        ownerId: uid,
+        ownerEmail: ownerEmail || undefined,
+        updatedAt: Date.now(),
+      };
+
+      const saved = await saveCloudProject(uid, cloudCopy, 'Transferred from Guest Mode', true);
+
+      // Verify uploaded document exists on Firestore server before removing local copy
+      onProgress?.({
+        localProjectId: proj.id,
+        projectName: proj.name,
+        status: 'verifying',
+        cloudProjectId: saved.id,
+      });
+
+      const cloudRef = doc(db, 'users', uid, 'projects', saved.id);
+      let verifiedExists = false;
+      try {
+        const serverSnap = await getDocFromServer(cloudRef);
+        verifiedExists = serverSnap.exists();
+      } catch {
+        const cachedSnap = await getDoc(cloudRef);
+        verifiedExists = cachedSnap.exists();
+      }
+
+      if (!verifiedExists) {
+        throw new Error(
+          lang === 'si'
+            ? 'Cloud Firestore තුළ ලේඛනය සත්‍යාපනය කිරීම අසාර්ථක විය.'
+            : 'Cloud upload could not be verified on Firestore server. Local copy preserved.'
+        );
+      }
+
+      // Only delete local guest copy AFTER verified cloud persistence
+      deleteGuestProject(proj.id);
+      migrated.push(saved);
+
+      onProgress?.({
+        localProjectId: proj.id,
+        projectName: proj.name,
+        status: 'migrated',
+        cloudProjectId: saved.id,
+      });
+    } catch (err) {
+      const msg = classifyFirebaseError(err, lang, `users/${uid}/projects/${deterministicId}`);
+      failed.push({
+        localProjectId: proj.id,
+        projectName: proj.name,
+        error: msg,
+      });
+      onProgress?.({
+        localProjectId: proj.id,
+        projectName: proj.name,
+        status: 'failed',
+        cloudProjectId: deterministicId,
+        error: msg,
+      });
+    }
   }
-  return transferred;
+
+  return { migrated, failed };
 }
 
 // ---------- Project Factory ----------

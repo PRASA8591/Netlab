@@ -1,11 +1,13 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import {
   createEmptyLearningProgress,
@@ -20,6 +22,7 @@ import {
   OperationType,
   sanitizeForFirestore,
   timestampToMillis,
+  waitForAuthenticatedUser,
 } from './firebase';
 
 const GUEST_PROGRESS_KEY = 'prasatek_netlab_guest_academy_progress_v1';
@@ -97,6 +100,7 @@ export async function saveCloudLearningProgress(
   progress: LearningProgress,
   lang: LanguageCode = 'en'
 ): Promise<void> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}`;
   try {
     await setDoc(
@@ -108,8 +112,76 @@ export async function saveCloudLearningProgress(
       }),
       { merge: true }
     );
+
+    // Keep /users/{uid}/progress/academy synchronized alongside profile summary
+    await setDoc(
+      doc(db, 'users', uid, 'progress', 'academy'),
+      sanitizeForFirestore({
+        uid,
+        ...progress,
+        updatedAt: serverTimestamp(),
+      }),
+      { merge: true }
+    );
   } catch (err) {
     throw handleFirestoreError(err, OperationType.UPDATE, path, lang);
+  }
+}
+
+export async function syncCloudBookmark(
+  uid: string,
+  lessonId: string,
+  bookmarked: boolean,
+  lang: LanguageCode = 'en'
+): Promise<void> {
+  await waitForAuthenticatedUser(uid);
+  const path = `users/${uid}/bookmarks/${lessonId}`;
+  const ref = doc(db, 'users', uid, 'bookmarks', lessonId);
+  try {
+    if (bookmarked) {
+      await setDoc(
+        ref,
+        sanitizeForFirestore({
+          uid,
+          lessonId,
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true }
+      );
+    } else {
+      await deleteDoc(ref);
+    }
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, path, lang);
+  }
+}
+
+export async function syncCloudNote(
+  uid: string,
+  lessonId: string,
+  content: string,
+  lang: LanguageCode = 'en'
+): Promise<void> {
+  await waitForAuthenticatedUser(uid);
+  const path = `users/${uid}/notes/${lessonId}`;
+  const ref = doc(db, 'users', uid, 'notes', lessonId);
+  try {
+    if (content.trim()) {
+      await setDoc(
+        ref,
+        sanitizeForFirestore({
+          uid,
+          lessonId,
+          content,
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true }
+      );
+    } else {
+      await deleteDoc(ref);
+    }
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, path, lang);
   }
 }
 
@@ -118,6 +190,7 @@ export async function saveCloudQuizAttempt(
   attempt: QuizAttempt,
   lang: LanguageCode = 'en'
 ): Promise<QuizAttempt> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/quizResults/${attempt.resultId}`;
   try {
     await setDoc(
@@ -138,6 +211,7 @@ export async function loadCloudQuizAttempts(
   uid: string,
   lang: LanguageCode = 'en'
 ): Promise<QuizAttempt[]> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/quizResults`;
   try {
     const q = query(collection(db, 'users', uid, 'quizResults'), orderBy('completedAt', 'desc'));
@@ -168,6 +242,7 @@ export async function saveCloudCertificate(
   cert: CertificateRecord,
   lang: LanguageCode = 'en'
 ): Promise<CertificateRecord> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/certificates/${cert.certId}`;
   try {
     await setDoc(
@@ -188,6 +263,7 @@ export async function loadCloudCertificates(
   uid: string,
   lang: LanguageCode = 'en'
 ): Promise<CertificateRecord[]> {
+  await waitForAuthenticatedUser(uid);
   const path = `users/${uid}/certificates`;
   try {
     const snap = await getDocs(collection(db, 'users', uid, 'certificates'));
@@ -219,9 +295,18 @@ export interface CourseMetadataOverride {
   updatedAt: number;
 }
 
-export async function loadCourseOverrides(): Promise<Record<string, CourseMetadataOverride>> {
+/**
+ * Queries published courses publicly (satisfying `resource.data.published == true`),
+ * or all courses (including unpublished drafts) when caller holds Firebase Admin Custom Claim.
+ */
+export async function loadCourseOverrides(
+  isAdmin = false
+): Promise<Record<string, CourseMetadataOverride>> {
   try {
-    const snap = await getDocs(collection(db, 'courses'));
+    const q = isAdmin
+      ? query(collection(db, 'courses'))
+      : query(collection(db, 'courses'), where('published', '==', true));
+    const snap = await getDocs(q);
     const map: Record<string, CourseMetadataOverride> = {};
     snap.forEach((docSnap) => {
       const data = docSnap.data();
@@ -244,6 +329,7 @@ export async function saveCourseOverride(
   course: Omit<CourseMetadataOverride, 'updatedAt'>,
   lang: LanguageCode = 'en'
 ): Promise<void> {
+  await waitForAuthenticatedUser();
   const path = `courses/${course.courseId}`;
   try {
     await setDoc(

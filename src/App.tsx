@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { AuthModal } from './components/AuthModal';
 import { Dashboard } from './components/Dashboard';
@@ -34,6 +34,8 @@ import {
   saveGuestCertificate,
   saveGuestLearningProgress,
   saveGuestQuizResult,
+  syncCloudBookmark,
+  syncCloudNote,
   type CourseMetadataOverride,
 } from './services/academyService';
 import {
@@ -42,7 +44,6 @@ import {
   logoutUser,
   subscribeToAuth,
 } from './services/authService';
-import { formatFirestoreError } from './services/projectService';
 import {
   createNewProject,
   deleteCloudProject,
@@ -50,6 +51,7 @@ import {
   exportProjectToJson,
   exportTopologyAsPng,
   exportTopologyAsSvg,
+  formatFirestoreError,
   loadAutoSaveDraft,
   loadCloudProjects,
   loadGuestProjects,
@@ -60,6 +62,7 @@ import {
   subscribeToSharedProject,
   transferGuestProjectsToCloud,
   updateProjectSharing,
+  type GuestMigrationItemStatus,
 } from './services/projectService';
 import {
   createEmptyLearningProgress,
@@ -123,6 +126,7 @@ export default function App() {
 
   const [saveStatus, setSaveStatus] = useState<SaveSyncStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [migrationItems, setMigrationItems] = useState<GuestMigrationItemStatus[]>([]);
 
   // Academy state
   const [courseOverrides, setCourseOverrides] = useState<
@@ -182,47 +186,51 @@ export default function App() {
     };
   }, []);
 
-  const refreshCourseOverrides = useCallback(async () => {
-    const overrides = await loadCourseOverrides();
+  const langRef = useRef<LanguageCode>(lang);
+  langRef.current = lang;
+
+  const refreshCourseOverrides = useCallback(async (adminFlag = false) => {
+    const overrides = await loadCourseOverrides(adminFlag);
     setCourseOverrides(overrides);
   }, []);
 
   useEffect(() => {
-    refreshCourseOverrides();
-  }, [refreshCourseOverrides]);
+    refreshCourseOverrides(isAdmin);
+  }, [refreshCourseOverrides, isAdmin]);
 
   const hydrateAccountData = useCallback(
     async (firebaseUser: User, preloadedProfile?: UserProfile) => {
+      const currentLang = langRef.current;
       setLoadingCloud(true);
       setCloudError(null);
       try {
         const [profile, adminFlag, owned, shared, quizzes, certs] = await Promise.all([
           preloadedProfile
             ? Promise.resolve(preloadedProfile)
-            : ensureUserProfile(firebaseUser, lang),
+            : ensureUserProfile(firebaseUser, currentLang),
           checkIsAdmin(firebaseUser),
           loadCloudProjects(firebaseUser.uid),
           firebaseUser.email
-            ? loadSharedWithMeProjects(firebaseUser.email)
+            ? loadSharedWithMeProjects(firebaseUser.email).catch(() => [])
             : Promise.resolve([]),
-          loadCloudQuizAttempts(firebaseUser.uid, lang).catch(() => []),
-          loadCloudCertificates(firebaseUser.uid, lang).catch(() => []),
+          loadCloudQuizAttempts(firebaseUser.uid, currentLang).catch(() => []),
+          loadCloudCertificates(firebaseUser.uid, currentLang).catch(() => []),
         ]);
 
         setUserProfile(profile);
-        setIsAdmin(adminFlag || profile.role === 'admin');
+        setIsAdmin(adminFlag);
         setCloudProjects(owned);
         setSharedProjects(shared.filter((s) => s.ownerId !== firebaseUser.uid));
         setLearningProgress(profile.learningProgress || createEmptyLearningProgress());
         setQuizAttempts(quizzes);
         setCertificates(certs);
       } catch (err) {
-        setCloudError(formatFirestoreError(err, lang));
+        setCloudError(formatFirestoreError(err, currentLang));
       } finally {
         setLoadingCloud(false);
       }
     },
-    [lang]
+    []
   );
 
   useEffect(() => {
@@ -506,17 +514,51 @@ export default function App() {
     }
   };
 
-  const handleTransferGuestToCloud = async () => {
+  const handleTransferGuestToCloud = async (onlyFailedIds?: string[]) => {
     if (!user) return;
+    const currentGuests = loadGuestProjects();
+    const targetIds = onlyFailedIds && onlyFailedIds.length > 0 ? onlyFailedIds : undefined;
+    const seeded = (targetIds
+      ? currentGuests.filter((g) => targetIds.includes(g.id))
+      : currentGuests
+    ).map<GuestMigrationItemStatus>((g) => ({
+      localProjectId: g.id,
+      projectName: g.name,
+      status: 'pending',
+    }));
+    setMigrationItems(seeded);
+
     try {
-      const transferred = await transferGuestProjectsToCloud(
+      const result = await transferGuestProjectsToCloud(
         user.uid,
-        user.email || undefined
+        user.email || undefined,
+        targetIds,
+        (progressItem) => {
+          setMigrationItems((prev) =>
+            prev.map((p) =>
+              p.localProjectId === progressItem.localProjectId ? progressItem : p
+            )
+          );
+        },
+        lang
       );
       setGuestProjects(loadGuestProjects());
-      setCloudProjects((prev) => [...transferred, ...prev]);
+      if (result.migrated.length > 0) {
+        setCloudProjects((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const fresh = result.migrated.filter((m) => !existingIds.has(m.id));
+          return [...fresh, ...prev];
+        });
+      }
+      if (result.failed.length > 0) {
+        throw new Error(
+          lang === 'si'
+            ? `ව්‍යාපෘති ${result.failed.length}ක් මාරු කිරීම අසාර්ථක විය. දේශීය පිටපත් ආරක්ෂිතව තබා ඇත.`
+            : `${result.failed.length} project(s) failed to upload. Original local copies were preserved for retry.`
+        );
+      }
     } catch (err) {
-      throw new Error(formatFirestoreError(err, lang));
+      throw new Error(err instanceof Error ? err.message : formatFirestoreError(err, lang));
     }
   };
 
@@ -562,6 +604,9 @@ export default function App() {
       ? learningProgress.bookmarks.filter((id) => id !== lessonId)
       : [...learningProgress.bookmarks, lessonId];
     persistLearningProgress({ ...learningProgress, bookmarks });
+    if (user) {
+      syncCloudBookmark(user.uid, lessonId, !exists, lang).catch(() => {});
+    }
   };
 
   const handleSaveNote = (lessonId: string, note: string) => {
@@ -569,6 +614,9 @@ export default function App() {
       ...learningProgress,
       notes: { ...learningProgress.notes, [lessonId]: note },
     });
+    if (user) {
+      syncCloudNote(user.uid, lessonId, note, lang).catch(() => {});
+    }
   };
 
   const handleMarkLessonComplete = (lessonId: string) => {
@@ -824,6 +872,7 @@ export default function App() {
           onExportProject={exportProjectToJson}
           onImportProjectFile={handleImportProjectFile}
           onTransferGuestToCloud={handleTransferGuestToCloud}
+          migrationItems={migrationItems}
           onOpenShareModal={(proj) => setShareModalProject(proj)}
           onOpenAuth={() => setAuthModalOpen(true)}
         />
@@ -872,7 +921,7 @@ export default function App() {
         courses={courses}
         overrides={courseOverrides}
         lang={lang}
-        onSavedOverride={refreshCourseOverrides}
+        onSavedOverride={() => refreshCourseOverrides(isAdmin)}
         onClose={() => setAdminModalOpen(false)}
       />
 

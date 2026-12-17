@@ -16,7 +16,11 @@ import {
   sanitizeForFirestore,
   timestampToMillis,
 } from '../src/services/firebase';
-import { buildCloudProjectDocument, createNewProject } from '../src/services/projectService';
+import {
+  buildCloudProjectDocument,
+  createNewProject,
+  getDeterministicMigratedId,
+} from '../src/services/projectService';
 import { createEmptyLearningProgress } from '../src/types/academy';
 
 let passedCount = 0;
@@ -72,26 +76,43 @@ test('classifyFirebaseError maps key Firestore errors cleanly in EN & SI', () =>
 
   const offline = classifyFirebaseError({ code: 'unavailable', message: 'Offline' }, 'en');
   assert.match(offline, /offline/i);
+  const permPath = classifyFirebaseError(
+    { code: 'permission-denied', message: 'Denied' },
+    'en',
+    'users/u1/projects/p1'
+  );
+  assert.match(permPath, /users\/u1\/projects\/p1/);
 });
 
-test('buildCloudProjectDocument produces complete Firestore project schema', () => {
+test('buildCloudProjectDocument preserves complete topology & deterministic migration IDs', () => {
   const draft = createNewProject('Lab Topology', 'Desc', buildLabTopology('lab-l1-lan-ping'), 'cloud', 'u-1', 'a@b.com');
+  draft.simulationSettings = { mode: 'simulation', speed: 2, gridSnap: false };
   const { firestorePayload } = buildCloudProjectDocument('u-1', draft, 'Unit test', true);
   assert.equal(firestorePayload.ownerId, 'u-1');
   assert.equal(firestorePayload.projectId, draft.id);
   assert.equal(firestorePayload.id, draft.id);
   assert.ok(Array.isArray(firestorePayload.devices) && firestorePayload.devices.length === 3);
   assert.ok(Array.isArray(firestorePayload.connections));
-  assert.ok(firestorePayload.simulationSettings);
+  assert.deepEqual(firestorePayload.simulationSettings, { mode: 'simulation', speed: 2, gridSnap: false });
+  assert.equal(getDeterministicMigratedId('proj_abc'), 'mig_proj_abc');
+  assert.equal(getDeterministicMigratedId('mig_proj_abc'), 'mig_proj_abc');
 });
 
-test('firestore.rules enforces RBAC, field allowlists, and password bans', () => {
+test('firestore.rules enforces Custom Claim RBAC, subcollections, and password bans', () => {
   const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
   assert.match(rules, /rules_version\s*=\s*'2'/);
-  assert.match(rules, /!\('password' in data\)/);
+  assert.match(rules, /request\.auth\.token\.admin\s*==\s*true/);
+  assert.match(rules, /!\('password' in request\.resource\.data\)/);
   assert.match(rules, /match \/users\/\{uid\}/);
+  assert.match(rules, /match \/progress\/\{progressId\}/);
+  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}/);
+  assert.match(rules, /match \/notes\/\{noteId\}/);
+  assert.match(rules, /match \/quizResults\/\{resultId\}/);
+  assert.match(rules, /match \/certificates\/\{certId\}/);
+  assert.match(rules, /match \/sharedProjects\/\{projectId\}/);
   assert.match(rules, /match \/courses\/\{courseId\}/);
-  assert.match(rules, /isAdmin\(\)/);
+  assert.match(rules, /match \/lessons\/\{lessonId\}/);
+  assert.match(rules, /match \/quizzes\/\{quizId\}/);
 });
 
 // 2. Bilingual 10-Level 90-Lesson Curriculum Integrity Tests
@@ -115,9 +136,9 @@ test('Curriculum contains exactly 10 levels and 90 complete bilingual lessons', 
 
 test('Bilingual lesson search finds lessons in both English and Sinhala', () => {
   const enHits = searchAcademyLessons('OSPF', 'en');
-  const siHits = searchAcademyLessons('සබ්නෙට්', 'si');
+  const siHits = searchAcademyLessons('ජාල', 'si');
   assert.ok(enHits.length >= 1);
-  assert.ok(siHits.length >= 0);
+  assert.ok(siHits.length >= 1);
 });
 
 test('Progress tracker & certificate verification code generation work accurately', () => {

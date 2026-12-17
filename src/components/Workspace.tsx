@@ -125,7 +125,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [activeTool, setActiveTool] = useState<WorkspaceTool>('select');
   const [selectedCableType, setSelectedCableType] = useState<CableType>('straight-through');
   const [panMode, setPanMode] = useState(false);
-  const [gridSnap, setGridSnap] = useState(true);
+  const [gridSnap, setGridSnap] = useState(
+    project.simulationSettings?.gridSnap ?? true
+  );
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [saving, setSaving] = useState(false);
@@ -139,11 +141,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [configModalDeviceId, setConfigModalDeviceId] = useState<string | null>(null);
 
   // Simulation playback state
-  const [simMode, setSimMode] = useState<SimulationMode>('realtime');
+  const [simMode, setSimMode] = useState<SimulationMode>(
+    project.simulationSettings?.mode || 'realtime'
+  );
   const [simPackets, setSimPackets] = useState<PacketHop[]>([]);
   const [simIndex, setSimIndex] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
-  const [simSpeed, setSimSpeed] = useState(1);
+  const [simSpeed, setSimSpeed] = useState(project.simulationSettings?.speed || 1);
 
   const [logs, setLogs] = useState<SimulationLogEntry[]>([
     {
@@ -196,6 +200,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ...project,
           name: projectName.trim() || project.name,
           topology,
+          simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
         }).catch(() => {
           // Handled via parent saveStatus & saveError state
         });
@@ -284,6 +289,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         ...project,
         name: projectName.trim() || project.name,
         topology,
+        simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
       });
       setSavedNotice(true);
       appendLog(
@@ -315,6 +321,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ...project,
           name: projectName.trim() || project.name,
           topology,
+          simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
         },
         targetName
       );
@@ -875,6 +882,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     ...project,
     name: projectName.trim() || project.name,
     topology,
+    simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
   };
 
   return (

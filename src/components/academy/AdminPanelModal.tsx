@@ -111,8 +111,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 Admin Authorization Required
               </h3>
               <p className="text-xs text-[var(--nl-text-muted)] max-w-md mx-auto">
-                Only accounts verified in Firestore `/admins/{'{uid}'}` or possessing an
-                admin custom claim may manage published course records.
+                Only accounts possessing a verified Firebase Auth Custom Claim (
+                <code>admin: true</code>) may publish or edit Academy course metadata.
               </p>
             </div>
           ) : (

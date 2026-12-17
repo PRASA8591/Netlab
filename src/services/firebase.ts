@@ -2,14 +2,19 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
+  onAuthStateChanged,
   setPersistence,
   type Auth,
+  type User,
 } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
+  collection,
+  getDocsFromServer,
   getFirestore,
   initializeFirestore,
+  limit,
+  query,
+  where,
   type Firestore,
 } from 'firebase/firestore';
 import type { LanguageCode } from '../types/academy';
@@ -76,6 +81,37 @@ export interface FirestoreErrorInfo {
 }
 
 /**
+ * Waits until Firebase Authentication has restored any cached session and verifies
+ * that an authenticated user is present (and optionally matches expectedUid).
+ */
+export async function waitForAuthenticatedUser(expectedUid?: string): Promise<User> {
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  } else if (!auth.currentUser) {
+    await new Promise<void>((resolve) => {
+      const unsub = onAuthStateChanged(auth, () => {
+        unsub();
+        resolve();
+      });
+    });
+  }
+
+  const current = auth.currentUser;
+  if (!current) {
+    throw Object.assign(new Error('No authenticated Firebase session is active.'), {
+      code: 'unauthenticated',
+    });
+  }
+  if (expectedUid && current.uid !== expectedUid) {
+    throw Object.assign(
+      new Error('Authenticated user UID does not match the target Firestore document owner.'),
+      { code: 'permission-denied' }
+    );
+  }
+  return current;
+}
+
+/**
  * Recursively removes undefined values from objects and arrays before Firestore writes.
  * Ensures clean serialization regardless of optional UI or simulator properties.
  */
@@ -123,7 +159,11 @@ export function timestampToMillis(value: unknown, fallback = 0): number {
   return fallback;
 }
 
-export function classifyFirebaseError(error: unknown, lang: LanguageCode = 'en'): string {
+export function classifyFirebaseError(
+  error: unknown,
+  lang: LanguageCode = 'en',
+  path?: string | null
+): string {
   if (!error || typeof error !== 'object') {
     return lang === 'si'
       ? 'Cloud දත්ත ගබඩාව සමඟ දෝෂයක් ඇති විය.'
@@ -133,11 +173,12 @@ export function classifyFirebaseError(error: unknown, lang: LanguageCode = 'en')
   const errObj = error as { code?: string; message?: string };
   const code = (errObj.code || '').toLowerCase();
   const message = errObj.message || '';
+  const targetLabel = path ? ` (${path})` : '';
 
   if (code === 'permission-denied' || message.includes('Missing or insufficient permissions')) {
     return lang === 'si'
-      ? 'අවසරය ප්‍රතික්ෂේප විය: Firestore Security Rules හි /users/{uid} සහ /projects සඳහා අවසර පරීක්ෂා කරන්න.'
-      : 'Permission denied: Ensure Firestore Security Rules allow authenticated access to your /users/{uid} documents.';
+      ? `අවසරය ප්‍රතික්ෂේප විය${targetLabel}: කරුණාකර Firebase Console හි යාවත්කාලීන කළ firestore.rules ප්‍රකාශයට පත් කර ඇති බව තහවුරු කරන්න.`
+      : `Permission denied${targetLabel}: Verify you are signed in as the resource owner and that the updated firestore.rules are published in Firebase Console.`;
   }
   if (code === 'unauthenticated') {
     return lang === 'si'
@@ -156,8 +197,8 @@ export function classifyFirebaseError(error: unknown, lang: LanguageCode = 'en')
   }
   if (code === 'not-found') {
     return lang === 'si'
-      ? 'ඉල්ලූ Cloud ලේඛනය හමු නොවීය.'
-      : 'Requested Cloud Firestore document was not found.';
+      ? `ඉල්ලූ Cloud ලේඛනය හමු නොවීය${targetLabel}.`
+      : `Requested Cloud Firestore document was not found${targetLabel}.`;
   }
   if (code === 'resource-exhausted') {
     return lang === 'si'
@@ -188,7 +229,7 @@ export function handleFirestoreError(
   if (typeof console !== 'undefined' && console.error) {
     console.error('[PrasaTek Firestore Error]', errInfo);
   }
-  return new Error(classifyFirebaseError(error, lang));
+  return new Error(classifyFirebaseError(error, lang, path));
 }
 
 export async function testFirestoreConnection(): Promise<{
@@ -196,7 +237,12 @@ export async function testFirestoreConnection(): Promise<{
   reason?: string;
 }> {
   try {
-    await getDocFromServer(doc(db, 'courses', 'level-1'));
+    const publishedCoursesQuery = query(
+      collection(db, 'courses'),
+      where('published', '==', true),
+      limit(1)
+    );
+    await getDocsFromServer(publishedCoursesQuery);
     return { connected: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -206,7 +252,6 @@ export async function testFirestoreConnection(): Promise<{
         reason: 'Firestore server unreachable or client offline.',
       };
     }
-    // Missing document / permission on health check probe still means Firestore endpoint responded
     return { connected: true };
   }
 }

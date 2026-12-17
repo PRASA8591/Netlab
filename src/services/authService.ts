@@ -22,7 +22,11 @@ import {
   OperationType,
   sanitizeForFirestore,
   timestampToMillis,
+  waitForAuthenticatedUser,
 } from './firebase';
+
+// Deduplicates overlapping profile create/sync calls between registerWithEmail and onAuthStateChanged
+const inFlightProfileSync = new Map<string, Promise<UserProfile>>();
 
 export function subscribeToAuth(callback: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, callback);
@@ -81,52 +85,99 @@ function normalizeUserProfile(raw: Record<string, unknown>, fallbackUser?: User)
   };
 }
 
+/**
+ * Ensures /users/{uid} exists and is synchronized safely without race conditions.
+ * - Waits for auth initialization and verifies owner UID.
+ * - Preserves existing profile fields and never overwrites administrator privileges.
+ * - Creates missing profiles with role: 'student' and serverTimestamp().
+ */
 export async function ensureUserProfile(
   user: User,
-  preferredLanguage: LanguageCode = 'en'
+  preferredLanguage: LanguageCode = 'en',
+  overrideDisplayName?: string
 ): Promise<UserProfile> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      return normalizeUserProfile(snap.data() as Record<string, unknown>, user);
-    }
-    const payload = buildUserProfilePayload(
-      user.uid,
-      user.email || '',
-      user.displayName || '',
-      preferredLanguage
-    );
-    await setDoc(
-      ref,
-      sanitizeForFirestore({
+  const existingTask = inFlightProfileSync.get(user.uid);
+  if (existingTask) {
+    return existingTask;
+  }
+
+  const task = (async (): Promise<UserProfile> => {
+    const authedUser = await waitForAuthenticatedUser(user.uid);
+    const path = `users/${authedUser.uid}`;
+    const ref = doc(db, 'users', authedUser.uid);
+
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const raw = snap.data() as Record<string, unknown>;
+        const normalized = normalizeUserProfile(raw, authedUser);
+
+        // Safely backfill only missing metadata without ever modifying `role`
+        const repairPatch: Record<string, unknown> = {};
+        if (!raw.uid) repairPatch.uid = authedUser.uid;
+        if (!raw.email && authedUser.email) repairPatch.email = authedUser.email;
+        if (!raw.displayName && (overrideDisplayName || authedUser.displayName)) {
+          repairPatch.displayName =
+            overrideDisplayName?.trim() || authedUser.displayName || normalized.displayName;
+        }
+        if (Object.keys(repairPatch).length > 0) {
+          repairPatch.uid = authedUser.uid;
+          repairPatch.updatedAt = serverTimestamp();
+          await setDoc(ref, sanitizeForFirestore(repairPatch), { merge: true });
+          return {
+            ...normalized,
+            displayName: String(repairPatch.displayName || normalized.displayName),
+            email: String(repairPatch.email || normalized.email),
+            updatedAt: Date.now(),
+          };
+        }
+        return normalized;
+      }
+
+      // Create brand-new profile with strict 'student' role
+      const payload = buildUserProfilePayload(
+        authedUser.uid,
+        authedUser.email || '',
+        overrideDisplayName || authedUser.displayName || '',
+        preferredLanguage
+      );
+      await setDoc(
+        ref,
+        sanitizeForFirestore({
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      return {
         ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    return {
-      ...payload,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-  } catch (err) {
-    throw handleFirestoreError(err, OperationType.WRITE, path, preferredLanguage);
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+    } catch (err) {
+      throw handleFirestoreError(err, OperationType.WRITE, path, preferredLanguage);
+    }
+  })();
+
+  inFlightProfileSync.set(user.uid, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightProfileSync.get(user.uid) === task) {
+      inFlightProfileSync.delete(user.uid);
+    }
   }
 }
 
+/**
+ * Strictly checks Firebase Auth Custom Claims (`admin === true`) to match
+ * Firestore Security Rules `request.auth.token.admin == true`.
+ */
 export async function checkIsAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
   try {
     const tokenResult = await user.getIdTokenResult();
-    if (tokenResult.claims?.admin === true) return true;
-  } catch {
-    // Ignore token claim failure and check allowlist doc
-  }
-  try {
-    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-    return adminSnap.exists();
+    return tokenResult.claims?.admin === true;
   } catch {
     return false;
   }
@@ -141,36 +192,16 @@ export async function registerWithEmail(
   const cleanEmail = email.trim();
   const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Network Engineer';
   const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+
+  // Set displayName on Auth user before creating/syncing Firestore profile
   await updateProfile(credential.user, { displayName: cleanName });
 
-  const profilePayload = buildUserProfilePayload(
-    credential.user.uid,
-    cleanEmail,
-    cleanName,
-    preferredLanguage
-  );
-
-  const path = `users/${credential.user.uid}`;
-  try {
-    await setDoc(
-      doc(db, 'users', credential.user.uid),
-      sanitizeForFirestore({
-        ...profilePayload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-  } catch (err) {
-    throw handleFirestoreError(err, OperationType.CREATE, path, preferredLanguage);
-  }
+  // Deduplicated via inFlightProfileSync if onAuthStateChanged fires concurrently
+  const profile = await ensureUserProfile(credential.user, preferredLanguage, cleanName);
 
   return {
     user: credential.user,
-    profile: {
-      ...profilePayload,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    },
+    profile,
   };
 }
 
@@ -192,21 +223,24 @@ export async function updateUserDisplayName(
   displayName: string,
   preferredLanguage?: LanguageCode
 ): Promise<void> {
-  if (!auth.currentUser) throw new Error('No signed-in user.');
+  const authedUser = await waitForAuthenticatedUser();
   const cleanName = displayName.trim();
-  await updateProfile(auth.currentUser, { displayName: cleanName });
+  await updateProfile(authedUser, { displayName: cleanName });
 
-  const path = `users/${auth.currentUser.uid}`;
+  const path = `users/${authedUser.uid}`;
   try {
+    // Wait for doc existence guarantee first so update preserves existing role & progress
+    await ensureUserProfile(authedUser, preferredLanguage || 'en', cleanName);
+
     const patch: Record<string, unknown> = {
-      uid: auth.currentUser.uid,
+      uid: authedUser.uid,
       displayName: cleanName,
       updatedAt: serverTimestamp(),
     };
     if (preferredLanguage) {
       patch.preferredLanguage = preferredLanguage;
     }
-    await setDoc(doc(db, 'users', auth.currentUser.uid), sanitizeForFirestore(patch), {
+    await setDoc(doc(db, 'users', authedUser.uid), sanitizeForFirestore(patch), {
       merge: true,
     });
   } catch (err) {
