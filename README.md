@@ -281,11 +281,14 @@ npm start
 ```
 
 ## 25. Vercel Deployment
-[`vercel.json`](vercel.json) is pre-configured with `"framework": "vite"`, `"buildCommand": "npm run build"`, `"outputDirectory": "dist"`, and SPA route fallback rewrites (`/(.*) -> /index.html`).
+[`vercel.json`](vercel.json) routes `/api/*` requests to the Vercel Node Serverless handler ([`api/index.ts`](api/index.ts)) backed by [`src/server/apiApp.ts`](src/server/apiApp.ts), and rewrites non-API SPA routes (`/((?!api/).*)`) to `/index.html`.
 
 1. Import the GitHub repository in [Vercel](https://vercel.com/).
-2. Optionally add `VITE_FIREBASE_*` environment variables under **Project Settings > Environment Variables**.
-3. Add your deployed Vercel hostname to **Firebase Console > Authentication > Settings > Authorized domains**.
+2. Configure **Project Settings > Environment Variables**:
+   - **Required for Server Admin SDK**: `FIREBASE_SERVICE_ACCOUNT_JSON` (paste the Service Account JSON for `netlab-7c157`; **never** prefix with `VITE_*`).
+   - **Optional Client Overrides**: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`.
+3. Publish [`firestore.rules`](firestore.rules) in **Firebase Console > Firestore Database > Rules** for project `netlab-7c157`.
+4. Add your deployed Vercel hostname to **Firebase Console > Authentication > Settings > Authorized domains**.
 
 ---
 

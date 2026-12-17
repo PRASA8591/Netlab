@@ -477,8 +477,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Firestore course/lesson/quiz/announcement management works directly via Firebase Custom
                   Claims. To enable server-side account enable/disable, deletion, Custom Claim role
                   assignment, and server quiz grading, configure{' '}
-                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_PATH</code> or{' '}
-                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</code> on the server.
+                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</code> in Vercel Environment
+                  Variables (or{' '}
+                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_PATH</code> locally).
+                  {health.diagnosticMessage ? ` Status: ${health.diagnosticMessage}` : ''}
                 </p>
               </div>
             </div>
@@ -620,10 +622,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     }
                     className="px-3 py-2 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]"
                   >
-                    <option value="all">All Roles</option>
+                    <option value="all">{isSuperAdmin ? 'All Roles' : 'Permitted Students'}</option>
                     <option value="student">Students</option>
-                    <option value="admin">Admins</option>
-                    <option value="super_admin">Super Admins</option>
+                    {isSuperAdmin && <option value="admin">Admins</option>}
+                    {isSuperAdmin && <option value="super_admin">Super Admins</option>}
                   </select>
                   <select
                     value={statusFilter}

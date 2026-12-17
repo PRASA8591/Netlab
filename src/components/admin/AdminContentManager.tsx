@@ -642,7 +642,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                     ))}
                   </select>
                 </div>
-                <div className="md:col-span-3/2">
+                <div className="md:col-span-1">
                   <label className="block text-[var(--nl-text-muted)] mb-1">Title (English)</label>
                   <input
                     type="text"

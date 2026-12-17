@@ -371,7 +371,9 @@ export default function App() {
     const unsubscribe = subscribeToAuth((firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
-        hydrateAccountData(firebaseUser, undefined, undefined, false).finally(() => {
+        const onAdminPath =
+          typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+        hydrateAccountData(firebaseUser, undefined, undefined, onAdminPath).finally(() => {
           setAuthReady(true);
         });
       } else {
@@ -777,13 +779,13 @@ export default function App() {
   };
 
   const handleQuizAttempt = async (attempt: QuizAttempt) => {
-    if (user) {
+    if (user && !attempt.serverVerified) {
       try {
         await saveCloudQuizAttempt(user.uid, attempt, lang);
       } catch (err) {
         setCloudError(formatFirestoreError(err, lang));
       }
-    } else {
+    } else if (!user) {
       saveGuestQuizResult(attempt);
     }
     setQuizAttempts((prev) => [attempt, ...prev]);

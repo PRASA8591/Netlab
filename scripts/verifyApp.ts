@@ -406,6 +406,7 @@ test('mergeAcademyCatalog preserves built-in 10 levels while merging admin cours
 test('firestore.rules protects superAdmin, quizKeys, auditLogs, system/bootstrap, and self-escalation', () => {
   const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
   assert.match(rules, /request\.auth\.token\.superAdmin\s*==\s*true/);
+  assert.match(rules, /resource != null && resource\.data\.role == 'student'/);
   assert.match(rules, /match \/quizKeys\/\{quizId\}/);
   assert.match(rules, /match \/announcements\/\{announcementId\}/);
   assert.match(rules, /match \/auditLogs\/\{logId\}/);
@@ -414,17 +415,440 @@ test('firestore.rules protects superAdmin, quizKeys, auditLogs, system/bootstrap
   assert.match(rules, /isValidUserSelfUpdate/);
 });
 
-test('Super Admin bootstrap script & Express Admin API server files exist with safety guards', () => {
+test('Vercel serverless & Express Admin API files exist and route /api/* separately from SPA', () => {
   const bootstrapSrc = fs.readFileSync(path.resolve('scripts/create-super-admin.js'), 'utf8');
   assert.match(bootstrapSrc, /setCustomUserClaims/);
   assert.match(bootstrapSrc, /superAdmin:\s*true/);
   assert.match(bootstrapSrc, /collection\(['"]system['"]\)\.doc\(['"]bootstrap['"]\)/);
 
-  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
-  assert.match(serverSrc, /\/api\/admin\/users\/:uid\/role/);
-  assert.match(serverSrc, /\/api\/quiz\/grade/);
-  assert.match(serverSrc, /requireSuperAdmin/);
+  const apiAppSrc = fs.readFileSync(path.resolve('src/server/apiApp.ts'), 'utf8');
+  assert.match(apiAppSrc, /\/api\/admin\/users\/:uid\/role/);
+  assert.match(apiAppSrc, /\/api\/quiz\/grade/);
+  assert.match(apiAppSrc, /requireAdminClaim/);
+
+  const vercelJson = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8')) as {
+    rewrites: Array<{ source: string; destination: string }>;
+  };
+  assert.equal(vercelJson.rewrites[0].source, '/api/(.*)');
+  assert.equal(vercelJson.rewrites[0].destination, '/api/index');
+  assert.ok(fs.existsSync(path.resolve('api/index.ts')));
 });
 
+// 6. Task 5 Automated Tests: Credential Validation, Course Updates, Role RBAC & Live HTTP API
+import http from 'node:http';
+import { createApiApp } from '../src/server/apiApp';
+import {
+  EXPECTED_FIREBASE_PROJECT_ID,
+  parseAndValidateServiceAccountJson,
+  type FirebaseAdminContext,
+} from '../src/server/firebaseAdmin';
+
+test('Course creation & updating override built-in curriculum cleanly', () => {
+  const updatedCatalog = mergeAcademyCatalog(
+    ACADEMY_COURSES,
+    [
+      {
+        courseId: 'level-1',
+        level: 1,
+        titleEn: 'Updated Level 1 Foundations',
+        titleSi: 'යාවත්කාලීන මට්ටම 1',
+        subtitleEn: 'Updated subtitle',
+        subtitleSi: 'උපසිරැසිය',
+        descriptionEn: 'Updated course desc',
+        descriptionSi: 'විස්තරය',
+        illustrationKind: 'fundamentals-lan',
+        prerequisites: [],
+        estimatedHours: 5,
+        passingScorePercent: 80,
+        published: false,
+        updatedAt: Date.now(),
+      },
+    ],
+    [],
+    true // Admin Courses view includes unpublished drafts
+  );
+  const lvl1 = updatedCatalog.find((c) => c.id === 'level-1')!;
+  assert.equal(lvl1.title.en, 'Updated Level 1 Foundations');
+  assert.equal(lvl1.passingScorePercent, 80);
+  assert.equal(lvl1.published, false);
+
+  // Student view excludes unpublished courses
+  const studentCatalog = mergeAcademyCatalog(
+    ACADEMY_COURSES,
+    [
+      {
+        courseId: 'level-1',
+        level: 1,
+        titleEn: 'Updated Level 1 Foundations',
+        titleSi: 'යාවත්කාලීන මට්ටම 1',
+        subtitleEn: 'Updated subtitle',
+        subtitleSi: 'උපසිරැසිය',
+        descriptionEn: 'Updated course desc',
+        descriptionSi: 'විස්තරය',
+        illustrationKind: 'fundamentals-lan',
+        prerequisites: [],
+        estimatedHours: 5,
+        passingScorePercent: 80,
+        published: false,
+        updatedAt: Date.now(),
+      },
+    ],
+    [],
+    false
+  );
+  assert.equal(studentCatalog.find((c) => c.id === 'level-1')?.published, false);
+  assert.equal(
+    studentCatalog.filter((c) => c.published).some((c) => c.id === 'level-1'),
+    false
+  );
+});
+
+test('Server credential validator rejects missing, malformed, and wrong-project credentials', () => {
+  const emptyRes = parseAndValidateServiceAccountJson('');
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) assert.equal(emptyRes.code, 'missing-env');
+
+  const badJsonRes = parseAndValidateServiceAccountJson('{not-valid-json');
+  assert.equal(badJsonRes.ok, false);
+  if (!badJsonRes.ok) assert.equal(badJsonRes.code, 'invalid-json');
+
+  const wrongProjRes = parseAndValidateServiceAccountJson(
+    JSON.stringify({
+      type: 'service_account',
+      project_id: 'other-project-999',
+      client_email: 'admin@other-project-999.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\\nTEST\\n-----END PRIVATE KEY-----\\n',
+    })
+  );
+  assert.equal(wrongProjRes.ok, false);
+  if (!wrongProjRes.ok) assert.equal(wrongProjRes.code, 'project-id-mismatch');
+
+  const wrappedValidJson = `'${JSON.stringify({
+    type: 'service_account',
+    project_id: EXPECTED_FIREBASE_PROJECT_ID,
+    client_email: 'firebase-adminsdk@netlab-7c157.iam.gserviceaccount.com',
+    private_key: '-----BEGIN PRIVATE KEY-----\\nSYNTHETIC_TEST_KEY_ONLY\\n-----END PRIVATE KEY-----\\n',
+  })}'`;
+  const validRes = parseAndValidateServiceAccountJson(wrappedValidJson);
+  assert.equal(validRes.ok, true);
+  if (validRes.ok) {
+    assert.equal(validRes.serviceAccount.project_id, EXPECTED_FIREBASE_PROJECT_ID);
+    assert.ok(validRes.serviceAccount.private_key.includes('\nSYNTHETIC_TEST_KEY_ONLY\n'));
+  }
+});
+
+async function runLiveApiTests() {
+  // Test A: Unconfigured Admin SDK behavior on /api/health and protected routes
+  const unconfApp = createApiApp({
+    getContext: () => null,
+    getDiagnostics: () => ({
+      configured: false,
+      code: 'missing-env',
+      message: 'FIREBASE_SERVICE_ACCOUNT_JSON is not set.',
+      projectId: 'netlab-7c157',
+    }),
+    runtimeLabel: 'test-unconfigured',
+  });
+
+  const unconfServer = await new Promise<http.Server>((resolve) => {
+    const s = unconfApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = unconfServer.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      adminSdkConfigured: boolean;
+      diagnosticCode: string;
+    };
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.adminSdkConfigured, false);
+    assert.equal(healthJson.diagnosticCode, 'missing-env');
+
+    const unconfUsers = await fetch(`${base}/api/admin/users`, {
+      headers: { Authorization: 'Bearer dummy' },
+    });
+    assert.equal(unconfUsers.status, 503);
+    const unconfBody = (await unconfUsers.json()) as { code: string };
+    assert.equal(unconfBody.code, 'admin-sdk-unconfigured');
+  } finally {
+    unconfServer.close();
+  }
+
+  // Test B: Configured Admin SDK RBAC, User Scopes, Role Changes & Quiz Grading
+  const mockUsers = [
+    {
+      uid: 'uid-super',
+      email: 'master@prasatek.com',
+      displayName: 'Master Admin',
+      disabled: false,
+      customClaims: { admin: true, superAdmin: true },
+      metadata: { creationTime: '2026-01-01T00:00:00Z' },
+    },
+    {
+      uid: 'uid-admin',
+      email: 'instructor@prasatek.com',
+      displayName: 'Course Admin',
+      disabled: false,
+      customClaims: { admin: true, superAdmin: false },
+      metadata: { creationTime: '2026-01-02T00:00:00Z' },
+    },
+    {
+      uid: 'uid-student',
+      email: 'student@prasatek.com',
+      displayName: 'Nimali Silva',
+      disabled: false,
+      customClaims: {},
+      metadata: { creationTime: '2026-01-03T00:00:00Z' },
+    },
+  ];
+  const mockDocs: Record<string, Record<string, unknown>> = {
+    'users/uid-super': { uid: 'uid-super', role: 'super_admin', email: 'master@prasatek.com', projectCount: 2 },
+    'users/uid-admin': { uid: 'uid-admin', role: 'admin', email: 'instructor@prasatek.com', projectCount: 1 },
+    'users/uid-student': { uid: 'uid-student', role: 'student', email: 'student@prasatek.com', projectCount: 3 },
+    'quizzes/q-test': {
+      quizId: 'q-test',
+      courseId: 'level-1',
+      passingScorePercent: 70,
+      published: true,
+      questions: [{ id: 'q1', type: 'mcq', points: 10 }],
+    },
+    'quizKeys/q-test': {
+      answers: {
+        q1: { type: 'mcq', correctAnswer: 1, points: 10, explanation: { en: 'Correct!', si: 'නිවැරදියි!' } },
+      },
+    },
+  };
+  const auditTrail: Array<Record<string, unknown>> = [];
+
+  const mockDb = {
+    collection(colName: string) {
+      return {
+        where(field: string, _op: string, val: unknown) {
+          return {
+            async get() {
+              const matched = Object.entries(mockDocs)
+                .filter(([k, d]) => k.startsWith(`${colName}/`) && d[field] === val)
+                .map(([k, d]) => ({ id: k.split('/')[1], data: () => d }));
+              return {
+                forEach: (cb: (docSnap: { id: string; data: () => Record<string, unknown> }) => void) =>
+                  matched.forEach(cb),
+              };
+            },
+          };
+        },
+        async get() {
+          const matched = Object.entries(mockDocs)
+            .filter(([k]) => k.startsWith(`${colName}/`))
+            .map(([k, d]) => ({ id: k.split('/')[1], data: () => d }));
+          return {
+            forEach: (cb: (docSnap: { id: string; data: () => Record<string, unknown> }) => void) =>
+              matched.forEach(cb),
+          };
+        },
+        async add(data: Record<string, unknown>) {
+          auditTrail.push(data);
+          return { id: `audit_${auditTrail.length}` };
+        },
+        doc(docId: string) {
+          return {
+            async get() {
+              const d = mockDocs[`${colName}/${docId}`];
+              return { exists: Boolean(d), data: () => d };
+            },
+            async set(data: Record<string, unknown>) {
+              mockDocs[`${colName}/${docId}`] = { ...(mockDocs[`${colName}/${docId}`] || {}), ...data };
+            },
+            collection(subName: string) {
+              return {
+                doc(subId: string) {
+                  return {
+                    async set(data: Record<string, unknown>) {
+                      mockDocs[`${colName}/${docId}/${subName}/${subId}`] = data;
+                    },
+                  };
+                },
+                count() {
+                  return {
+                    async get() {
+                      return { data: () => ({ count: 0 }) };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async recursiveDelete() {
+      return;
+    },
+  };
+
+  const mockAuth = {
+    async verifyIdToken(token: string) {
+      if (token === 'token-super') return { uid: 'uid-super', email: 'master@prasatek.com', admin: true, superAdmin: true };
+      if (token === 'token-admin') return { uid: 'uid-admin', email: 'instructor@prasatek.com', admin: true, superAdmin: false };
+      if (token === 'token-student') return { uid: 'uid-student', email: 'student@prasatek.com' };
+      throw new Error('Invalid token');
+    },
+    async listUsers() {
+      return { users: mockUsers };
+    },
+    async getUser(uid: string) {
+      const found = mockUsers.find((u) => u.uid === uid);
+      if (!found) throw new Error('User not found');
+      return found;
+    },
+    async setCustomUserClaims(uid: string, claims: Record<string, unknown>) {
+      const found = mockUsers.find((u) => u.uid === uid);
+      if (found) found.customClaims = claims;
+    },
+    async updateUser(uid: string, patch: { disabled?: boolean }) {
+      const found = mockUsers.find((u) => u.uid === uid);
+      if (found && typeof patch.disabled === 'boolean') found.disabled = patch.disabled;
+    },
+    async deleteUser(uid: string) {
+      const idx = mockUsers.findIndex((u) => u.uid === uid);
+      if (idx >= 0) mockUsers.splice(idx, 1);
+    },
+  };
+
+  const confApp = createApiApp({
+    getContext: () =>
+      ({
+        app: {} as FirebaseAdminContext['app'],
+        auth: mockAuth as unknown as FirebaseAdminContext['auth'],
+        db: mockDb as unknown as FirebaseAdminContext['db'],
+        projectId: 'netlab-7c157',
+      }) satisfies FirebaseAdminContext,
+    getDiagnostics: () => ({
+      configured: true,
+      code: 'ready',
+      message: 'Ready',
+      projectId: 'netlab-7c157',
+    }),
+    runtimeLabel: 'test-configured',
+  });
+
+  const confServer = await new Promise<http.Server>((resolve) => {
+    const s = confApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = confServer.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Unauthenticated rejected
+    assert.equal((await fetch(`${base}/api/admin/users`)).status, 401);
+
+    // Student denied on all admin endpoints
+    for (const [method, endpoint, body] of [
+      ['GET', '/api/admin/users', undefined],
+      ['POST', '/api/admin/users/uid-student/role', { role: 'admin' }],
+      ['POST', '/api/admin/users/uid-student/status', { disabled: true }],
+      ['DELETE', '/api/admin/users/uid-student', undefined],
+      ['GET', '/api/admin/audit-logs', undefined],
+    ] as const) {
+      const r = await fetch(`${base}${endpoint}`, {
+        method,
+        headers: {
+          Authorization: 'Bearer token-student',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      assert.equal(r.status, 403, `Expected student denial on ${method} ${endpoint}`);
+    }
+
+    // Ordinary Admin reads ONLY students (never Super Admin or other Admins)
+    const adminListRes = await fetch(`${base}/api/admin/users`, {
+      headers: { Authorization: 'Bearer token-admin' },
+    });
+    assert.equal(adminListRes.status, 200);
+    const adminListJson = (await adminListRes.json()) as { users: Array<{ uid: string }>; scope: string };
+    assert.equal(adminListJson.scope, 'students');
+    assert.deepEqual(
+      adminListJson.users.map((u) => u.uid),
+      ['uid-student']
+    );
+
+    // Ordinary Admin cannot promote roles or disable Super Admin or delete accounts
+    assert.equal(
+      (
+        await fetch(`${base}/api/admin/users/uid-student/role`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-admin', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: 'admin' }),
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/admin/users/uid-super/status`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-admin', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ disabled: true }),
+        })
+      ).status,
+      403
+    );
+
+    // Super Admin sees ALL permitted user profiles
+    const superListRes = await fetch(`${base}/api/admin/users`, {
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(superListRes.status, 200);
+    const superListJson = (await superListRes.json()) as { users: Array<{ uid: string }>; scope: string };
+    assert.equal(superListJson.scope, 'all');
+    assert.equal(superListJson.users.length, 3);
+
+    // Super Admin promotes & demotes student safely and cannot self-demote
+    const promoteRes = await fetch(`${base}/api/admin/users/uid-student/role`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(promoteRes.status, 200);
+    assert.equal(mockUsers.find((u) => u.uid === 'uid-student')?.customClaims.admin, true);
+
+    const selfDemoteRes = await fetch(`${base}/api/admin/users/uid-super/role`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'student' }),
+    });
+    assert.equal(selfDemoteRes.status, 400);
+
+    // Server-side quiz grading returns expected ServerQuizGradeResponse shape
+    const gradeRes = await fetch(`${base}/api/quiz/grade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quizId: 'q-test', answers: { q1: 1 } }),
+    });
+    assert.equal(gradeRes.status, 200);
+    const gradeJson = (await gradeRes.json()) as {
+      attempt: { passed: boolean; serverVerified: boolean; score: number };
+      perQuestion: { q1: { correct: boolean } };
+    };
+    assert.equal(gradeJson.attempt.passed, true);
+    assert.equal(gradeJson.attempt.serverVerified, true);
+    assert.equal(gradeJson.perQuestion.q1.correct, true);
+
+    passedCount += 3;
+    console.log('PASS: Unconfigured Admin SDK returns clean 503 + diagnostic health');
+    console.log('PASS: Admin vs Super Admin vs Student RBAC & role management HTTP endpoints enforced');
+    console.log('PASS: Server-side /api/quiz/grade returns verified ServerQuizGradeResponse');
+  } finally {
+    confServer.close();
+  }
+}
+
+await runLiveApiTests();
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+
 

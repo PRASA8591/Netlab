@@ -126,7 +126,7 @@ export async function ensureUserProfile(
         const repairPatch: Record<string, unknown> = {};
         if (!raw.uid) repairPatch.uid = authedUser.uid;
         if (!raw.email && authedUser.email) repairPatch.email = authedUser.email;
-        if (!raw.displayName && (overrideDisplayName || authedUser.displayName)) {
+        if (typeof raw.displayName !== 'string' || !raw.displayName.trim()) {
           repairPatch.displayName =
             overrideDisplayName?.trim() || authedUser.displayName || normalized.displayName;
         }

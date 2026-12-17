@@ -42,6 +42,9 @@ import {
 export interface AdminServerHealth {
   ok: boolean;
   adminSdkConfigured: boolean;
+  diagnosticCode?: string;
+  diagnosticMessage?: string;
+  runtime?: string;
   projectId: string;
 }
 
@@ -66,18 +69,35 @@ async function authHeaders(user: User, forceRefresh = false): Promise<Record<str
 
 export async function getAdminServerHealth(): Promise<AdminServerHealth> {
   try {
-    const res = await fetch('/api/health');
-    if (!res.ok) {
-      return { ok: false, adminSdkConfigured: false, projectId: 'netlab-7c157' };
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return {
+        ok: false,
+        adminSdkConfigured: false,
+        diagnosticCode: 'api-unreachable',
+        diagnosticMessage: 'Backend /api/health endpoint did not return JSON.',
+        projectId: 'netlab-7c157',
+      };
     }
     const data = (await res.json()) as Partial<AdminServerHealth>;
     return {
       ok: Boolean(data.ok),
       adminSdkConfigured: Boolean(data.adminSdkConfigured),
+      diagnosticCode: typeof data.diagnosticCode === 'string' ? data.diagnosticCode : undefined,
+      diagnosticMessage:
+        typeof data.diagnosticMessage === 'string' ? data.diagnosticMessage : undefined,
+      runtime: typeof data.runtime === 'string' ? data.runtime : undefined,
       projectId: String(data.projectId || 'netlab-7c157'),
     };
   } catch {
-    return { ok: false, adminSdkConfigured: false, projectId: 'netlab-7c157' };
+    return {
+      ok: false,
+      adminSdkConfigured: false,
+      diagnosticCode: 'api-unreachable',
+      diagnosticMessage: 'Unable to reach /api/health.',
+      projectId: 'netlab-7c157',
+    };
   }
 }
 
@@ -106,33 +126,72 @@ export async function fetchAllAdminUsers(
   user: User
 ): Promise<{ users: AdminUserSummary[]; source: 'admin-sdk' | 'firestore' }> {
   await waitForAuthenticatedUser(user.uid);
+  let shouldFallbackToFirestore = false;
+
   try {
-    const headers = await authHeaders(user);
-    const res = await fetch('/api/admin/users', { headers });
-    if (res.ok) {
+    let headers = await authHeaders(user, false);
+    let res = await fetch('/api/admin/users', { headers, cache: 'no-store' });
+    if (res.status === 401) {
+      headers = await authHeaders(user, true);
+      res = await fetch('/api/admin/users', { headers, cache: 'no-store' });
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const data = (await res.json()) as { users: AdminUserSummary[] };
       return { users: data.users || [], source: 'admin-sdk' };
     }
-  } catch {
-    // Fallback to Firestore below when backend Admin SDK is unmounted
+
+    if (res.status === 401 || res.status === 403) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(
+        errBody.error || 'Access denied: Administrator Custom Claims could not be verified.'
+      );
+    }
+
+    // 503 admin-sdk-unconfigured or non-JSON static host fallback
+    shouldFallbackToFirestore = true;
+  } catch (err) {
+    // Re-throw explicit 401/403 authorization errors; only fall back on transport/unconfigured server
+    if (!shouldFallbackToFirestore && err instanceof Error && /access denied|claim|token/i.test(err.message)) {
+      throw err;
+    }
+    shouldFallbackToFirestore = true;
   }
 
   try {
-    const snap = await getDocs(collection(db, 'users'));
+    // Force-refresh ID token claims before querying Firestore directly so newly granted claims are active
+    const tokenResult = await user.getIdTokenResult(true);
+    const isSuper = tokenResult.claims?.superAdmin === true;
+    const isAdm = isSuper || tokenResult.claims?.admin === true;
+
+    if (!isAdm) {
+      throw Object.assign(
+        new Error('Permission denied (users): Administrator Custom Claim required.'),
+        { code: 'permission-denied' }
+      );
+    }
+
+    // Super Admins can read all user profiles; regular Admins query only permitted student profiles
+    const usersQuery = isSuper
+      ? query(collection(db, 'users'))
+      : query(collection(db, 'users'), where('role', '==', 'student'));
+
+    const snap = await getDocs(usersQuery);
     const list: AdminUserSummary[] = [];
     snap.forEach((docSnap) => {
       const raw = docSnap.data() as Record<string, unknown>;
       const roleRaw = (raw.role as UserRole) || 'student';
       const lp =
         (raw.learningProgress as LearningProgress | undefined) || createEmptyLearningProgress();
-      const isSuper = roleRaw === 'super_admin';
-      const isAdm = isSuper || roleRaw === 'admin';
+      const rowIsSuper = roleRaw === 'super_admin';
+      const rowIsAdm = rowIsSuper || roleRaw === 'admin';
       list.push({
         uid: String(raw.uid || docSnap.id),
         email: String(raw.email || ''),
         displayName: String(raw.displayName || 'Unnamed User'),
         role: roleRaw,
-        claims: { admin: isAdm, superAdmin: isSuper },
+        claims: { admin: rowIsAdm, superAdmin: rowIsSuper },
         disabled: Boolean(raw.disabled),
         preferredLanguage: raw.preferredLanguage === 'si' ? 'si' : 'en',
         projectCount: typeof raw.projectCount === 'number' ? raw.projectCount : 0,
@@ -239,12 +298,17 @@ export async function saveManagedCourse(
   lang: LanguageCode = 'en'
 ): Promise<void> {
   await waitForAuthenticatedUser(user.uid);
-  const path = `courses/${course.courseId}`;
+  const safeCourseId = course.courseId.trim().replace(/\//g, '-');
+  if (!safeCourseId) {
+    throw new Error('Course ID is required.');
+  }
+  const path = `courses/${safeCourseId}`;
   try {
     await setDoc(
-      doc(db, 'courses', course.courseId),
+      doc(db, 'courses', safeCourseId),
       sanitizeForFirestore({
         ...course,
+        courseId: safeCourseId,
         updatedBy: user.uid,
         updatedAt: serverTimestamp(),
       }),
@@ -253,7 +317,7 @@ export async function saveManagedCourse(
     await recordAdminAudit(
       user,
       'COURSE_SAVED',
-      `courses/${course.courseId}`,
+      path,
       `Level ${course.level} · published=${course.published}`
     );
   } catch (err) {
@@ -324,12 +388,17 @@ export async function saveManagedLesson(
   lang: LanguageCode = 'en'
 ): Promise<void> {
   await waitForAuthenticatedUser(user.uid);
-  const path = `lessons/${lesson.lessonId}`;
+  const safeLessonId = lesson.lessonId.trim().replace(/\//g, '-');
+  if (!safeLessonId) {
+    throw new Error('Lesson ID is required.');
+  }
+  const path = `lessons/${safeLessonId}`;
   try {
     await setDoc(
-      doc(db, 'lessons', lesson.lessonId),
+      doc(db, 'lessons', safeLessonId),
       sanitizeForFirestore({
         ...lesson,
+        lessonId: safeLessonId,
         updatedBy: user.uid,
         updatedAt: serverTimestamp(),
       }),
@@ -338,7 +407,7 @@ export async function saveManagedLesson(
     await recordAdminAudit(
       user,
       'LESSON_SAVED',
-      `lessons/${lesson.lessonId}`,
+      path,
       `course=${lesson.courseId} · order=${lesson.order}`
     );
   } catch (err) {

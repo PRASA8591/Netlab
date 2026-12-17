@@ -59,7 +59,7 @@ service cloud.firestore {
         && (!('disabled' in prev)
           ? (!('disabled' in data) || data.disabled == false)
           : data.disabled == prev.disabled)
-        && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
+        && (!('displayName' in data) || data.displayName == null || isValidString(data.displayName, 0, 120))
         && noSensitiveCredentialFields();
     }
 
@@ -76,7 +76,7 @@ service cloud.firestore {
     // ===============================================================
 
     match /users/{uid} {
-      allow read: if isOwner(uid) || isAdmin();
+      allow read: if isOwner(uid) || isSuperAdmin() || (isAdmin() && resource != null && resource.data.role == 'student');
       allow create: if isOwner(uid) && isValidUserCreate(uid);
       // Owners update profile/progress safely; only Super Admin custom claim holders
       // or trusted server Admin SDK may alter privileged metadata directly.

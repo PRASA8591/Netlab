@@ -295,6 +295,7 @@ export interface QuizAttempt {
   maxScore: number;
   percentage: number;
   passed: boolean;
+  serverVerified?: boolean;
   completedAt: number;
 }
 
