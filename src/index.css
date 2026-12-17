@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-body: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --nl-bg-app: #F1F5F9;
+    --nl-bg-surface: #FFFFFF;
+    --nl-bg-surface-2: #F8FAFC;
+    --nl-bg-canvas: #E2E8F0;
+    --nl-border: #CBD5E1;
+    --nl-text-primary: #0F172A;
+    --nl-text-secondary: #334155;
+    --nl-text-muted: #64748B;
+  }
+
+  .dark {
+    --nl-bg-app: #090D16;
+    --nl-bg-surface: #111827;
+    --nl-bg-surface-2: #0D1320;
+    --nl-bg-canvas: #070B13;
+    --nl-border: #1E293B;
+    --nl-text-primary: #F1F5F9;
+    --nl-text-secondary: #CBD5E1;
+    --nl-text-muted: #64748B;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-body);
+    background-color: var(--nl-bg-app);
+    color: var(--nl-text-primary);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes linkFlow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-link-flow {
+  animation: linkFlow 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-link-flow {
+    animation: none;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PrasaTek NetLab",
+  "description": "Advanced Online Network Simulator by PrasaTek System Solutions. Build, configure, and simulate real IPv4 networks in your browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

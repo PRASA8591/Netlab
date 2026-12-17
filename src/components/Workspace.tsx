@@ -1,0 +1,1336 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Cable,
+  Check,
+  Copy,
+  Download,
+  FilePlus2,
+  Grid,
+  Hand,
+  Layers,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  MousePointer2,
+  Play,
+  Redo2,
+  RotateCcw,
+  Save,
+  Trash2,
+  Undo2,
+  Wrench,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { computeAllRoutingTables } from '../engine/routingEngine';
+import {
+  simulateDnsLookup,
+  simulatePing,
+  simulateTraceroute,
+} from '../engine/simulationEngine';
+import { CABLE_TYPES } from '../models/deviceCatalog';
+import { createDevice, generateId, generateMacAddress } from '../models/deviceFactory';
+import { saveAutoSaveDraft } from '../services/projectService';
+import type {
+  CableType,
+  DeviceGroup,
+  DeviceType,
+  NetLabProject,
+  NetworkConnection,
+  NetworkDevice,
+  PacketHop,
+  SimulationLogEntry,
+  SimulationMode,
+  WorkspaceTool,
+} from '../types/network';
+import { useWorkspaceHistory } from '../workspace/useWorkspaceHistory';
+import { DeviceConfigModal } from './modals/DeviceConfigModal';
+import { ConsoleBottomPanel } from './workspace/ConsoleBottomPanel';
+import { DeviceLibrarySidebar } from './workspace/DeviceLibrarySidebar';
+import { PropertiesSidebar } from './workspace/PropertiesSidebar';
+import {
+  TopologyCanvas,
+  type ActivePacketAnimation,
+} from './workspace/TopologyCanvas';
+
+interface WorkspaceProps {
+  project: NetLabProject;
+  readOnly?: boolean;
+  onSaveProject: (updatedProject: NetLabProject) => Promise<void>;
+  onSaveAsProject: (updatedProject: NetLabProject, newName: string) => Promise<void>;
+  onExportProject: (project: NetLabProject) => void;
+  onExportSvg: (project: NetLabProject) => void;
+  onExportPng: (project: NetLabProject) => Promise<void>;
+  onOpenTools: () => void;
+  onBackToDashboard: () => void;
+}
+
+const GROUP_COLORS = ['#38BDF8', '#10B981', '#F59E0B', '#A855F7', '#EC4899'];
+
+export const Workspace: React.FC<WorkspaceProps> = ({
+  project,
+  readOnly = false,
+  onSaveProject,
+  onSaveAsProject,
+  onExportProject,
+  onExportSvg,
+  onExportPng,
+  onOpenTools,
+  onBackToDashboard,
+}) => {
+  const {
+    topology,
+    canUndo,
+    canRedo,
+    commitTopology,
+    replacePresentSilent,
+    undo,
+    redo,
+    resetHistory,
+  } = useWorkspaceHistory(project.topology);
+
+  const [projectName, setProjectName] = useState(project.name);
+  const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+  const [activeTool, setActiveTool] = useState<WorkspaceTool>('select');
+  const [selectedCableType, setSelectedCableType] = useState<CableType>('straight-through');
+  const [panMode, setPanMode] = useState(false);
+  const [gridSnap, setGridSnap] = useState(true);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState(`${project.name} Copy`);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [clipboardDevices, setClipboardDevices] = useState<NetworkDevice[]>([]);
+  const [configModalDeviceId, setConfigModalDeviceId] = useState<string | null>(null);
+
+  // Simulation playback state
+  const [simMode, setSimMode] = useState<SimulationMode>('realtime');
+  const [simPackets, setSimPackets] = useState<PacketHop[]>([]);
+  const [simIndex, setSimIndex] = useState(0);
+  const [simPlaying, setSimPlaying] = useState(false);
+  const [simSpeed, setSimSpeed] = useState(1);
+
+  const [logs, setLogs] = useState<SimulationLogEntry[]>([
+    {
+      id: generateId('log'),
+      timestamp: Date.now(),
+      severity: 'info',
+      source: 'Workspace',
+      message: `Loaded topology "${project.name}" (${project.topology.devices.length} devices, ${project.topology.connections.length} links).`,
+    },
+  ]);
+  const [activePacket, setActivePacket] = useState<ActivePacketAnimation | null>(null);
+  const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
+  const [mobileRightOpen, setMobileRightOpen] = useState(false);
+
+  const workspaceRootRef = useRef<HTMLDivElement | null>(null);
+  const loadedProjectIdRef = useRef<string>(project.id);
+
+  useEffect(() => {
+    if (loadedProjectIdRef.current !== project.id) {
+      loadedProjectIdRef.current = project.id;
+      resetHistory(project.topology);
+      setProjectName(project.name);
+      setSelectedDeviceIds([]);
+      setSelectedConnectionId(null);
+      setSimPackets([]);
+      setSimIndex(0);
+      setSimPlaying(false);
+      setActivePacket(null);
+    } else if (readOnly) {
+      replacePresentSilent(project.topology);
+      setProjectName(project.name);
+    }
+  }, [project.id, project.name, project.topology, readOnly, resetHistory, replacePresentSilent]);
+
+  // Debounced local auto-save draft
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveAutoSaveDraft(project.id, topology);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [project.id, topology]);
+
+  // Step-by-step Simulation Playback Timer
+  useEffect(() => {
+    if (!simPlaying || simPackets.length === 0) return;
+    const intervalMs = Math.max(220, Math.round(700 / simSpeed));
+    const timer = window.setInterval(() => {
+      setSimIndex((prev) => {
+        if (prev + 1 >= simPackets.length) {
+          setSimPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [simPlaying, simPackets.length, simSpeed]);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const appendLog = useCallback(
+    (
+      severity: SimulationLogEntry['severity'],
+      source: string,
+      message: string,
+      details?: string
+    ) => {
+      setLogs((prev) => [
+        ...prev.slice(-199),
+        {
+          id: generateId('log'),
+          timestamp: Date.now(),
+          severity,
+          source,
+          message,
+          details,
+        },
+      ]);
+    },
+    []
+  );
+
+  const emitPacketTrace = useCallback(
+    (hops: PacketHop[], success: boolean, logMsg: string) => {
+      if (hops.length > 0) {
+        setActivePacket({
+          id: generateId('pkt'),
+          hops,
+          success,
+        });
+        setSimPackets(hops);
+        setSimIndex(0);
+        if (simMode === 'simulation') {
+          setSimPlaying(true);
+        }
+      }
+      appendLog(success ? 'success' : 'error', 'PacketFlow', logMsg);
+    },
+    [simMode, appendLog]
+  );
+
+  const handleSave = async () => {
+    if (readOnly) {
+      setSaveAsName(`${projectName} Copy`);
+      setSaveAsOpen(true);
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveProject({
+        ...project,
+        name: projectName.trim() || project.name,
+        topology,
+      });
+      setSavedNotice(true);
+      appendLog(
+        'success',
+        'Storage',
+        `Saved "${projectName.trim() || project.name}" to ${
+          project.storageType === 'cloud' ? 'Cloud Firestore' : 'Local Guest Storage'
+        }.`
+      );
+      window.setTimeout(() => setSavedNotice(false), 2000);
+    } catch (err) {
+      appendLog(
+        'error',
+        'Storage',
+        err instanceof Error ? err.message : 'Failed to save project.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmSaveAs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetName = saveAsName.trim() || `${projectName} Copy`;
+    setSaving(true);
+    try {
+      await onSaveAsProject(
+        {
+          ...project,
+          name: projectName.trim() || project.name,
+          topology,
+        },
+        targetName
+      );
+      setSaveAsOpen(false);
+      appendLog('success', 'Storage', `Saved new project copy "${targetName}".`);
+    } catch (err) {
+      appendLog(
+        'error',
+        'Storage',
+        err instanceof Error ? err.message : 'Failed to Save As.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await (workspaceRootRef.current || document.documentElement).requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      setIsFullscreen((f) => !f);
+    }
+  };
+
+  const handleAddDevice = (type: DeviceType, x: number, y: number) => {
+    const newDev = createDevice(type, x, y, topology.devices);
+    commitTopology((prev) => ({
+      ...prev,
+      devices: [...prev.devices, newDev],
+    }));
+    setSelectedDeviceIds([newDev.id]);
+    setSelectedConnectionId(null);
+    appendLog('info', 'Topology', `Added ${newDev.name} (${type}) to canvas.`);
+  };
+
+  const handleQuickAddDevice = (type: DeviceType) => {
+    const offset = (topology.devices.length % 6) * 28;
+    const worldX = Math.round((360 - pan.x) / zoom + offset);
+    const worldY = Math.round((200 - pan.y) / zoom + offset);
+    handleAddDevice(type, worldX, worldY);
+    setMobileLeftOpen(false);
+  };
+
+  const handleMoveDevicesLive = (updates: Array<{ id: string; x: number; y: number }>) => {
+    const map = new Map(updates.map((u) => [u.id, u]));
+    replacePresentSilent((prev) => ({
+      ...prev,
+      devices: prev.devices.map((d) => {
+        const upd = map.get(d.id);
+        return upd ? { ...d, x: upd.x, y: upd.y } : d;
+      }),
+    }));
+  };
+
+  const handleCommitMoveDevices = (beforeDevices: NetworkDevice[]) => {
+    const afterDevices = topology.devices;
+    replacePresentSilent((prev) => ({ ...prev, devices: beforeDevices }));
+    commitTopology((prev) => ({ ...prev, devices: afterDevices }));
+  };
+
+  const handleUpdateDevice = useCallback(
+    (updated: NetworkDevice) => {
+      commitTopology((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) => (d.id === updated.id ? updated : d)),
+      }));
+    },
+    [commitTopology]
+  );
+
+  const handleReplaceAllDevices = useCallback(
+    (nextDevices: NetworkDevice[]) => {
+      replacePresentSilent((prev) => ({
+        ...prev,
+        devices: nextDevices,
+      }));
+    },
+    [replacePresentSilent]
+  );
+
+  const handleUpdateConnection = useCallback(
+    (updated: NetworkConnection) => {
+      commitTopology((prev) => ({
+        ...prev,
+        connections: prev.connections.map((c) => (c.id === updated.id ? updated : c)),
+      }));
+    },
+    [commitTopology]
+  );
+
+  const handleDeleteDevices = useCallback(
+    (deviceIds: string[]) => {
+      if (deviceIds.length === 0) return;
+      const idSet = new Set(deviceIds);
+      commitTopology((prev) => ({
+        ...prev,
+        devices: prev.devices.filter((d) => !idSet.has(d.id)),
+        connections: prev.connections.filter(
+          (c) => !idSet.has(c.sourceDeviceId) && !idSet.has(c.targetDeviceId)
+        ),
+      }));
+      setSelectedDeviceIds([]);
+      appendLog('info', 'Topology', `Deleted ${deviceIds.length} device(s) and attached links.`);
+    },
+    [commitTopology, appendLog]
+  );
+
+  const handleDeleteConnection = useCallback(
+    (connectionId: string) => {
+      commitTopology((prev) => ({
+        ...prev,
+        connections: prev.connections.filter((c) => c.id !== connectionId),
+      }));
+      setSelectedConnectionId(null);
+      appendLog('info', 'Topology', 'Disconnected link.');
+    },
+    [commitTopology, appendLog]
+  );
+
+  const handleCreateConnection = (
+    srcDevId: string,
+    srcIfId: string,
+    dstDevId: string,
+    dstIfId: string,
+    cableType: CableType
+  ) => {
+    const conn: NetworkConnection = {
+      id: generateId('link'),
+      sourceDeviceId: srcDevId,
+      sourceInterfaceId: srcIfId,
+      targetDeviceId: dstDevId,
+      targetInterfaceId: dstIfId,
+      cableType,
+    };
+    commitTopology((prev) => ({
+      ...prev,
+      connections: [...prev.connections, conn],
+    }));
+
+    const src = topology.devices.find((d) => d.id === srcDevId);
+    const dst = topology.devices.find((d) => d.id === dstDevId);
+    appendLog('success', 'Link', `Connected ${src?.name} to ${dst?.name} (${cableType}).`);
+  };
+
+  const cloneDeviceList = useCallback(
+    (sourceList: NetworkDevice[], baseExisting: NetworkDevice[]): NetworkDevice[] => {
+      const existingNames = new Set(baseExisting.map((d) => d.name.toLowerCase()));
+      return sourceList.map((src) => {
+        const clone: NetworkDevice = JSON.parse(JSON.stringify(src));
+        clone.id = generateId('dev');
+        let copyName = `${src.name}-Copy`;
+        let n = 2;
+        while (existingNames.has(copyName.toLowerCase())) {
+          copyName = `${src.name}-Copy${n}`;
+          n += 1;
+        }
+        existingNames.add(copyName.toLowerCase());
+        clone.name = copyName;
+        clone.x += 40;
+        clone.y += 40;
+        clone.groupId = undefined;
+        clone.macTable = [];
+        clone.arpTable = [];
+        clone.interfaces = clone.interfaces.map((iface) => ({
+          ...iface,
+          id: generateId('if'),
+          macAddress: generateMacAddress(),
+        }));
+        return clone;
+      });
+    },
+    []
+  );
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedDeviceIds.length === 0) return;
+    const selected = topology.devices.filter((d) => selectedDeviceIds.includes(d.id));
+    if (selected.length === 0) return;
+    const clones = cloneDeviceList(selected, topology.devices);
+    commitTopology((prev) => ({
+      ...prev,
+      devices: [...prev.devices, ...clones],
+    }));
+    setSelectedDeviceIds(clones.map((c) => c.id));
+    appendLog('info', 'Topology', `Duplicated ${clones.length} device(s).`);
+  }, [selectedDeviceIds, topology.devices, cloneDeviceList, commitTopology, appendLog]);
+
+  const handleCopySelected = useCallback(() => {
+    if (selectedDeviceIds.length === 0) return;
+    const selected = topology.devices.filter((d) => selectedDeviceIds.includes(d.id));
+    if (selected.length > 0) {
+      setClipboardDevices(JSON.parse(JSON.stringify(selected)));
+      appendLog('info', 'Clipboard', `Copied ${selected.length} device(s) to clipboard.`);
+    }
+  }, [selectedDeviceIds, topology.devices, appendLog]);
+
+  const handlePasteClipboard = useCallback(() => {
+    if (clipboardDevices.length === 0) return;
+    const clones = cloneDeviceList(clipboardDevices, topology.devices);
+    commitTopology((prev) => ({
+      ...prev,
+      devices: [...prev.devices, ...clones],
+    }));
+    setSelectedDeviceIds(clones.map((c) => c.id));
+    appendLog('info', 'Clipboard', `Pasted ${clones.length} device(s) onto canvas.`);
+  }, [clipboardDevices, topology.devices, cloneDeviceList, commitTopology, appendLog]);
+
+  const handleGroupSelected = useCallback(() => {
+    if (selectedDeviceIds.length < 2) return;
+    const currentGroups = topology.groups || [];
+    const newGroup: DeviceGroup = {
+      id: generateId('grp'),
+      name: `Zone ${currentGroups.length + 1}`,
+      color: GROUP_COLORS[currentGroups.length % GROUP_COLORS.length],
+    };
+    const idSet = new Set(selectedDeviceIds);
+    commitTopology((prev) => ({
+      ...prev,
+      groups: [...(prev.groups || []), newGroup],
+      devices: prev.devices.map((d) =>
+        idSet.has(d.id) ? { ...d, groupId: newGroup.id } : d
+      ),
+    }));
+    appendLog(
+      'success',
+      'Topology',
+      `Grouped ${selectedDeviceIds.length} devices into "${newGroup.name}".`
+    );
+  }, [selectedDeviceIds, topology.groups, commitTopology, appendLog]);
+
+  const handleAlignDevices = (axis: 'horizontal' | 'vertical') => {
+    const selected = topology.devices.filter((d) => selectedDeviceIds.includes(d.id));
+    if (selected.length < 2) return;
+    const avgX = Math.round(selected.reduce((sum, d) => sum + d.x, 0) / selected.length);
+    const avgY = Math.round(selected.reduce((sum, d) => sum + d.y, 0) / selected.length);
+
+    commitTopology((prev) => ({
+      ...prev,
+      devices: prev.devices.map((d) => {
+        if (!selectedDeviceIds.includes(d.id)) return d;
+        return axis === 'horizontal' ? { ...d, y: avgY } : { ...d, x: avgX };
+      }),
+    }));
+  };
+
+  const runSimulationPing = useCallback(
+    (srcDevId: string, targetIp: string) => {
+      const result = simulatePing(
+        srcDevId,
+        targetIp,
+        topology.devices,
+        topology.connections
+      );
+
+      replacePresentSilent((prev) => ({
+        ...prev,
+        devices: result.updatedDevices,
+      }));
+
+      if (result.hops.length > 0) {
+        setActivePacket({
+          id: generateId('pkt'),
+          hops: result.hops,
+          success: result.success,
+        });
+        setSimPackets(result.hops);
+        setSimIndex(0);
+        if (simMode === 'simulation') {
+          setSimPlaying(true);
+        }
+      }
+
+      const src = topology.devices.find((d) => d.id === srcDevId);
+      if (result.success) {
+        appendLog(
+          'success',
+          src?.name || 'ICMP',
+          `Ping ${targetIp} succeeded (${result.rttMs}ms)`,
+          `${result.hops.length} total hops`
+        );
+      } else {
+        appendLog(
+          'error',
+          src?.name || 'ICMP',
+          `Ping ${targetIp} failed: ${result.errorReason || 'Unreachable'}`
+        );
+      }
+
+      return result;
+    },
+    [topology.devices, topology.connections, simMode, replacePresentSilent, appendLog]
+  );
+
+  const handlePingDevices = (srcDevId: string, dstDevId: string) => {
+    const dst = topology.devices.find((d) => d.id === dstDevId);
+    const dstIp = dst?.interfaces.find((i) => i.isL3 && i.ipAddress.trim())?.ipAddress.trim();
+    if (!dstIp) {
+      appendLog(
+        'warning',
+        'ICMP',
+        `${dst?.name || 'Target'} has no configured IPv4 address to ping.`
+      );
+      return;
+    }
+    runSimulationPing(srcDevId, dstIp);
+  };
+
+  const handleExecuteCommand = (deviceId: string, commandRaw: string): string[] => {
+    const dev = topology.devices.find((d) => d.id === deviceId);
+    if (!dev) return ['Error: Device not found.'];
+
+    const trimmed = commandRaw.trim();
+    const lower = trimmed.toLowerCase();
+    const parts = trimmed.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const arg = parts[1] || '';
+
+    if (cmd === 'help' || cmd === '?') {
+      return [
+        'Available diagnostic commands:',
+        '  ipconfig                 Display interface IPv4, subnet mask & MAC addresses',
+        '  ping <ipv4>              Send simulated ICMP Echo through L2/L3/ACL engine',
+        '  tracert <ipv4>           Trace Layer 3 path hop-by-hop',
+        '  nslookup <domain>        Query configured DNS server (UDP/53)',
+        '  arp -a                   Display learned ARP cache',
+        '  route print              Display active Connected/Static/RIP/OSPF routes',
+        '  show ip route            Display converged router forwarding table',
+        '  show mac address-table   Display learned Switch MAC table & VLANs',
+        '  show vlan brief          Display configured VLAN database on switch',
+        '  netstat                  Display listening services & port states',
+        '  hostname                 Display device hostname',
+        '  clear                    Clear terminal output',
+      ];
+    }
+
+    if (cmd === 'hostname') {
+      return [dev.name];
+    }
+
+    if (
+      cmd === 'ipconfig' ||
+      cmd === 'ifconfig' ||
+      lower.startsWith('show ip interface')
+    ) {
+      const lines = [
+        `Host: ${dev.name} (${dev.model}) | Power: ${dev.powerOn ? 'On' : 'Off'} | GW: ${
+          dev.defaultGateway || 'None'
+        } | DNS: ${dev.dnsServer || 'None'}`,
+      ];
+      for (const iface of dev.interfaces) {
+        lines.push(
+          `  ${iface.name.padEnd(10)} ${iface.medium.padEnd(9)} MAC ${iface.macAddress}  ${
+            iface.adminUp ? 'UP  ' : 'DOWN'
+          }  IP: ${iface.ipAddress || 'Unassigned'} ${
+            iface.subnetMask ? `(${iface.subnetMask})` : ''
+          }${!iface.isL3 && iface.vlanMode ? ` [${iface.vlanMode === 'trunk' ? 'Trunk' : `VLAN ${iface.accessVlan || 1}`}]` : ''}`
+        );
+      }
+      return lines;
+    }
+
+    if (cmd === 'ping') {
+      if (!arg) return ['Usage: ping <ipv4-address>'];
+      const res = runSimulationPing(deviceId, arg);
+      return res.traceLines;
+    }
+
+    if (cmd === 'tracert' || cmd === 'traceroute') {
+      if (!arg) return ['Usage: tracert <ipv4-address>'];
+      const tr = simulateTraceroute(
+        deviceId,
+        arg,
+        topology.devices,
+        topology.connections
+      );
+      if (tr.packetHops.length > 0) {
+        emitPacketTrace(
+          tr.packetHops,
+          tr.success,
+          `Traceroute ${dev.name} -> ${arg}: ${tr.success ? `${tr.hops.length} hops` : tr.errorReason}`
+        );
+      }
+      return tr.traceLines;
+    }
+
+    if (cmd === 'nslookup') {
+      if (!arg) return ['Usage: nslookup <hostname>'];
+      const dns = simulateDnsLookup(
+        deviceId,
+        arg,
+        topology.devices,
+        topology.connections
+      );
+      if (dns.hops.length > 0) {
+        emitPacketTrace(
+          dns.hops,
+          dns.success,
+          `DNS lookup "${arg}": ${dns.resolvedIp || 'NXDOMAIN'}`
+        );
+      }
+      return dns.traceLines;
+    }
+
+    if (cmd === 'arp') {
+      if (dev.arpTable.length === 0) return ['ARP cache is empty.'];
+      return [
+        'Internet Address      Physical Address    Interface',
+        ...dev.arpTable.map((e) => {
+          const ifName = dev.interfaces.find((i) => i.id === e.interfaceId)?.name || 'eth0';
+          return `${e.ipAddress.padEnd(22)}${e.macAddress.padEnd(20)}${ifName}`;
+        }),
+      ];
+    }
+
+    if (cmd === 'netstat') {
+      const lines = ['Proto  Local Address           State'];
+      if (dev.serverServices) {
+        if (dev.serverServices.dhcp.enabled) lines.push('UDP    0.0.0.0:67 (DHCP)       LISTENING');
+        if (dev.serverServices.dns.enabled) lines.push('UDP    0.0.0.0:53 (DNS)        LISTENING');
+        if (dev.serverServices.http.enabled) {
+          lines.push(`TCP    0.0.0.0:${dev.serverServices.http.port} (HTTP)       LISTENING`);
+        }
+        if (dev.serverServices.ftp.enabled) lines.push('TCP    0.0.0.0:21 (FTP)        LISTENING');
+        if (dev.serverServices.email.enabled) {
+          lines.push('TCP    0.0.0.0:25 (SMTP)       LISTENING');
+          lines.push('TCP    0.0.0.0:110 (POP3)      LISTENING');
+        }
+        if (dev.serverServices.ntp.enabled) lines.push('UDP    0.0.0.0:123 (NTP)       LISTENING');
+      }
+      if (dev.printerConfig && dev.printerConfig.status !== 'offline') {
+        lines.push('TCP    0.0.0.0:9100 (RAW-PRT)  LISTENING');
+      }
+      if (lines.length === 1) {
+        lines.push('TCP    127.0.0.1:0             NO SERVICE PORTS');
+      }
+      return lines;
+    }
+
+    if (
+      lower.startsWith('show mac-address-table') ||
+      lower.startsWith('show mac address-table') ||
+      lower.startsWith('show mac')
+    ) {
+      if (dev.type !== 'switch-l2' && dev.type !== 'switch-l3' && dev.type !== 'bridge') {
+        return ['Command only applicable on Layer 2 / Layer 3 Switches or Bridges.'];
+      }
+      if (dev.macTable.length === 0) return ['MAC address table is empty.'];
+      return [
+        'VLAN  MAC Address         Port',
+        ...dev.macTable.map(
+          (m) =>
+            `${String(m.vlanId || 1).padEnd(6)}${m.macAddress.padEnd(20)}${m.interfaceName}`
+        ),
+      ];
+    }
+
+    if (lower.startsWith('show vlan')) {
+      if (!dev.vlans || dev.vlans.length === 0) {
+        return ['No VLAN database configured on this device.'];
+      }
+      return [
+        'VLAN  Name                 Ports',
+        ...dev.vlans.map((v) => {
+          const ports = dev.interfaces
+            .filter(
+              (i) =>
+                !i.isL3 &&
+                i.medium !== 'console' &&
+                i.vlanMode !== 'trunk' &&
+                (i.accessVlan || 1) === v.id
+            )
+            .map((i) => i.name)
+            .join(', ');
+          return `${String(v.id).padEnd(6)}${v.name.padEnd(21)}${ports || 'None'}`;
+        }),
+      ];
+    }
+
+    if (lower.startsWith('show ip route') || lower.startsWith('route print')) {
+      const tables = computeAllRoutingTables(topology.devices, topology.connections);
+      const entries = tables.get(dev.id);
+      if (!entries || entries.length === 0) {
+        return [`Default Gateway: ${dev.defaultGateway || 'None'}`];
+      }
+      return [
+        `Codes: C - Connected, S - Static, R - RIP, O - OSPF (${dev.routingProtocol || 'static'})`,
+        ...entries.map(
+          (r) =>
+            `${r.protocol}   ${r.destination}/${r.cidr} -> ${
+              r.nextHop === '0.0.0.0' ? 'Directly Connected' : r.nextHop
+            } via ${r.outboundInterfaceName} [metric ${r.metric}]`
+        ),
+      ];
+    }
+
+    return [`Unknown command "${trimmed}". Type "help" for available commands.`];
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName)) return;
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedDeviceIds.length > 0) {
+          e.preventDefault();
+          handleDeleteDevices(selectedDeviceIds);
+        } else if (selectedConnectionId) {
+          e.preventDefault();
+          handleDeleteConnection(selectedConnectionId);
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        handleCopySelected();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        handlePasteClipboard();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        handleDuplicateSelected();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSave();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    selectedDeviceIds,
+    selectedConnectionId,
+    handleDeleteDevices,
+    handleDeleteConnection,
+    handleCopySelected,
+    handlePasteClipboard,
+    handleDuplicateSelected,
+    undo,
+    redo,
+  ]);
+
+  const modalDevice = configModalDeviceId
+    ? topology.devices.find((d) => d.id === configModalDeviceId) || null
+    : null;
+
+  const currentProjectSnapshot: NetLabProject = {
+    ...project,
+    name: projectName.trim() || project.name,
+    topology,
+  };
+
+  return (
+    <div ref={workspaceRootRef} className="flex-1 flex flex-col min-h-0 bg-[var(--nl-bg-app)]">
+      {/* Workspace Toolbar */}
+      <div className="shrink-0 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+        {/* Left: Back & Project Name */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onBackToDashboard}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/50 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Projects</span>
+          </button>
+          <span className="text-slate-600">|</span>
+          <input
+            type="text"
+            value={projectName}
+            disabled={readOnly}
+            onChange={(e) => setProjectName(e.target.value)}
+            aria-label="Project title"
+            className="bg-transparent border border-transparent hover:border-[var(--nl-border)] focus:border-sky-500 rounded px-2 py-1 text-xs sm:text-sm font-semibold focus:outline-none w-32 sm:w-44 truncate"
+          />
+          {readOnly && (
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-400">
+              Read-Only Shared
+            </span>
+          )}
+        </div>
+
+        {/* Center: Tool & Cable Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileLeftOpen((o) => !o);
+              setMobileRightOpen(false);
+            }}
+            className="lg:hidden px-2.5 py-1 text-xs font-medium bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-md whitespace-nowrap"
+          >
+            Devices
+          </button>
+
+          <div className="flex items-center p-0.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool('select');
+                setPanMode(false);
+              }}
+              title="Select & Move"
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                activeTool === 'select' && !panMode
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+              <span>Select</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPanMode((p) => !p)}
+              title="Pan Workspace (Space + Drag)"
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                panMode
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Pan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool('connect');
+                setPanMode(false);
+              }}
+              title="Connect Cable"
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                activeTool === 'connect' && !panMode
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Cable className="w-3.5 h-3.5" />
+              <span>Connect</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool('ping');
+                setPanMode(false);
+              }}
+              title="Ping Packet Tool"
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                activeTool === 'ping' && !panMode
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Ping Test</span>
+            </button>
+          </div>
+
+          <select
+            value={selectedCableType}
+            onChange={(e) => {
+              setSelectedCableType(e.target.value as CableType);
+              setActiveTool('connect');
+              setPanMode(false);
+            }}
+            aria-label="Cable Medium"
+            title="Select physical or wireless link medium"
+            className="px-2 py-1 text-xs bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg focus:outline-none focus:border-sky-500"
+          >
+            {CABLE_TYPES.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileRightOpen((o) => !o);
+              setMobileLeftOpen(false);
+            }}
+            className="lg:hidden px-2.5 py-1 text-xs font-medium bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-md whitespace-nowrap"
+          >
+            Properties
+          </button>
+
+          <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--nl-border)]">
+            <button
+              type="button"
+              onClick={undo}
+              disabled={!canUndo}
+              title="Undo (Ctrl+Z)"
+              className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-35 rounded-md transition-colors"
+              aria-label="Undo"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={redo}
+              disabled={!canRedo}
+              title="Redo (Ctrl+Y)"
+              className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-35 rounded-md transition-colors"
+              aria-label="Redo"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDuplicateSelected}
+              disabled={selectedDeviceIds.length === 0}
+              title="Duplicate Selected (Ctrl+D)"
+              className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-35 rounded-md transition-colors"
+              aria-label="Duplicate"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleGroupSelected}
+              disabled={selectedDeviceIds.length < 2}
+              title="Group Selected Devices"
+              className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-35 rounded-md transition-colors"
+              aria-label="Group devices"
+            >
+              <Layers className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setGridSnap((g) => !g)}
+              title="Toggle Grid Alignment Snap"
+              className={`p-1.5 rounded-md transition-colors ${
+                gridSnap ? 'bg-sky-600/20 text-sky-400' : 'text-slate-400 hover:text-slate-100'
+              }`}
+              aria-label="Toggle grid snap"
+            >
+              <Grid className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="hidden xl:flex items-center gap-0.5 pl-1 border-l border-[var(--nl-border)]">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}
+              title="Zoom Out"
+              className="p-1.5 text-slate-400 hover:text-slate-100 rounded-md"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-xs font-mono text-slate-400 w-10 text-center tabular-nums">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2, Number((z + 0.1).toFixed(2))))}
+              title="Zoom In"
+              className="p-1.5 text-slate-400 hover:text-slate-100 rounded-md"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              title="Reset Viewport"
+              className="p-1.5 text-slate-400 hover:text-slate-100 rounded-md"
+              aria-label="Reset view"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title="Toggle Fullscreen"
+              className="p-1.5 text-slate-400 hover:text-slate-100 rounded-md"
+              aria-label="Toggle fullscreen"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Tools, Delete, Export, Save As, Save */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(selectedDeviceIds.length > 0 || selectedConnectionId) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedDeviceIds.length > 0) {
+                  handleDeleteDevices(selectedDeviceIds);
+                } else if (selectedConnectionId) {
+                  handleDeleteConnection(selectedConnectionId);
+                }
+              }}
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-300 bg-red-950/40 hover:bg-red-900/50 border border-red-800/50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Delete</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenTools}
+            title="Subnet, VLSM, Analyzer & Docs"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Wrench className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">Tools</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((o) => !o)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export</span>
+            </button>
+            {exportMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-40 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-lg shadow-xl py-1 z-40 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportProject(currentProjectSnapshot);
+                    setExportMenuOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Export JSON (.json)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportSvg(currentProjectSnapshot);
+                    setExportMenuOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Export Vector (.svg)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPng(currentProjectSnapshot);
+                    setExportMenuOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Export Image (.png)
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSaveAsName(`${projectName} Copy`);
+              setSaveAsOpen(true);
+            }}
+            title="Save As New Project Copy"
+            className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            <span>Save As</span>
+          </button>
+
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+            >
+              {saving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : savedNotice ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>{savedNotice ? 'Saved' : 'Save'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main 3-Column IDE Body */}
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        <div
+          className={`${
+            mobileLeftOpen ? 'flex absolute inset-y-0 left-0 z-30 shadow-2xl' : 'hidden'
+          } lg:flex lg:static min-h-0`}
+        >
+          <DeviceLibrarySidebar onQuickAddDevice={handleQuickAddDevice} />
+        </div>
+
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <TopologyCanvas
+            devices={topology.devices}
+            connections={topology.connections}
+            groups={topology.groups || []}
+            selectedDeviceIds={selectedDeviceIds}
+            selectedConnectionId={selectedConnectionId}
+            activeTool={activeTool}
+            selectedCableType={selectedCableType}
+            panMode={panMode}
+            gridSnap={gridSnap}
+            zoom={zoom}
+            pan={pan}
+            activePacket={activePacket}
+            forcedHopIndex={
+              simMode === 'simulation' && simPackets.length > 0 ? simIndex : null
+            }
+            onZoomChange={setZoom}
+            onPanChange={setPan}
+            onSelectDevices={setSelectedDeviceIds}
+            onSelectConnection={setSelectedConnectionId}
+            onDropNewDevice={handleAddDevice}
+            onDoubleClickDevice={(id) => setConfigModalDeviceId(id)}
+            onMoveDevicesLive={handleMoveDevicesLive}
+            onCommitMoveDevices={handleCommitMoveDevices}
+            onCreateConnection={handleCreateConnection}
+            onConnectionError={(reason) => appendLog('error', 'Link', reason)}
+            onPingDevices={handlePingDevices}
+          />
+
+          <ConsoleBottomPanel
+            devices={topology.devices}
+            selectedDeviceId={selectedDeviceIds[0] || null}
+            logs={logs}
+            simMode={simMode}
+            simPackets={simPackets}
+            simIndex={simIndex}
+            simPlaying={simPlaying}
+            simSpeed={simSpeed}
+            onSimModeChange={(m) => {
+              setSimMode(m);
+              if (m === 'realtime') setSimPlaying(false);
+            }}
+            onSimPlayPause={() => setSimPlaying((p) => !p)}
+            onSimStep={() => {
+              setSimPlaying(false);
+              setSimIndex((prev) =>
+                prev + 1 < simPackets.length ? prev + 1 : 0
+              );
+            }}
+            onSimStop={() => {
+              setSimPlaying(false);
+              setSimIndex(0);
+            }}
+            onSimSpeedChange={setSimSpeed}
+            onSelectSimStep={(idx) => {
+              setSimPlaying(false);
+              setSimIndex(idx);
+            }}
+            onClearLogs={() => setLogs([])}
+            onExecuteCommand={handleExecuteCommand}
+          />
+        </div>
+
+        <div
+          className={`${
+            mobileRightOpen ? 'flex absolute inset-y-0 right-0 z-30 shadow-2xl' : 'hidden'
+          } lg:flex lg:static min-h-0`}
+        >
+          <PropertiesSidebar
+            devices={topology.devices}
+            connections={topology.connections}
+            selectedDeviceIds={selectedDeviceIds}
+            selectedConnectionId={selectedConnectionId}
+            onUpdateDevice={handleUpdateDevice}
+            onUpdateConnection={handleUpdateConnection}
+            onDeleteDevices={handleDeleteDevices}
+            onDeleteConnection={handleDeleteConnection}
+            onAlignDevices={handleAlignDevices}
+            onGroupSelected={handleGroupSelected}
+            onDuplicateSelected={handleDuplicateSelected}
+            onOpenConfigModal={(id) => setConfigModalDeviceId(id)}
+          />
+        </div>
+      </div>
+
+      {/* Full Device Configuration Modal */}
+      <DeviceConfigModal
+        key={modalDevice?.id || 'none'}
+        device={modalDevice}
+        allDevices={topology.devices}
+        connections={topology.connections}
+        onClose={() => setConfigModalDeviceId(null)}
+        onUpdateDevice={handleUpdateDevice}
+        onReplaceAllDevices={handleReplaceAllDevices}
+        onRunCliCommand={handleExecuteCommand}
+        onEmitPacketTrace={emitPacketTrace}
+      />
+
+      {/* Save As Modal */}
+      {saveAsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--nl-border)] flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Save Project Copy As</h3>
+              <button
+                type="button"
+                onClick={() => setSaveAsOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-100 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmSaveAs} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1.5">New Project Name</label>
+                <input
+                  type="text"
+                  required
+                  value={saveAsName}
+                  onChange={(e) => setSaveAsName(e.target.value)}
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSaveAsOpen(false)}
+                  className="px-3.5 py-1.5 text-slate-400"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-medium rounded-lg"
+                >
+                  Save Copy
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

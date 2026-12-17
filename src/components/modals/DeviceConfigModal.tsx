@@ -1,0 +1,1801 @@
+import React, { useState } from 'react';
+import {
+  X,
+  Terminal,
+  Globe,
+  Mail,
+  FolderOpen,
+  Printer,
+  Wifi,
+  Shield,
+  Server as ServerIcon,
+  Network,
+  Monitor,
+  Plus,
+  Trash2,
+  Send,
+  RefreshCw,
+} from 'lucide-react';
+import {
+  executeIosCliCommand,
+  getCliPrompt,
+  type CliSessionState,
+} from '../../engine/iosCliEngine';
+import {
+  simulateDhcpRequest,
+  simulateHttpRequest,
+  simulatePacketDelivery,
+  simulatePrintJob,
+} from '../../engine/simulationEngine';
+import { generateId } from '../../models/deviceFactory';
+import type {
+  AclRule,
+  NetworkConnection,
+  NetworkDevice,
+  PacketHop,
+} from '../../types/network';
+import { DeviceIcon } from '../DeviceIcon';
+
+interface DeviceConfigModalProps {
+  device: NetworkDevice | null;
+  allDevices: NetworkDevice[];
+  connections: NetworkConnection[];
+  onClose: () => void;
+  onUpdateDevice: (updated: NetworkDevice) => void;
+  onReplaceAllDevices: (nextDevices: NetworkDevice[]) => void;
+  onRunCliCommand: (deviceId: string, command: string) => string[];
+  onEmitPacketTrace: (hops: PacketHop[], success: boolean, logMsg: string) => void;
+}
+
+export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
+  device,
+  allDevices,
+  connections,
+  onClose,
+  onUpdateDevice,
+  onReplaceAllDevices,
+  onRunCliCommand,
+  onEmitPacketTrace,
+}) => {
+  const isEndHost =
+    device &&
+    ['pc', 'laptop', 'tablet', 'smartphone', 'ip-phone', 'custom-device'].includes(device.type);
+  const isRouterOrFw =
+    device &&
+    ['router', 'switch-l3', 'firewall', 'wireless-router', 'internet-cloud', 'cloud'].includes(
+      device.type
+    );
+  const isSwitch = device && (device.type === 'switch-l2' || device.type === 'switch-l3');
+  const isServer = device && device.type === 'server';
+  const isPrinter =
+    device && (device.type === 'printer' || device.type === 'network-printer');
+  const isWirelessHost =
+    device && (device.type === 'access-point' || device.type === 'wireless-router');
+
+  const defaultTab = isEndHost
+    ? 'desktop'
+    : isServer
+    ? 'services'
+    : isPrinter
+    ? 'printer'
+    : 'config';
+
+  const [tab, setTab] = useState<string>(defaultTab);
+  const [desktopApp, setDesktopApp] = useState<
+    'home' | 'ip' | 'cmd' | 'browser' | 'email' | 'ftp' | 'print' | 'wifi'
+  >('home');
+
+  // Host Command Prompt state
+  const [cmdInput, setCmdInput] = useState('');
+  const [cmdOutput, setCmdOutput] = useState<string[]>([
+    'PrasaTek NetLab Command Prompt — Type "help" for supported diagnostics.',
+  ]);
+
+  // IOS CLI state
+  const [iosSession, setIosSession] = useState<CliSessionState>({ mode: 'user' });
+  const [iosInput, setIosInput] = useState('');
+  const [iosOutput, setIosOutput] = useState<string[]>([
+    'PrasaTek IOS Terminal — Type "enable" then "configure terminal" or "?" for help.',
+  ]);
+
+  // Browser state
+  const [browserUrl, setBrowserUrl] = useState('intranet.prasatek.local');
+  const [browserResult, setBrowserResult] = useState<{
+    title?: string;
+    body?: string;
+    resolvedIp?: string;
+    serverName?: string;
+    error?: string;
+  } | null>(null);
+
+  // Email client state
+  const [mailToServerIp, setMailToServerIp] = useState('192.168.10.50');
+  const [mailFrom, setMailFrom] = useState('admin@prasatek.local');
+  const [mailTo, setMailTo] = useState('netops@prasatek.local');
+  const [mailSubject, setMailSubject] = useState('Lab Connectivity Check');
+  const [mailBody, setMailBody] = useState('Sent over simulated SMTP in PrasaTek NetLab.');
+  const [mailStatus, setMailStatus] = useState<string | null>(null);
+
+  // FTP client state
+  const [ftpServerIp, setFtpServerIp] = useState('192.168.10.50');
+  const [ftpUser, setFtpUser] = useState('admin');
+  const [ftpPass, setFtpPass] = useState('netlab');
+  const [ftpStatus, setFtpStatus] = useState<string | null>(null);
+  const [ftpListedFiles, setFtpListedFiles] = useState<Array<{ name: string; sizeKb: number; content: string }>>([]);
+
+  // Print client state
+  const [printTargetIp, setPrintTargetIp] = useState('192.168.10.60');
+  const [printDocName, setPrintDocName] = useState('Topology-Report.pdf');
+  const [printPages, setPrintPages] = useState(4);
+  const [printStatus, setPrintStatus] = useState<string | null>(null);
+
+  // DHCP feedback
+  const [dhcpMsg, setDhcpMsg] = useState<string | null>(null);
+
+  // Server Service sub-tab
+  const [serviceTab, setServiceTab] = useState<'dhcp' | 'dns' | 'http' | 'ftp' | 'email' | 'ntp'>(
+    'dhcp'
+  );
+
+  // ACL draft
+  const [aclAction, setAclAction] = useState<'permit' | 'deny'>('deny');
+  const [aclProto, setAclProto] = useState<'ip' | 'icmp' | 'tcp' | 'udp'>('icmp');
+  const [aclSrcIp, setAclSrcIp] = useState('192.168.1.10');
+  const [aclSrcMask, setAclSrcMask] = useState('255.255.255.255');
+  const [aclDstIp, setAclDstIp] = useState('10.0.2.100');
+  const [aclDstMask, setAclDstMask] = useState('255.255.255.255');
+  const [aclPort, setAclPort] = useState('');
+
+  // VLAN draft
+  const [newVlanId, setNewVlanId] = useState('');
+  const [newVlanName, setNewVlanName] = useState('');
+
+  if (!device) return null;
+
+  const handleHostCmd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cmd = cmdInput.trim();
+    if (!cmd) return;
+    if (cmd.toLowerCase() === 'clear' || cmd.toLowerCase() === 'cls') {
+      setCmdOutput([]);
+      setCmdInput('');
+      return;
+    }
+    const lines = onRunCliCommand(device.id, cmd);
+    setCmdOutput((prev) => [...prev, `${device.name}> ${cmd}`, ...lines]);
+    setCmdInput('');
+  };
+
+  const handleIosCmd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cmd = iosInput.trim();
+    if (!cmd) return;
+    const prompt = getCliPrompt(device.name, iosSession);
+    const res = executeIosCliCommand(device, allDevices, connections, cmd, iosSession);
+    if (res.updatedDevice) {
+      onUpdateDevice(res.updatedDevice);
+    }
+    if (res.updatedDevicesFromPing) {
+      onReplaceAllDevices(res.updatedDevicesFromPing);
+    }
+    setIosSession(res.nextSession);
+    setIosOutput((prev) => [...prev, `${prompt} ${cmd}`, ...res.output]);
+    setIosInput('');
+  };
+
+  const handleRequestDhcp = (interfaceId: string) => {
+    const res = simulateDhcpRequest(device.id, interfaceId, allDevices, connections);
+    setDhcpMsg(res.message);
+    if (res.success) {
+      onReplaceAllDevices(res.updatedDevices);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleBrowse = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = simulateHttpRequest(device.id, browserUrl, allDevices, connections);
+    setBrowserResult(res);
+    onEmitPacketTrace(
+      res.hops,
+      res.success,
+      res.success
+        ? `HTTP 200 OK from ${res.serverName} (${res.resolvedIp})`
+        : res.error || 'HTTP request failed'
+    );
+  };
+
+  const handleSendEmail = (e: React.FormEvent) => {
+    e.preventDefault();
+    const delivery = simulatePacketDelivery(device.id, mailToServerIp, allDevices, connections, {
+      protocol: 'SMTP',
+      dstPort: 25,
+    });
+    if (!delivery.success || !delivery.targetDevice) {
+      setMailStatus(`SMTP Failed: ${delivery.errorReason}`);
+      onEmitPacketTrace(delivery.hops, false, `SMTP Failed: ${delivery.errorReason}`);
+      return;
+    }
+    const emailSvc = delivery.targetDevice.serverServices?.email;
+    if (!emailSvc?.enabled) {
+      setMailStatus(`SMTP Refused: Email service disabled on ${delivery.targetDevice.name}`);
+      return;
+    }
+    emailSvc.mailbox.unshift({
+      id: generateId('mail'),
+      from: mailFrom,
+      to: mailTo,
+      subject: mailSubject,
+      body: mailBody,
+      timestamp: Date.now(),
+    });
+    onReplaceAllDevices(delivery.updatedDevices);
+    setMailStatus(`SMTP 250 OK: Message delivered to ${delivery.targetDevice.name}.`);
+    onEmitPacketTrace(delivery.hops, true, `SMTP email delivered to ${mailTo}`);
+  };
+
+  const handleFtpConnect = (e: React.FormEvent) => {
+    e.preventDefault();
+    const delivery = simulatePacketDelivery(device.id, ftpServerIp, allDevices, connections, {
+      protocol: 'FTP',
+      dstPort: 21,
+    });
+    if (!delivery.success || !delivery.targetDevice) {
+      setFtpStatus(`FTP Failed: ${delivery.errorReason}`);
+      setFtpListedFiles([]);
+      onEmitPacketTrace(delivery.hops, false, `FTP Failed: ${delivery.errorReason}`);
+      return;
+    }
+    const ftpSvc = delivery.targetDevice.serverServices?.ftp;
+    if (!ftpSvc?.enabled) {
+      setFtpStatus(`FTP Refused: Service disabled on ${delivery.targetDevice.name}`);
+      setFtpListedFiles([]);
+      return;
+    }
+    const authOk = ftpSvc.users.some(
+      (u) => u.username === ftpUser && u.password === ftpPass
+    );
+    if (!authOk) {
+      setFtpStatus('530 Login incorrect. Check FTP username/password.');
+      setFtpListedFiles([]);
+      return;
+    }
+    setFtpListedFiles(ftpSvc.files);
+    setFtpStatus(`230 Logged in to ${delivery.targetDevice.name} (${ftpSvc.files.length} files).`);
+    onEmitPacketTrace(delivery.hops, true, `FTP session authenticated on ${ftpServerIp}`);
+  };
+
+  const handleSubmitPrint = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = simulatePrintJob(
+      device.id,
+      printTargetIp,
+      printDocName,
+      printPages,
+      allDevices,
+      connections
+    );
+    setPrintStatus(res.message);
+    if (res.success) {
+      onReplaceAllDevices(res.updatedDevices);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const availableTabs: Array<{ id: string; label: string }> = [
+    ...(isEndHost ? [{ id: 'desktop', label: 'Desktop & Apps' }] : []),
+    { id: 'config', label: 'Interfaces & Config' },
+    ...(isRouterOrFw || isSwitch ? [{ id: 'cli', label: 'Cisco IOS CLI' }] : []),
+    ...(isRouterOrFw ? [{ id: 'security', label: 'ACLs & NAT' }] : []),
+    ...(isSwitch ? [{ id: 'vlans', label: 'VLANs & STP' }] : []),
+    ...(isServer ? [{ id: 'services', label: 'Server Services' }] : []),
+    ...(isPrinter ? [{ id: 'printer', label: 'Print Queue' }] : []),
+    ...(isWirelessHost ? [{ id: 'wireless', label: 'Wireless Radio' }] : []),
+  ];
+
+  const activeMailServer = allDevices.find((d) =>
+    d.interfaces.some((i) => i.ipAddress.trim() === mailToServerIp.trim())
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-4xl max-h-[90vh] bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-[var(--nl-border)] flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-400 flex items-center justify-center">
+              <DeviceIcon type={device.type} className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold">{device.name}</h2>
+              <p className="text-[11px] text-slate-400">
+                {device.model} · {device.powerOn ? 'Powered On' : 'Powered Off'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg"
+            aria-label="Close device configuration"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="px-5 py-2 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)] flex items-center gap-1.5 overflow-x-auto">
+          {availableTabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                tab === t.id
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 text-xs">
+          {/* END HOST DESKTOP */}
+          {tab === 'desktop' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between pb-2 border-b border-[var(--nl-border)]">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-sky-400" />
+                  <span className="font-semibold">
+                    {desktopApp === 'home'
+                      ? `${device.name} Desktop`
+                      : desktopApp.toUpperCase()}
+                  </span>
+                </div>
+                {desktopApp !== 'home' && (
+                  <button
+                    type="button"
+                    onClick={() => setDesktopApp('home')}
+                    className="px-2.5 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-md hover:border-sky-500"
+                  >
+                    Back to Desktop
+                  </button>
+                )}
+              </div>
+
+              {desktopApp === 'home' && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    { id: 'ip', label: 'IP Configuration', icon: Network },
+                    { id: 'cmd', label: 'Command Prompt', icon: Terminal },
+                    { id: 'browser', label: 'Web Browser', icon: Globe },
+                    { id: 'email', label: 'Email Client', icon: Mail },
+                    { id: 'ftp', label: 'FTP Client', icon: FolderOpen },
+                    { id: 'print', label: 'Print Utility', icon: Printer },
+                    { id: 'wifi', label: 'PC Wireless', icon: Wifi },
+                  ].map((app) => {
+                    const Icon = app.icon;
+                    return (
+                      <button
+                        key={app.id}
+                        type="button"
+                        onClick={() => setDesktopApp(app.id as typeof desktopApp)}
+                        className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-xl flex flex-col items-center gap-2 transition-colors"
+                      >
+                        <Icon className="w-6 h-6 text-sky-400" />
+                        <span className="font-medium">{app.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {desktopApp === 'ip' && (
+                <div className="space-y-4">
+                  {device.interfaces
+                    .filter((i) => i.isL3)
+                    .map((iface) => (
+                      <div
+                        key={iface.id}
+                        className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold">
+                            {iface.name} ({iface.medium}) · {iface.macAddress}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDhcp(iface.id)}
+                            className="flex items-center gap-1.5 px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-md"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Request DHCP</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-slate-400 mb-1">IPv4 Address</label>
+                            <input
+                              type="text"
+                              value={iface.ipAddress}
+                              onChange={(e) =>
+                                onUpdateDevice({
+                                  ...device,
+                                  interfaces: device.interfaces.map((x) =>
+                                    x.id === iface.id
+                                      ? { ...x, ipAddress: e.target.value, dhcpEnabled: false }
+                                      : x
+                                  ),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-400 mb-1">Subnet Mask</label>
+                            <input
+                              type="text"
+                              value={iface.subnetMask}
+                              onChange={(e) =>
+                                onUpdateDevice({
+                                  ...device,
+                                  interfaces: device.interfaces.map((x) =>
+                                    x.id === iface.id ? { ...x, subnetMask: e.target.value } : x
+                                  ),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+                    <div>
+                      <label className="block text-slate-400 mb-1">Default Gateway</label>
+                      <input
+                        type="text"
+                        value={device.defaultGateway}
+                        onChange={(e) =>
+                          onUpdateDevice({ ...device, defaultGateway: e.target.value })
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Preferred DNS Server</label>
+                      <input
+                        type="text"
+                        value={device.dnsServer || ''}
+                        onChange={(e) =>
+                          onUpdateDevice({ ...device, dnsServer: e.target.value })
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Alternate DNS Server</label>
+                      <input
+                        type="text"
+                        value={device.altDnsServer || ''}
+                        onChange={(e) =>
+                          onUpdateDevice({ ...device, altDnsServer: e.target.value })
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
+                  </div>
+                  {dhcpMsg && <p className="text-sky-400 font-mono">{dhcpMsg}</p>}
+                </div>
+              )}
+
+              {desktopApp === 'cmd' && (
+                <div className="bg-[#070A12] border border-slate-800 rounded-lg overflow-hidden">
+                  <div className="h-64 overflow-y-auto p-3 font-mono text-xs text-slate-200 space-y-1">
+                    {cmdOutput.map((line, i) => (
+                      <div key={i} className="whitespace-pre-wrap">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={handleHostCmd}
+                    className="flex items-center gap-2 px-3 py-2 border-t border-slate-800 bg-[#0B101B]"
+                  >
+                    <span className="font-mono text-sky-400">{device.name}&gt;</span>
+                    <input
+                      type="text"
+                      value={cmdInput}
+                      onChange={(e) => setCmdInput(e.target.value)}
+                      placeholder="ping, tracert, ipconfig, arp -a, nslookup, hostname, route print, netstat"
+                      className="flex-1 bg-transparent font-mono text-slate-100 focus:outline-none"
+                    />
+                  </form>
+                </div>
+              )}
+
+              {desktopApp === 'browser' && (
+                <div className="space-y-3">
+                  <form onSubmit={handleBrowse} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={browserUrl}
+                      onChange={(e) => setBrowserUrl(e.target.value)}
+                      placeholder="http://intranet.prasatek.local or 192.168.10.50"
+                      className="flex-1 px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-lg font-medium"
+                    >
+                      Go
+                    </button>
+                  </form>
+                  <div className="min-h-48 p-5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+                    {!browserResult ? (
+                      <p className="text-slate-400">
+                        Enter a server IPv4 address or DNS hostname to send an HTTP GET request
+                        through the simulated network.
+                      </p>
+                    ) : browserResult.error ? (
+                      <div className="text-red-400 space-y-1">
+                        <div className="font-semibold">Unable to Load Page</div>
+                        <div>{browserResult.error}</div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-mono text-emerald-400">
+                          200 OK · {browserResult.serverName} ({browserResult.resolvedIp})
+                        </div>
+                        <h3 className="text-base font-semibold">{browserResult.title}</h3>
+                        <p className="text-sm text-slate-300 leading-relaxed">
+                          {browserResult.body}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {desktopApp === 'email' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <form
+                    onSubmit={handleSendEmail}
+                    className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2.5"
+                  >
+                    <h4 className="font-semibold">Compose Email (SMTP)</h4>
+                    <input
+                      type="text"
+                      value={mailToServerIp}
+                      onChange={(e) => setMailToServerIp(e.target.value)}
+                      placeholder="Mail Server IP"
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={mailFrom}
+                      onChange={(e) => setMailFrom(e.target.value)}
+                      placeholder="From"
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <input
+                      type="text"
+                      value={mailTo}
+                      onChange={(e) => setMailTo(e.target.value)}
+                      placeholder="To"
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <input
+                      type="text"
+                      value={mailSubject}
+                      onChange={(e) => setMailSubject(e.target.value)}
+                      placeholder="Subject"
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <textarea
+                      rows={3}
+                      value={mailBody}
+                      onChange={(e) => setMailBody(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <button
+                      type="submit"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 text-white rounded-md"
+                    >
+                      <Send className="w-3 h-3" />
+                      <span>Send via SMTP</span>
+                    </button>
+                    {mailStatus && <p className="text-sky-400">{mailStatus}</p>}
+                  </form>
+
+                  <div className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2">
+                    <h4 className="font-semibold">Mailbox (POP3)</h4>
+                    {!activeMailServer?.serverServices?.email.enabled ? (
+                      <p className="text-slate-400">
+                        Enter a reachable Mail Server IP to view its simulated inbox.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-60 overflow-y-auto">
+                        {activeMailServer.serverServices.email.mailbox.map((m) => (
+                          <div
+                            key={m.id}
+                            className="p-2.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded space-y-1"
+                          >
+                            <div className="font-semibold">{m.subject}</div>
+                            <div className="text-[11px] text-slate-400">
+                              From: {m.from} → To: {m.to}
+                            </div>
+                            <p className="text-slate-300">{m.body}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {desktopApp === 'ftp' && (
+                <div className="space-y-3">
+                  <form onSubmit={handleFtpConnect} className="grid grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      value={ftpServerIp}
+                      onChange={(e) => setFtpServerIp(e.target.value)}
+                      placeholder="FTP Server IP"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={ftpUser}
+                      onChange={(e) => setFtpUser(e.target.value)}
+                      placeholder="Username"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    />
+                    <input
+                      type="password"
+                      value={ftpPass}
+                      onChange={(e) => setFtpPass(e.target.value)}
+                      placeholder="Password"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 bg-sky-600 text-white rounded font-medium"
+                    >
+                      Connect FTP
+                    </button>
+                  </form>
+                  {ftpStatus && <p className="font-mono text-sky-400">{ftpStatus}</p>}
+                  {ftpListedFiles.length > 0 && (
+                    <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)]">
+                      {ftpListedFiles.map((f, idx) => (
+                        <div key={idx} className="p-3 bg-[var(--nl-bg-app)] space-y-1">
+                          <div className="flex justify-between font-mono font-semibold">
+                            <span>{f.name}</span>
+                            <span className="text-slate-400">{f.sizeKb} KB</span>
+                          </div>
+                          <pre className="text-[11px] text-slate-400 whitespace-pre-wrap">
+                            {f.content}
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {desktopApp === 'print' && (
+                <form
+                  onSubmit={handleSubmitPrint}
+                  className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3"
+                >
+                  <h4 className="font-semibold">Send Print Job to Network Printer</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="text"
+                      value={printTargetIp}
+                      onChange={(e) => setPrintTargetIp(e.target.value)}
+                      placeholder="Printer IPv4"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={printDocName}
+                      onChange={(e) => setPrintDocName(e.target.value)}
+                      placeholder="Document Name"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={printPages}
+                      onChange={(e) => setPrintPages(Number(e.target.value))}
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 bg-sky-600 text-white rounded-md font-medium"
+                  >
+                    Print Document
+                  </button>
+                  {printStatus && <p className="font-mono text-sky-400">{printStatus}</p>}
+                </form>
+              )}
+
+              {desktopApp === 'wifi' && (
+                <div className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3">
+                  <h4 className="font-semibold">Wireless Adapter Credentials</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 mb-1">Target SSID</label>
+                      <input
+                        type="text"
+                        value={device.wirelessClient?.ssid || ''}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            wirelessClient: {
+                              ...device.wirelessClient,
+                              ssid: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="PrasaTek-WiFi"
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">WPA2 Passphrase</label>
+                      <input
+                        type="text"
+                        value={device.wirelessClient?.passphrase || ''}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            wirelessClient: {
+                              ...device.wirelessClient,
+                              passphrase: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="netlab123"
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-slate-400">
+                    Connect a Wireless Link cable between this client&apos;s wlan0 port and an
+                    Access Point or Wireless Router with matching SSID &amp; WPA2 passphrase.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* INTERFACES & CONFIG */}
+          {tab === 'config' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Hostname</label>
+                  <input
+                    type="text"
+                    value={device.name}
+                    onChange={(e) => onUpdateDevice({ ...device, name: e.target.value })}
+                    className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                  />
+                </div>
+                {isRouterOrFw && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">Routing Protocol</label>
+                    <select
+                      value={device.routingProtocol || 'static'}
+                      onChange={(e) =>
+                        onUpdateDevice({
+                          ...device,
+                          routingProtocol: e.target.value as 'static' | 'rip-v2' | 'ospf',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    >
+                      <option value="static">Static Routing</option>
+                      <option value="rip-v2">RIP v2 (Distance Vector)</option>
+                      <option value="ospf">OSPF (Link-State SPF)</option>
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-slate-400 mb-1">Power State</label>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateDevice({ ...device, powerOn: !device.powerOn })}
+                    className={`w-full py-1.5 rounded font-medium ${
+                      device.powerOn
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-red-500/20 text-red-300'
+                    }`}
+                  >
+                    {device.powerOn ? 'Online (Powered On)' : 'Powered Off'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-semibold">Interfaces ({device.interfaces.length})</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {device.interfaces.map((iface) => (
+                    <div
+                      key={iface.id}
+                      className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono font-semibold">
+                          {iface.name} · {iface.medium}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDevice({
+                              ...device,
+                              interfaces: device.interfaces.map((i) =>
+                                i.id === iface.id ? { ...i, adminUp: !i.adminUp } : i
+                              ),
+                            })
+                          }
+                          className={`px-2 py-0.5 rounded text-[11px] ${
+                            iface.adminUp
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-red-500/20 text-red-300'
+                          }`}
+                        >
+                          {iface.adminUp ? 'Up' : 'Shutdown'}
+                        </button>
+                      </div>
+                      {iface.isL3 && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={iface.ipAddress}
+                            onChange={(e) =>
+                              onUpdateDevice({
+                                ...device,
+                                interfaces: device.interfaces.map((i) =>
+                                  i.id === iface.id ? { ...i, ipAddress: e.target.value } : i
+                                ),
+                              })
+                            }
+                            placeholder="IPv4"
+                            className="px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={iface.subnetMask}
+                            onChange={(e) =>
+                              onUpdateDevice({
+                                ...device,
+                                interfaces: device.interfaces.map((i) =>
+                                  i.id === iface.id ? { ...i, subnetMask: e.target.value } : i
+                                ),
+                              })
+                            }
+                            placeholder="Mask"
+                            className="px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* CISCO IOS CLI */}
+          {tab === 'cli' && (
+            <div className="bg-[#070A12] border border-slate-800 rounded-lg overflow-hidden">
+              <div className="h-80 overflow-y-auto p-3 font-mono text-xs text-slate-200 space-y-1">
+                {iosOutput.map((line, i) => (
+                  <div key={i} className="whitespace-pre-wrap">
+                    {line}
+                  </div>
+                ))}
+              </div>
+              <form
+                onSubmit={handleIosCmd}
+                className="flex items-center gap-2 px-3 py-2 border-t border-slate-800 bg-[#0B101B]"
+              >
+                <span className="font-mono text-sky-400">
+                  {getCliPrompt(device.name, iosSession)}
+                </span>
+                <input
+                  type="text"
+                  value={iosInput}
+                  onChange={(e) => setIosInput(e.target.value)}
+                  placeholder='Try "enable", "conf t", "int Gig0/0", "ip address 192.168.1.1 255.255.255.0"'
+                  className="flex-1 bg-transparent font-mono text-slate-100 focus:outline-none"
+                />
+              </form>
+            </div>
+          )}
+
+          {/* SECURITY: ACLs & NAT */}
+          {tab === 'security' && (
+            <div className="space-y-5">
+              <div className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Shield className="w-4 h-4 text-sky-400" />
+                    <span>NAT / PAT Overload</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDevice({
+                        ...device,
+                        natConfig: {
+                          ...device.natConfig,
+                          enabled: !device.natConfig?.enabled,
+                        },
+                      })
+                    }
+                    className={`px-3 py-1 rounded font-medium ${
+                      device.natConfig?.enabled
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {device.natConfig?.enabled ? 'NAT Enabled' : 'NAT Disabled'}
+                  </button>
+                </div>
+                {device.natConfig?.enabled && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 mb-1">Outside Public Interface</label>
+                      <select
+                        value={device.natConfig.outsideInterfaceId || ''}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            natConfig: {
+                              ...device.natConfig!,
+                              outsideInterfaceId: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                      >
+                        <option value="">Select Interface</option>
+                        {device.interfaces
+                          .filter((i) => i.isL3)
+                          .map((i) => (
+                            <option key={i.id} value={i.id}>
+                              {i.name} ({i.ipAddress || 'Unassigned'})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h4 className="font-semibold">Access Control Lists (ACL / Firewall Rules)</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                  <select
+                    value={aclAction}
+                    onChange={(e) => setAclAction(e.target.value as 'permit' | 'deny')}
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                  >
+                    <option value="deny">Deny</option>
+                    <option value="permit">Permit</option>
+                  </select>
+                  <select
+                    value={aclProto}
+                    onChange={(e) =>
+                      setAclProto(e.target.value as 'ip' | 'icmp' | 'tcp' | 'udp')
+                    }
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                  >
+                    <option value="icmp">ICMP</option>
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                    <option value="ip">Any IP</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={aclSrcIp}
+                    onChange={(e) => setAclSrcIp(e.target.value)}
+                    placeholder="Src IP / any"
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={aclDstIp}
+                    onChange={(e) => setAclDstIp(e.target.value)}
+                    placeholder="Dst IP / any"
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={aclPort}
+                    onChange={(e) => setAclPort(e.target.value)}
+                    placeholder="Port (opt)"
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rule: AclRule = {
+                        id: generateId('acl'),
+                        type: 'extended',
+                        direction: 'in',
+                        action: aclAction,
+                        protocol: aclProto,
+                        srcIp: aclSrcIp.trim() || 'any',
+                        srcMask: aclSrcMask,
+                        dstIp: aclDstIp.trim() || 'any',
+                        dstMask: aclDstMask,
+                        dstPort: aclPort ? Number(aclPort) : undefined,
+                      };
+                      onUpdateDevice({
+                        ...device,
+                        acls: [...(device.acls || []), rule],
+                      });
+                    }}
+                    className="px-3 py-1.5 bg-sky-600 text-white rounded font-medium"
+                  >
+                    Add Rule
+                  </button>
+                </div>
+
+                {(device.acls || []).length > 0 && (
+                  <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)] font-mono">
+                    {(device.acls || []).map((r) => (
+                      <div
+                        key={r.id}
+                        className="p-2.5 bg-[var(--nl-bg-app)] flex items-center justify-between"
+                      >
+                        <span>
+                          {r.action.toUpperCase()} {r.protocol.toUpperCase()} {r.srcIp} →{' '}
+                          {r.dstIp || 'any'} {r.dstPort ? `port ${r.dstPort}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDevice({
+                              ...device,
+                              acls: (device.acls || []).filter((x) => x.id !== r.id),
+                            })
+                          }
+                          className="text-slate-400 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SWITCH VLANS & PORTS */}
+          {tab === 'vlans' && (
+            <div className="space-y-5">
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  value={newVlanId}
+                  onChange={(e) => setNewVlanId(e.target.value)}
+                  placeholder="VLAN ID (e.g. 30)"
+                  className="w-36 px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                />
+                <input
+                  type="text"
+                  value={newVlanName}
+                  onChange={(e) => setNewVlanName(e.target.value)}
+                  placeholder="VLAN Name (e.g. Guest)"
+                  className="flex-1 px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const vid = Number(newVlanId);
+                    if (!Number.isInteger(vid) || vid < 1 || vid > 4094) return;
+                    const existing = device.vlans || [{ id: 1, name: 'default' }];
+                    if (existing.some((v) => v.id === vid)) return;
+                    onUpdateDevice({
+                      ...device,
+                      vlans: [...existing, { id: vid, name: newVlanName.trim() || `VLAN${vid}` }],
+                    });
+                    setNewVlanId('');
+                    setNewVlanName('');
+                  }}
+                  className="flex items-center gap-1 px-3 py-1.5 bg-sky-600 text-white rounded"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add VLAN</span>
+                </button>
+              </div>
+
+              <div className="border border-[var(--nl-border)] rounded-lg overflow-hidden">
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-[var(--nl-bg-app)] border-b border-[var(--nl-border)] text-slate-400">
+                    <tr>
+                      <th className="p-2.5">Port</th>
+                      <th className="p-2.5">Mode</th>
+                      <th className="p-2.5">Access VLAN</th>
+                      <th className="p-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--nl-border)]">
+                    {device.interfaces
+                      .filter((i) => !i.isL3 && i.medium !== 'console')
+                      .map((iface) => (
+                        <tr key={iface.id}>
+                          <td className="p-2.5 font-mono font-semibold">{iface.name}</td>
+                          <td className="p-2.5">
+                            <select
+                              value={iface.vlanMode || 'access'}
+                              onChange={(e) =>
+                                onUpdateDevice({
+                                  ...device,
+                                  interfaces: device.interfaces.map((i) =>
+                                    i.id === iface.id
+                                      ? { ...i, vlanMode: e.target.value as 'access' | 'trunk' }
+                                      : i
+                                  ),
+                                })
+                              }
+                              className="px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                            >
+                              <option value="access">Access</option>
+                              <option value="trunk">Trunk (802.1Q)</option>
+                            </select>
+                          </td>
+                          <td className="p-2.5">
+                            {iface.vlanMode === 'trunk' ? (
+                              <span className="font-mono text-sky-400">All (1, 10, 20, 30...)</span>
+                            ) : (
+                              <select
+                                value={iface.accessVlan || 1}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((i) =>
+                                      i.id === iface.id
+                                        ? { ...i, accessVlan: Number(e.target.value) }
+                                        : i
+                                    ),
+                                  })
+                                }
+                                className="px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                              >
+                                {(device.vlans || [{ id: 1, name: 'default' }]).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    VLAN {v.id} ({v.name})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <span
+                              className={iface.adminUp ? 'text-emerald-400' : 'text-red-400'}
+                            >
+                              {iface.adminUp ? 'Up' : 'Shutdown'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* SERVER SERVICES */}
+          {tab === 'services' && device.serverServices && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-1.5 flex-wrap pb-2 border-b border-[var(--nl-border)]">
+                {(['dhcp', 'dns', 'http', 'ftp', 'email', 'ntp'] as const).map((svc) => (
+                  <button
+                    key={svc}
+                    type="button"
+                    onClick={() => setServiceTab(svc)}
+                    className={`px-3 py-1 rounded-md font-medium uppercase ${
+                      serviceTab === svc
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-[var(--nl-bg-app)] text-slate-400'
+                    }`}
+                  >
+                    {svc}
+                  </button>
+                ))}
+              </div>
+
+              {serviceTab === 'dhcp' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold flex items-center gap-2">
+                      <ServerIcon className="w-4 h-4 text-sky-400" />
+                      DHCP Service
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            dhcp: {
+                              ...device.serverServices!.dhcp,
+                              enabled: !device.serverServices!.dhcp.enabled,
+                            },
+                          },
+                        })
+                      }
+                      className={`px-3 py-1 rounded font-medium ${
+                        device.serverServices.dhcp.enabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {device.serverServices.dhcp.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                  {device.serverServices.dhcp.pools.map((pool) => (
+                    <div
+                      key={pool.id}
+                      className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg grid grid-cols-2 sm:grid-cols-3 gap-2.5"
+                    >
+                      <div>
+                        <label className="block text-[11px] text-slate-400">Network</label>
+                        <input
+                          type="text"
+                          value={pool.network}
+                          onChange={(e) =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                dhcp: {
+                                  ...device.serverServices!.dhcp,
+                                  pools: device.serverServices!.dhcp.pools.map((p) =>
+                                    p.id === pool.id ? { ...p, network: e.target.value } : p
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400">Mask</label>
+                        <input
+                          type="text"
+                          value={pool.subnetMask}
+                          onChange={(e) =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                dhcp: {
+                                  ...device.serverServices!.dhcp,
+                                  pools: device.serverServices!.dhcp.pools.map((p) =>
+                                    p.id === pool.id ? { ...p, subnetMask: e.target.value } : p
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400">Start IP</label>
+                        <input
+                          type="text"
+                          value={pool.startIp}
+                          onChange={(e) =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                dhcp: {
+                                  ...device.serverServices!.dhcp,
+                                  pools: device.serverServices!.dhcp.pools.map((p) =>
+                                    p.id === pool.id ? { ...p, startIp: e.target.value } : p
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400">Default Gateway</label>
+                        <input
+                          type="text"
+                          value={pool.defaultGateway}
+                          onChange={(e) =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                dhcp: {
+                                  ...device.serverServices!.dhcp,
+                                  pools: device.serverServices!.dhcp.pools.map((p) =>
+                                    p.id === pool.id ? { ...p, defaultGateway: e.target.value } : p
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400">DNS Server</label>
+                        <input
+                          type="text"
+                          value={pool.dnsServer}
+                          onChange={(e) =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                dhcp: {
+                                  ...device.serverServices!.dhcp,
+                                  pools: device.serverServices!.dhcp.pools.map((p) =>
+                                    p.id === pool.id ? { ...p, dnsServer: e.target.value } : p
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <span className="text-[11px] text-slate-400 font-mono">
+                          Active Leases: {pool.leases.length} / {pool.maxUsers}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {serviceTab === 'dns' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">DNS Records (A / CNAME)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            dns: {
+                              ...device.serverServices!.dns,
+                              records: [
+                                ...device.serverServices!.dns.records,
+                                {
+                                  id: generateId('dns'),
+                                  domain: 'app.prasatek.local',
+                                  type: 'A',
+                                  value: device.interfaces[0]?.ipAddress || '192.168.10.50',
+                                },
+                              ],
+                            },
+                          },
+                        })
+                      }
+                      className="px-2.5 py-1 bg-sky-600 text-white rounded"
+                    >
+                      Add Record
+                    </button>
+                  </div>
+                  {device.serverServices.dns.records.map((rec) => (
+                    <div key={rec.id} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={rec.domain}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              dns: {
+                                ...device.serverServices!.dns,
+                                records: device.serverServices!.dns.records.map((r) =>
+                                  r.id === rec.id ? { ...r, domain: e.target.value } : r
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="flex-1 px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                      <select
+                        value={rec.type}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              dns: {
+                                ...device.serverServices!.dns,
+                                records: device.serverServices!.dns.records.map((r) =>
+                                  r.id === rec.id
+                                    ? { ...r, type: e.target.value as 'A' | 'CNAME' }
+                                    : r
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                      >
+                        <option value="A">A</option>
+                        <option value="CNAME">CNAME</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={rec.value}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              dns: {
+                                ...device.serverServices!.dns,
+                                records: device.serverServices!.dns.records.map((r) =>
+                                  r.id === rec.id ? { ...r, value: e.target.value } : r
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="flex-1 px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              dns: {
+                                ...device.serverServices!.dns,
+                                records: device.serverServices!.dns.records.filter(
+                                  (r) => r.id !== rec.id
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="text-slate-400 hover:text-red-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {serviceTab === 'http' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">HTTP Web Server</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            http: {
+                              ...device.serverServices!.http,
+                              enabled: !device.serverServices!.http.enabled,
+                            },
+                          },
+                        })
+                      }
+                      className={`px-3 py-1 rounded ${
+                        device.serverServices.http.enabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {device.serverServices.http.enabled ? 'HTTP Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                  {device.serverServices.http.sites.map((site) => (
+                    <div
+                      key={site.id}
+                      className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2"
+                    >
+                      <input
+                        type="text"
+                        value={site.title}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                sites: device.serverServices!.http.sites.map((s) =>
+                                  s.id === site.id ? { ...s, title: e.target.value } : s
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-semibold"
+                      />
+                      <textarea
+                        rows={3}
+                        value={site.body}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                sites: device.serverServices!.http.sites.map((s) =>
+                                  s.id === site.id ? { ...s, body: e.target.value } : s
+                                ),
+                              },
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {serviceTab === 'ftp' && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">
+                      FTP Service (Default user: admin / netlab)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            ftp: {
+                              ...device.serverServices!.ftp,
+                              enabled: !device.serverServices!.ftp.enabled,
+                            },
+                          },
+                        })
+                      }
+                      className={`px-3 py-1 rounded ${
+                        device.serverServices.ftp.enabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {device.serverServices.ftp.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                  <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)]">
+                    {device.serverServices.ftp.files.map((f) => (
+                      <div key={f.id} className="p-2.5 bg-[var(--nl-bg-app)] flex justify-between">
+                        <span className="font-mono">{f.name}</span>
+                        <span className="text-slate-400">{f.sizeKb} KB</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {serviceTab === 'email' && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">
+                      SMTP / POP3 Service ({device.serverServices.email.domain})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            email: {
+                              ...device.serverServices!.email,
+                              enabled: !device.serverServices!.email.enabled,
+                            },
+                          },
+                        })
+                      }
+                      className={`px-3 py-1 rounded ${
+                        device.serverServices.email.enabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {device.serverServices.email.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                  <div className="text-slate-400">
+                    Mailbox messages: {device.serverServices.email.mailbox.length}
+                  </div>
+                </div>
+              )}
+
+              {serviceTab === 'ntp' && (
+                <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">NTP Time Server</span>
+                    <span className="text-emerald-400 font-mono">
+                      Stratum {device.serverServices.ntp.stratum} · {new Date().toUTCString()}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* NETWORK PRINTER QUEUE */}
+          {tab === 'printer' && device.printerConfig && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+                <div>
+                  <div className="font-semibold">
+                    Status: {device.printerConfig.status.toUpperCase()} · Paper:{' '}
+                    {device.printerConfig.paperLevel}%
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateDevice({
+                      ...device,
+                      printerConfig: {
+                        ...device.printerConfig!,
+                        status: device.printerConfig!.status === 'offline' ? 'ready' : 'offline',
+                      },
+                    })
+                  }
+                  className="px-3 py-1 bg-slate-800 text-slate-200 rounded"
+                >
+                  {device.printerConfig.status === 'offline' ? 'Set Ready' : 'Set Offline'}
+                </button>
+              </div>
+              <div className="space-y-2">
+                <h4 className="font-semibold">
+                  Print Queue ({device.printerConfig.queue.length})
+                </h4>
+                {device.printerConfig.queue.length === 0 ? (
+                  <p className="text-slate-400">
+                    No print jobs received yet. Send a job from any PC&apos;s Print Utility.
+                  </p>
+                ) : (
+                  <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)]">
+                    {device.printerConfig.queue.map((job) => (
+                      <div key={job.id} className="p-2.5 bg-[var(--nl-bg-app)] flex justify-between">
+                        <span>
+                          {job.jobName} ({job.pages} pages) · from {job.fromHost}
+                        </span>
+                        <span className="text-emerald-400 font-mono">{job.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* WIRELESS RADIO */}
+          {tab === 'wireless' && device.wirelessConfig && (
+            <div className="space-y-3 p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">802.11 Wireless Radio</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateDevice({
+                      ...device,
+                      wirelessConfig: {
+                        ...device.wirelessConfig!,
+                        enabled: !device.wirelessConfig!.enabled,
+                      },
+                    })
+                  }
+                  className={`px-3 py-1 rounded ${
+                    device.wirelessConfig.enabled
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-red-500/20 text-red-300'
+                  }`}
+                >
+                  {device.wirelessConfig.enabled ? 'Radio Enabled' : 'Radio Disabled'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">SSID</label>
+                  <input
+                    type="text"
+                    value={device.wirelessConfig.ssid}
+                    onChange={(e) =>
+                      onUpdateDevice({
+                        ...device,
+                        wirelessConfig: {
+                          ...device.wirelessConfig!,
+                          ssid: e.target.value,
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Security</label>
+                  <select
+                    value={device.wirelessConfig.security}
+                    onChange={(e) =>
+                      onUpdateDevice({
+                        ...device,
+                        wirelessConfig: {
+                          ...device.wirelessConfig!,
+                          security: e.target.value as 'open' | 'wpa2',
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                  >
+                    <option value="wpa2">WPA2-PSK</option>
+                    <option value="open">Open</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">WPA2 Passphrase</label>
+                  <input
+                    type="text"
+                    value={device.wirelessConfig.passphrase}
+                    onChange={(e) =>
+                      onUpdateDevice({
+                        ...device,
+                        wirelessConfig: {
+                          ...device.wirelessConfig!,
+                          passphrase: e.target.value,
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,684 @@
+import React, { useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  ArrowRightLeft,
+  Cloud,
+  Copy,
+  Download,
+  FolderOpen,
+  HardDrive,
+  History,
+  Plus,
+  Pencil,
+  Trash2,
+  Upload,
+  Users,
+  Check,
+  X,
+  AlertCircle,
+  Loader2,
+  Search,
+  WifiOff,
+} from 'lucide-react';
+import { STARTER_TEMPLATES } from '../models/starterTopologies';
+import type { NetLabProject } from '../types/network';
+
+interface DashboardProps {
+  user: User | null;
+  isOnline: boolean;
+  cloudProjects: NetLabProject[];
+  sharedProjects: NetLabProject[];
+  guestProjects: NetLabProject[];
+  loadingCloud: boolean;
+  cloudError: string | null;
+  onCreateProject: (name: string, description: string, templateId: string) => Promise<void>;
+  onOpenProject: (project: NetLabProject) => void;
+  onRenameProject: (project: NetLabProject, newName: string) => Promise<void>;
+  onDuplicateProject: (project: NetLabProject) => Promise<void>;
+  onDeleteProject: (project: NetLabProject) => Promise<void>;
+  onExportProject: (project: NetLabProject) => void;
+  onImportProjectFile: (file: File) => Promise<void>;
+  onTransferGuestToCloud: () => Promise<void>;
+  onOpenShareModal: (project: NetLabProject) => void;
+  onOpenAuth: () => void;
+}
+
+export const Dashboard: React.FC<DashboardProps> = ({
+  user,
+  isOnline,
+  cloudProjects,
+  sharedProjects,
+  guestProjects,
+  loadingCloud,
+  cloudError,
+  onCreateProject,
+  onOpenProject,
+  onRenameProject,
+  onDuplicateProject,
+  onDeleteProject,
+  onExportProject,
+  onImportProjectFile,
+  onTransferGuestToCloud,
+  onOpenShareModal,
+  onOpenAuth,
+}) => {
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState('switch-lan');
+  const [creating, setCreating] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<NetLabProject | null>(null);
+  const [historyProject, setHistoryProject] = useState<NetLabProject | null>(null);
+  const [transferring, setTransferring] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    setCreating(true);
+    try {
+      await onCreateProject(
+        newName.trim() || 'Untitled Network Lab',
+        newDesc.trim(),
+        selectedTemplate
+      );
+      setNewName('');
+      setNewDesc('');
+      setNewProjectOpen(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to create project.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setActionError(null);
+    try {
+      await onImportProjectFile(file);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to import JSON.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleTransfer = async () => {
+    setActionError(null);
+    setTransferring(true);
+    try {
+      await onTransferGuestToCloud();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Transfer failed.');
+    } finally {
+      setTransferring(false);
+    }
+  };
+
+  const formatDate = (ts: number) => {
+    if (!ts) return 'Unknown';
+    return new Date(ts).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const allProjects = user
+    ? [...cloudProjects, ...sharedProjects, ...guestProjects]
+    : guestProjects;
+  const displayedProjects = allProjects.filter(
+    (p) =>
+      !searchQuery.trim() ||
+      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.description.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  return (
+    <main className="flex-1 overflow-y-auto bg-[var(--nl-bg-app)]">
+      <div className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-8">
+        {/* Hero / Header Section */}
+        <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 pb-8 border-b border-[var(--nl-border)]">
+          <div className="flex items-start gap-4">
+            <img
+              src="/assets/aistudio/logo_fafb7d08.png"
+              alt="PrasaTek NetLab official emblem"
+              className="w-14 h-14 object-contain shrink-0 mt-0.5"
+            />
+            <div>
+              <p className="text-xs font-medium text-sky-400">
+                PrasaTek System Solutions · Advanced Online Network Simulator
+              </p>
+              <h1 className="text-2xl sm:text-3xl font-semibold mt-1 text-balance">
+                Network Simulation Workspace
+              </h1>
+              <p className="text-sm text-slate-400 mt-1.5 max-w-2xl">
+                Build enterprise wired &amp; wireless topologies, run Cisco IOS-inspired CLI,
+                simulate DHCP/DNS/HTTP/FTP/Email/Print servers, and inspect step-by-step packet
+                flows.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-2 px-4 py-2 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-sky-500 text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4 text-slate-400" />
+              <span>Import JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewProjectOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Topology</span>
+            </button>
+          </div>
+        </section>
+
+        {!isOnline && (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-950/40 border border-amber-700/60 text-xs text-amber-200">
+            <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Browser is currently offline. Local guest projects and auto-saves continue working
+              offline.
+            </span>
+          </div>
+        )}
+
+        {/* Account & Migration Notice */}
+        {!user ? (
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl">
+            <div className="flex items-start gap-3">
+              <HardDrive className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold">Guest Mode Active</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Topologies are saved locally in your browser. Sign in to save to Cloud
+                  Firestore, share projects, and collaborate.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="px-4 py-2 text-xs font-medium bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Sign In or Register
+            </button>
+          </section>
+        ) : guestProjects.length > 0 ? (
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[var(--nl-bg-surface)] border border-sky-800/50 rounded-xl">
+            <div className="flex items-start gap-3">
+              <ArrowRightLeft className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold">
+                  {guestProjects.length} Local Guest{' '}
+                  {guestProjects.length === 1 ? 'Project' : 'Projects'} Detected
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Migrate your local guest topologies directly into your Cloud Firestore account.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={transferring}
+              onClick={handleTransfer}
+              className="flex items-center gap-2 px-4 py-2 text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {transferring && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Transfer All to Cloud</span>
+            </button>
+          </section>
+        ) : null}
+
+        {(actionError || cloudError) && (
+          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-950/40 border border-red-800/60 text-xs text-red-200">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{actionError || cloudError}</span>
+          </div>
+        )}
+
+        {/* Quick Starter Labs */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Quick Start Templates</h2>
+            <span className="text-xs text-slate-400">Launch a pre-wired lab in one click</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {STARTER_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => onCreateProject(tpl.name, tpl.description, tpl.id)}
+                className="text-left p-4 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-sky-500 rounded-xl transition-colors group"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold group-hover:text-sky-400 transition-colors">
+                    {tpl.name}
+                  </span>
+                  <Plus className="w-4 h-4 text-slate-400 group-hover:text-sky-400 shrink-0" />
+                </div>
+                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{tpl.description}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Saved Projects Table */}
+        <section className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-sm font-semibold">Saved Projects</h2>
+              <span className="text-xs text-slate-400 tabular-nums">
+                {displayedProjects.length} {displayedProjects.length === 1 ? 'project' : 'projects'}
+              </span>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search projects..."
+                className="w-full pl-8 pr-3 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-lg text-xs focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          </div>
+
+          {loadingCloud ? (
+            <div className="bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl p-8 flex items-center justify-center gap-2 text-sm text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+              <span>Loading cloud projects...</span>
+            </div>
+          ) : displayedProjects.length === 0 ? (
+            <div className="bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl p-10 text-center">
+              <FolderOpen className="w-8 h-8 text-slate-500 mx-auto mb-3" />
+              <h3 className="text-sm font-semibold">No saved projects found</h3>
+              <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+                Create a blank topology, launch one of the starter labs above, or import an
+                existing PrasaTek NetLab JSON file.
+              </p>
+              <button
+                type="button"
+                onClick={() => setNewProjectOpen(true)}
+                className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create First Project</span>
+              </button>
+            </div>
+          ) : (
+            <div className="bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--nl-border)] text-xs font-medium text-slate-400 bg-[var(--nl-bg-surface-2)]">
+                      <th className="py-3 px-4">Project Name</th>
+                      <th className="py-3 px-4">Storage</th>
+                      <th className="py-3 px-4 text-right">Devices</th>
+                      <th className="py-3 px-4 text-right">Links</th>
+                      <th className="py-3 px-4">Last Modified</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--nl-border)] text-sm">
+                    {displayedProjects.map((proj) => {
+                      const isRenaming = renamingId === proj.id;
+                      const isSharedCopy =
+                        proj.storageType === 'cloud' && user && proj.ownerId !== user.uid;
+                      return (
+                        <tr
+                          key={proj.id}
+                          className="hover:bg-slate-800/20 transition-colors"
+                        >
+                          <td className="py-3 px-4">
+                            {isRenaming ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={renameValue}
+                                  onChange={(e) => setRenameValue(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && renameValue.trim()) {
+                                      onRenameProject(proj, renameValue.trim());
+                                      setRenamingId(null);
+                                    } else if (e.key === 'Escape') {
+                                      setRenamingId(null);
+                                    }
+                                  }}
+                                  autoFocus
+                                  className="px-2.5 py-1 bg-[var(--nl-bg-app)] border border-sky-500 rounded text-xs focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (renameValue.trim()) {
+                                      onRenameProject(proj, renameValue.trim());
+                                    }
+                                    setRenamingId(null);
+                                  }}
+                                  className="p-1 text-emerald-400"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRenamingId(null)}
+                                  className="p-1 text-slate-400"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProject(proj)}
+                                  className="font-medium hover:text-sky-400 transition-colors text-left"
+                                >
+                                  {proj.name}
+                                </button>
+                                {proj.description && (
+                                  <p className="text-xs text-slate-400 truncate max-w-sm mt-0.5">
+                                    {proj.description}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isSharedCopy ? (
+                                <>
+                                  <Users className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>Shared ({proj.shareAccess || 'view'})</span>
+                                </>
+                              ) : proj.storageType === 'cloud' ? (
+                                <>
+                                  <Cloud className="w-3.5 h-3.5 text-sky-400" />
+                                  <span>Cloud Firestore</span>
+                                </>
+                              ) : (
+                                <>
+                                  <HardDrive className="w-3.5 h-3.5 text-slate-400" />
+                                  <span>Local Guest</span>
+                                </>
+                              )}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-right font-mono tabular-nums">
+                            {proj.topology.devices.length}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-right font-mono tabular-nums">
+                            {proj.topology.connections.length}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                            {formatDate(proj.updatedAt)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onOpenProject(proj)}
+                                className="px-2.5 py-1 text-xs font-medium text-sky-400 hover:bg-slate-800/40 rounded transition-colors whitespace-nowrap"
+                              >
+                                Open
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenShareModal(proj)}
+                                title="Share & Collaborate"
+                                className="p-1.5 text-slate-400 hover:text-sky-400 rounded transition-colors"
+                              >
+                                <Users className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setHistoryProject(proj)}
+                                title="Revision History"
+                                className="p-1.5 text-slate-400 hover:text-slate-200 rounded transition-colors"
+                              >
+                                <History className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateProject(proj)}
+                                title="Duplicate project"
+                                className="p-1.5 text-slate-400 hover:text-slate-200 rounded transition-colors"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingId(proj.id);
+                                  setRenameValue(proj.name);
+                                }}
+                                title="Rename project"
+                                className="p-1.5 text-slate-400 hover:text-slate-200 rounded transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onExportProject(proj)}
+                                title="Export JSON"
+                                className="p-1.5 text-slate-400 hover:text-slate-200 rounded transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                              {!isSharedCopy && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDelete(proj)}
+                                  title="Delete project"
+                                  className="p-1.5 text-slate-400 hover:text-red-400 rounded transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <footer className="pt-6 border-t border-[var(--nl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
+          <span>PrasaTek NetLab · Developed by PrasaTek System Solutions</span>
+          <span>
+            Advanced Online Network Simulator · L2/L3 Switching, Routing, Services &amp; Wireless
+          </span>
+        </footer>
+      </div>
+
+      {/* Create New Project Modal */}
+      {newProjectOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--nl-border)]">
+              <h3 className="text-sm font-semibold">Create New Network Project</h3>
+              <button
+                type="button"
+                onClick={() => setNewProjectOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-100 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSubmit} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Project Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g., Campus Core Routing Lab"
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Description (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="Short topology summary"
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Starting Template
+                </label>
+                <select
+                  value={selectedTemplate}
+                  onChange={(e) => setSelectedTemplate(e.target.value)}
+                  className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
+                >
+                  {STARTER_TEMPLATES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setNewProjectOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium rounded-lg transition-colors"
+                >
+                  {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Create &amp; Open</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Revision History Modal */}
+      {historyProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--nl-border)]">
+              <h3 className="text-sm font-semibold">Project History — {historyProject.name}</h3>
+              <button
+                type="button"
+                onClick={() => setHistoryProject(null)}
+                className="p-1 text-slate-400 hover:text-slate-100 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 max-h-80 overflow-y-auto space-y-2.5 text-xs">
+              {(historyProject.revisions || []).length === 0 ? (
+                <p className="text-slate-400">No revision snapshots recorded yet.</p>
+              ) : (
+                (historyProject.revisions || []).map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-1"
+                  >
+                    <div className="font-medium">{rev.summary}</div>
+                    <div className="text-slate-400 font-mono text-[11px]">
+                      {formatDate(rev.timestamp)} · {rev.deviceCount} devices ·{' '}
+                      {rev.connectionCount} links
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl p-5 space-y-4">
+            <h3 className="text-sm font-semibold">Delete Project</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Are you sure you want to permanently delete{' '}
+              <span className="font-medium text-slate-200">{confirmDelete.name}</span>? This
+              action cannot be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-400"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDelete;
+                  setConfirmDelete(null);
+                  await onDeleteProject(target);
+                }}
+                className="px-3.5 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-500 text-white rounded-lg"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+};
