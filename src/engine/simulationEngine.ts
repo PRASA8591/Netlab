@@ -323,7 +323,7 @@ function upsertArpEntry(
   }
 }
 
-function evaluateAcls(
+export function evaluateAcls(
   device: NetworkDevice,
   direction: 'in' | 'out',
   interfaceId: string,
@@ -331,7 +331,7 @@ function evaluateAcls(
   srcIp: string,
   dstIp: string,
   dstPort?: number
-): { permitted: boolean; deniedByRule?: AclRule } {
+): { permitted: boolean; deniedByRule?: AclRule; matchedRule?: AclRule; matchedIndex?: number } {
   const rules = (device.acls || []).filter(
     (r) =>
       r.direction === direction &&
@@ -354,7 +354,8 @@ function evaluateAcls(
       ? 'icmp'
       : 'ip';
 
-  for (const rule of rules) {
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
     if (rule.protocol !== 'ip' && rule.protocol !== normalizedProto) continue;
 
     const srcMatches =
@@ -376,6 +377,8 @@ function evaluateAcls(
     return {
       permitted: rule.action === 'permit',
       deniedByRule: rule.action === 'deny' ? rule : undefined,
+      matchedRule: rule,
+      matchedIndex: i,
     };
   }
 

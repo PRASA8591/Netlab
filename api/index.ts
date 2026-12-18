@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { createApiApp } from '../src/server/apiApp';
+import { createApiApp } from './_apiAppBundle.mjs';
 
 const app = createApiApp({
   runtimeLabel: 'vercel-serverless',

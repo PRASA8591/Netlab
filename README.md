@@ -37,10 +37,11 @@ PrasaTek NetLab runs completely in modern web browsers as a React Single-Page Ap
 
 ### Implemented Features (Verified in Codebase)
 - Interactive drag-and-drop **Network Simulator** (`/` / `/simulator`) with zoom, pan, fit-to-screen, grid snap, multi-selection, right-click context menu, inline rename, duplicate, copy/paste, undo/redo, and device grouping.
-- **14 Pre-Wired Network Learning Templates** (`src/data/networkTemplates.ts`) and interactive **Guided Setup Mode (`GUIDED SETUP: ON/OFF`)** with real topology validation, step-by-step EN/SI instructions, WHY tips, Pause/Resume/Previous/Next controls, and pulsing target highlights.
+- **14 Pre-Wired Network Learning Templates** (`src/data/networkTemplates.ts`) and interactive **Guided Mode (`GUIDED MODE`)** across **8 Categories (`A–H`, 12 tracks)** (`guidedSetupEngine.ts`, `GuidedTaskSelectorModal.tsx`) featuring real topology validation, required-device canvas checklists (**Show Required Devices First**), step-by-step EN/SI instructions, WHY tips, Pause/Resume/Previous/Next/Switch/Restart controls, and pulsing target highlights.
+- Upgraded **Network Printer** (`PT-NPRN-800` wired + `wlan0` WiFi discovery, printer queue & paper tray refill controls) and **Firewall / Router Security ACLs** (priority `Move Up`/`Move Down` ordering, inbound/outbound interface filters, masks, and an interactive **ACL Rule Order Tester** backed by `evaluateAcls()`).
 - Real **IP Assistant** (IPv4/IPv6 validation, subnet/mask/CIDR calculation, usable IP range, duplicate IP detection, gateway subnet mismatch warnings) and **Cable & Connection Assistant** recommending media & available ports with bilingual WHY explanations.
 - Real IPv4 L1/L2/L3 packet forwarding & application engine (`Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP :80`, `HTTPS :443 TLS`, `FTP Upload/Download`, `SMB File Sharing` with Read/Read-Write permissions, `SMTP/POP3`, `Print`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, `ACLs`).
-- Dedicated **CCTV Simulation & Learning Lab (`/cctv`)** with a separate 15-device hardware library (Analog/IP Bullet & Dome, PTZ, Indoor, Outdoor, DVR, NVR, Hybrid XVR, PoE Switch, Ethernet Switch, CCTV Router, Monitor, Surveillance HDD), 4 CCTV modes (Analog BNC, IP + PoE Switch, Direct PoE NVR, Hybrid), PoE wattage budget enforcement, HDD SATA format gating, **11-Step Guided CCTV Installation Mode**, and interactive **CCTV Camera Preview Wall (`1 / 4 / 9 / 16`)** with simulated feeds and real offline/recording diagnostics.
+- Dedicated **CCTV Simulation & Learning Lab (`/cctv`)** starting with an explicit **3-Option CCTV Startup Screen** (Sample Project, Blank Project, Saved Projects), 15-device hardware library, 4 system architectures, PoE wattage budget enforcement, HDD SATA format gating, interactive port-picker cabling with compatible-target highlights, **7-Mode Guided CCTV Installation**, and interactive **CCTV Camera Preview Wall (`1 / 4 / 9 / 16`)** with real offline/recording diagnostics.
 - Cisco IOS-inspired interactive device CLI (`Router`, `L2 Switch`, `L3 Switch`, `Firewall`, `PC/Server` terminal).
 - Real-time & Step-by-Step simulation playback controls with speed adjustment (`simulationSettings`).
 - **PrasaTek NetLab Academy**: 10 progressive levels (90 full bilingual lessons in English & Sinhala) with SVG architecture diagrams, quizzes, interactive simulator labs, bookmarks, notes, achievements, and PrasaTek certificates.
@@ -286,7 +287,7 @@ npm start
 ```
 
 ## 25. Vercel Deployment
-[`vercel.json`](vercel.json) routes `/api/*` requests to the Vercel Node Serverless handler ([`api/index.ts`](api/index.ts)) backed by [`src/server/apiApp.ts`](src/server/apiApp.ts), and rewrites non-API SPA routes (`/((?!api/).*)`) to `/index.html`.
+[`vercel.json`](vercel.json) routes `/api/*` requests to the Vercel Node Serverless handler ([`api/index.ts`](api/index.ts)), which imports a pre-bundled ESM server module generated during `npm run build` (`scripts/buildApiBundle.mjs` -> `api/_apiAppBundle.mjs`, included explicitly via `functions["api/index.ts"].includeFiles`), preventing `ERR_MODULE_NOT_FOUND` on Vercel Node serverless runtimes while rewriting non-API SPA routes (`/((?!api/).*)`) to `/index.html`.
 
 1. Import the GitHub repository in [Vercel](https://vercel.com/).
 2. Configure **Project Settings > Environment Variables**:
@@ -314,9 +315,14 @@ npm start
 ├── tsconfig.json
 ├── vercel.json
 ├── vite.config.ts
+├── api/
+│   ├── _apiAppBundle.mjs     # Generated ESM Express bundle for Vercel Serverless
+│   └── index.ts
 ├── public/
 │   └── assets/aistudio/logo_fafb7d08.png
 ├── scripts/
+│   ├── buildApiBundle.mjs
+│   ├── create-super-admin.js
 │   └── verifyApp.ts
 └── src/
     ├── App.tsx
@@ -329,15 +335,18 @@ npm start
     │   ├── Navbar.tsx
     │   ├── ProfileModal.tsx
     │   ├── Workspace.tsx
-    │   ├── academy/          # AcademyHome, LessonView, LessonDiagram, QuizRunner, CertificateModal, AdminPanelModal
-    │   ├── modals/           # DeviceConfigModal, NetworkToolsModal, ShareProjectModal
-    │   └── workspace/        # TopologyCanvas, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
+    │   ├── academy/          # AcademyHome, LessonView, LessonDiagram, QuizRunner, CertificateModal
+    │   ├── admin/            # AdminDashboard, AdminContentManager
+    │   ├── cctv/             # CctvStartupScreen, CctvLabWorkspace, CctvCanvas, CctvPreviewWall
+    │   ├── modals/           # DeviceConfigModal, GuidedTaskSelectorModal, NetworkToolsModal, ShareProjectModal
+    │   └── workspace/        # TopologyCanvas, GuidedSetupPanel, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
     ├── data/curriculum/      # lessonBuilder.ts + level1.ts .. level10.ts + index.ts
-    ├── engine/               # ipUtils, routingEngine, stpEngine, simulationEngine, iosCliEngine, labValidator, topologyAnalyzer
+    ├── engine/               # ipUtils, ipAssistant, cableAssistant, guidedSetupEngine, routingEngine, stpEngine, simulationEngine, cctvEngine, iosCliEngine, labValidator, topologyAnalyzer
     ├── i18n/                 # translations.ts (EN + SI)
-    ├── models/               # deviceCatalog.ts, deviceFactory.ts, starterTopologies.ts
-    ├── services/             # firebase.ts, authService.ts, projectService.ts, academyService.ts
-    ├── types/                # network.ts, academy.ts
+    ├── models/               # deviceCatalog.ts, deviceFactory.ts, cctvCatalog.ts, starterTopologies.ts
+    ├── server/               # apiApp.ts, firebaseAdmin.ts
+    ├── services/             # firebase.ts, authService.ts, projectService.ts, academyService.ts, adminService.ts
+    ├── types/                # network.ts, academy.ts, admin.ts, cctv.ts
     └── workspace/            # useWorkspaceHistory.ts
 ```
 

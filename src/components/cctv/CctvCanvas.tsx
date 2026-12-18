@@ -148,13 +148,28 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
   }, [connections]);
 
   useEffect(() => {
-    const close = () => {
-      setContextMenu(null);
-      setPortPicker(null);
+    const closeMenu = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setPortPicker(null);
+        setPendingConnectSrc(null);
+      }
     };
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    if (activeTool !== 'connect') {
+      setPendingConnectSrc(null);
+      setPortPicker(null);
+    }
+  }, [activeTool]);
 
   const toWorld = (clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -252,6 +267,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
       }`}
       onMouseDown={(e) => {
         if (e.button === 1 || activeTool === 'pan') {
+          setPortPicker(null);
           setPanning({
             startClientX: e.clientX,
             startClientY: e.clientY,
@@ -262,6 +278,8 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
         }
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBg === 'true') {
           onSelectDevice(null);
+          setPortPicker(null);
+          setContextMenu(null);
           setPendingConnectSrc(null);
         }
       }}
@@ -316,15 +334,31 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
 
       {/* Connect banner */}
       {activeTool === 'connect' && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-slate-900/90 border border-sky-500/50 text-xs text-sky-200 shadow-lg flex items-center gap-2">
-          <Cable className="w-3.5 h-3.5 text-sky-400" />
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-slate-900/95 border border-sky-500/50 text-xs text-sky-200 shadow-lg flex items-center gap-2.5"
+        >
+          <Cable className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>
             {pendingConnectSrc
-              ? `Click destination device to connect from ${pendingConnectSrc.device.name} (${pendingConnectSrc.port.name})`
+              ? `Connecting from ${pendingConnectSrc.device.name} (${pendingConnectSrc.port.name}) — click destination device`
               : lang === 'si'
               ? 'රැහැන් සම්බන්ධ කිරීමට පළමු උපාංගය ක්ලික් කරන්න'
               : 'Click source CCTV device, choose a port, then click destination device'}
           </span>
+          {pendingConnectSrc && (
+            <button
+              type="button"
+              onClick={() => {
+                setPendingConnectSrc(null);
+                setPortPicker(null);
+              }}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-amber-300 font-medium"
+            >
+              Cancel (Esc)
+            </button>
+          )}
         </div>
       )}
 
@@ -407,19 +441,39 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
           const poe = diagnostics.switchPoeUsage[dev.id];
           const monSig = diagnostics.monitorSignals[dev.id];
 
+          const isConnectSource = pendingConnectSrc?.device.id === dev.id;
+          const hasCompatiblePort =
+            Boolean(pendingConnectSrc && pendingConnectSrc.device.id !== dev.id) &&
+            dev.ports.some((p) => {
+              if (usedPortIds.has(p.id) || !pendingConnectSrc) return false;
+              const sug = getSuggestedCctvCable(pendingConnectSrc.port, p);
+              return Boolean(sug && validateCctvConnection(pendingConnectSrc.device, pendingConnectSrc.port, dev, p, sug, connections).valid);
+            });
+
           return (
             <div
               key={dev.id}
               style={{ left: dev.x, top: dev.y, width: NODE_W, height: NODE_H }}
+              onClick={(e) => {
+                e.stopPropagation();
+              }}
               onMouseDown={(e) => {
                 e.stopPropagation();
                 if (activeTool === 'pan' || e.button !== 0) return;
                 onSelectDevice(dev.id);
+                setContextMenu(null);
                 if (activeTool === 'connect' && !readOnly) {
                   const freePorts = dev.ports.filter((p) => !usedPortIds.has(p.id));
-                  if (freePorts.length === 1) {
-                    handleChoosePort(dev, freePorts[0]);
-                  } else {
+                  if (freePorts.length === 0) {
+                    onValidationError(`${dev.name} has no free ports available to connect.`);
+                    setPortPicker(null);
+                    return;
+                  }
+                  if (!pendingConnectSrc) {
+                    if (freePorts.length === 1) {
+                      handleChoosePort(dev, freePorts[0]);
+                      return;
+                    }
                     const rect = containerRef.current?.getBoundingClientRect();
                     if (rect) {
                       setPortPicker({
@@ -428,6 +482,37 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                         y: e.clientY - rect.top,
                       });
                     }
+                    return;
+                  }
+                  // Selecting destination device while pendingConnectSrc is active
+                  if (dev.id === pendingConnectSrc.device.id) {
+                    setPendingConnectSrc(null);
+                    setPortPicker(null);
+                    return;
+                  }
+                  const compatibleFree = freePorts.filter((p) => {
+                    const sug = getSuggestedCctvCable(pendingConnectSrc.port, p);
+                    return Boolean(sug && validateCctvConnection(pendingConnectSrc.device, pendingConnectSrc.port, dev, p, sug, connections).valid);
+                  });
+                  if (compatibleFree.length === 0) {
+                    onValidationError(
+                      `${dev.name} has no compatible free port for ${pendingConnectSrc.device.name} (${pendingConnectSrc.port.name}: ${pendingConnectSrc.port.medium}). Check cable medium or free ports.`
+                    );
+                    setPendingConnectSrc(null);
+                    setPortPicker(null);
+                    return;
+                  }
+                  if (compatibleFree.length === 1) {
+                    handleChoosePort(dev, compatibleFree[0]);
+                    return;
+                  }
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setPortPicker({
+                      device: dev,
+                      x: e.clientX - rect.left,
+                      y: e.clientY - rect.top,
+                    });
                   }
                   return;
                 }
@@ -446,6 +531,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                 e.preventDefault();
                 e.stopPropagation();
                 onSelectDevice(dev.id);
+                setPortPicker(null);
                 const rect = containerRef.current?.getBoundingClientRect();
                 if (!rect) return;
                 const w = toWorld(e.clientX, e.clientY);
@@ -458,7 +544,11 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                 });
               }}
               className={`pointer-events-auto absolute rounded-xl border p-2 flex flex-col justify-between transition-shadow ${
-                isSelected
+                isConnectSource
+                  ? 'border-emerald-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(16,185,129,0.5)]'
+                  : hasCompatiblePort
+                  ? 'border-cyan-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(34,211,238,0.45)]'
+                  : isSelected
                   ? 'border-sky-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(56,189,248,0.35)]'
                   : 'border-[var(--nl-border)] bg-[var(--nl-bg-surface)]/95 hover:border-sky-500/60 shadow-md'
               } ${!dev.powerOn ? 'opacity-55' : ''}`}
@@ -567,28 +657,70 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
       {portPicker && (
         <div
           style={{
-            left: Math.min(portPicker.x + 8, (containerRef.current?.clientWidth || 600) - 210),
-            top: Math.min(portPicker.y + 8, (containerRef.current?.clientHeight || 400) - 220),
+            left: Math.max(8, Math.min(portPicker.x + 8, (containerRef.current?.clientWidth || 600) - 250)),
+            top: Math.max(8, Math.min(portPicker.y + 8, (containerRef.current?.clientHeight || 400) - 240)),
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="absolute z-30 w-52 bg-[var(--nl-bg-surface)] border border-sky-500/60 rounded-xl shadow-2xl p-2 text-xs space-y-1 max-h-64 overflow-y-auto"
+          className="absolute z-30 w-60 bg-[var(--nl-bg-surface)] border border-sky-500/60 rounded-xl shadow-2xl p-2 text-xs space-y-1 max-h-64 overflow-y-auto"
         >
-          <div className="px-2 py-1 text-[11px] font-semibold text-sky-400 border-b border-[var(--nl-border)]">
-            Select Port — {portPicker.device.name}
+          <div className="px-2 py-1 text-[11px] font-semibold text-sky-400 border-b border-[var(--nl-border)] flex items-center justify-between gap-2">
+            <span className="truncate">
+              {pendingConnectSrc ? `Connect to — ${portPicker.device.name}` : `Source Port — ${portPicker.device.name}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPortPicker(null)}
+              className="text-slate-400 hover:text-white px-1"
+              aria-label="Close port selector"
+            >
+              ×
+            </button>
           </div>
           {portPicker.device.ports.map((p) => {
-            const busy = usedPortIds.has(p.id);
+            const conn = connections.find(
+              (c) => c.sourcePortId === p.id || c.targetPortId === p.id
+            );
+            const busy = Boolean(conn);
+            const peerId = conn
+              ? conn.sourcePortId === p.id
+                ? conn.targetDeviceId
+                : conn.sourceDeviceId
+              : null;
+            const peerName = peerId ? devices.find((d) => d.id === peerId)?.name : null;
+            const compatWithPending =
+              !busy &&
+              pendingConnectSrc &&
+              Boolean(getSuggestedCctvCable(pendingConnectSrc.port, p));
+            const disabled = busy || Boolean(pendingConnectSrc && !compatWithPending);
+
             return (
               <button
                 key={p.id}
                 type="button"
-                disabled={busy}
-                onClick={() => handleChoosePort(portPicker.device, p)}
-                className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-sky-500/15 disabled:opacity-40 text-left"
+                disabled={disabled}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleChoosePort(portPicker.device, p);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
+                  compatWithPending
+                    ? 'hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : 'hover:bg-sky-500/15 disabled:opacity-45'
+                }`}
               >
-                <span className="font-mono font-medium">{p.name}</span>
-                <span className="text-[10px] text-[var(--nl-text-muted)]">
-                  {busy ? 'In Use' : p.medium}
+                <span className="font-mono font-medium truncate">{p.name}</span>
+                <span className="text-[10px] text-[var(--nl-text-muted)] shrink-0">
+                  {busy
+                    ? peerName
+                      ? `Used (${peerName})`
+                      : 'In Use'
+                    : compatWithPending
+                    ? 'Compatible'
+                    : pendingConnectSrc
+                    ? `Incompatible (${p.medium})`
+                    : p.medium}
                 </span>
               </button>
             );
@@ -603,6 +735,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
             left: Math.min(contextMenu.x, (containerRef.current?.clientWidth || 600) - 200),
             top: Math.min(contextMenu.y, (containerRef.current?.clientHeight || 400) - 240),
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           className="absolute z-40 w-48 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl py-1.5 text-xs"
         >

@@ -10,6 +10,7 @@ import { CertificateModal } from './components/academy/CertificateModal';
 import { LessonView } from './components/academy/LessonView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { CctvLabWorkspace } from './components/cctv/CctvLabWorkspace';
+import { CctvStartupScreen } from './components/cctv/CctvStartupScreen';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
 import {
@@ -21,6 +22,7 @@ import {
 import { validateLabTopology } from './engine/labValidator';
 import { CCTV_TEMPLATES } from './models/cctvCatalog';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
+import type { CctvSystemMode, CctvTopologyState } from './types/cctv';
 import {
   applyLessonCompletionToProgress,
   generateVerificationCode,
@@ -249,43 +251,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Ensure entering /cctv automatically selects or scaffolds an active CCTV Lab project
-  useEffect(() => {
-    if (!authReady || currentView !== 'cctv') return;
-    if (activeProject?.projectType === 'cctv' && activeProject.cctvTopology) return;
-
-    const allOwned = [...cloudProjects, ...sharedProjects, ...guestProjects];
-    const existingCctv = allOwned.find((p) => p.projectType === 'cctv' && p.cctvTopology);
-    if (existingCctv) {
-      setActiveProject(existingCctv);
-      return;
-    }
-
-    const defaultCctv = CCTV_TEMPLATES.find((t) => t.id === 'ip') || CCTV_TEMPLATES[0];
-    const starter = createNewProject(
-      'IP CCTV Starter Lab',
-      'Mode 2 IP Camera + PoE Switch + NVR + HDD + Monitor system',
-      { devices: [], connections: [], groups: [] },
-      user ? 'cloud' : 'local',
-      user?.uid,
-      user?.email || undefined,
-      'cctv',
-      defaultCctv.build()
-    );
-    if (user) {
-      setActiveProject(starter);
-      saveCloudProject(user.uid, starter, 'Initial CCTV Lab workspace', true)
-        .then((saved) => {
-          setCloudProjects((prev) => [saved, ...prev]);
-          setActiveProject(saved);
-        })
-        .catch(() => {});
-    } else {
-      const saved = saveGuestProject(starter, 'Initial CCTV Lab workspace');
-      setGuestProjects(loadGuestProjects());
-      setActiveProject(saved);
-    }
-  }, [authReady, currentView, activeProject, cloudProjects, sharedProjects, guestProjects, user]);
+  // When navigating to /cctv directly without an open CCTV project, show the 3-option CctvStartupScreen.
+  // Never auto-create or auto-open a sample project unexpectedly.
 
   // Enforce protected Admin / Super Admin route guards whenever authReady or claims update
   useEffect(() => {
@@ -497,6 +464,76 @@ export default function App() {
 
   // ---------- Simulator Project Handlers ----------
 
+  const handleCreateCctvProjectExplicit = async (
+    name: string,
+    description: string,
+    cctvTopology: CctvTopologyState
+  ) => {
+    setActiveLabLesson(null);
+    setActiveLabReport(null);
+    const emptyNet = { devices: [], connections: [], groups: [] };
+    if (user) {
+      const draft = createNewProject(
+        name,
+        description,
+        emptyNet,
+        'cloud',
+        user.uid,
+        user.email || undefined,
+        'cctv',
+        cctvTopology
+      );
+      try {
+        setSaveStatus('saving');
+        const saved = await saveCloudProject(user.uid, draft, 'Created CCTV Lab project', true);
+        setSaveStatus('saved');
+        setSaveError(null);
+        setCloudProjects((prev) => [saved, ...prev]);
+        setActiveProject(saved);
+        navigateToView('cctv');
+      } catch (err) {
+        const msg = formatFirestoreError(err, lang);
+        setSaveStatus('error');
+        setSaveError(msg);
+        setCloudError(msg);
+        throw new Error(msg);
+      }
+    } else {
+      const draft = createNewProject(
+        name,
+        description,
+        emptyNet,
+        'local',
+        undefined,
+        undefined,
+        'cctv',
+        cctvTopology
+      );
+      const saved = saveGuestProject(draft, 'Created CCTV Lab project');
+      setGuestProjects(loadGuestProjects());
+      setActiveProject(saved);
+      setSaveStatus('saved');
+      navigateToView('cctv');
+    }
+  };
+
+  const handleOpenSampleCctvTemplate = async (templateId: CctvSystemMode) => {
+    const tpl = CCTV_TEMPLATES.find((t) => t.id === templateId) || CCTV_TEMPLATES[1];
+    await handleCreateCctvProjectExplicit(
+      `${tpl.name.en} (Sample)`,
+      tpl.description.en,
+      tpl.build()
+    );
+  };
+
+  const handleCreateBlankCctvProject = async (name: string, systemMode: CctvSystemMode) => {
+    await handleCreateCctvProjectExplicit(
+      name,
+      `Blank ${systemMode.toUpperCase()} CCTV project`,
+      { systemMode, devices: [], connections: [] }
+    );
+  };
+
   const handleCreateProject = async (
     name: string,
     description: string,
@@ -510,8 +547,10 @@ export default function App() {
     const topology = isCctv
       ? { devices: [], connections: [], groups: [] }
       : (STARTER_TEMPLATES.find((t) => t.id === templateId) || STARTER_TEMPLATES[0]).build();
-    const cctvTopology = isCctv
-      ? (CCTV_TEMPLATES.find((t) => t.id === templateId) || CCTV_TEMPLATES[1]).build()
+    const cctvTopology: CctvTopologyState | undefined = isCctv
+      ? templateId === 'blank'
+        ? { systemMode: 'ip', devices: [], connections: [] }
+        : (CCTV_TEMPLATES.find((t) => t.id === templateId) || CCTV_TEMPLATES[1]).build()
       : undefined;
     const targetView = isCctv ? 'cctv' : 'workspace';
 
@@ -692,7 +731,9 @@ export default function App() {
 
     if (activeProject?.id === project.id) {
       setActiveProject(null);
-      navigateToView('dashboard');
+      if (currentView !== 'cctv') {
+        navigateToView('dashboard');
+      }
     }
   };
 
@@ -1056,19 +1097,42 @@ export default function App() {
             refreshAcademyCatalogAndSettings(authClaims.isAdmin, user)
           }
         />
-      ) : currentView === 'cctv' && activeProject?.projectType === 'cctv' ? (
-        <CctvLabWorkspace
-          project={activeProject}
-          lang={lang}
-          readOnly={isActiveReadOnly}
-          saveStatus={saveStatus}
-          saveError={saveError}
-          onSaveProject={handleSaveProject}
-          onExportProject={exportProjectToJson}
-          onExportSvg={exportTopologyAsSvg}
-          onExportPng={exportTopologyAsPng}
-          onBackToDashboard={() => navigateToView('dashboard')}
-        />
+      ) : currentView === 'cctv' ? (
+        activeProject?.projectType === 'cctv' ? (
+          <CctvLabWorkspace
+            project={activeProject}
+            lang={lang}
+            readOnly={isActiveReadOnly}
+            saveStatus={saveStatus}
+            saveError={saveError}
+            onSaveProject={handleSaveProject}
+            onExportProject={exportProjectToJson}
+            onExportSvg={exportTopologyAsSvg}
+            onExportPng={exportTopologyAsPng}
+            onExitToStartup={() => setActiveProject(null)}
+            onBackToDashboard={() => navigateToView('dashboard')}
+          />
+        ) : (
+          <CctvStartupScreen
+            lang={lang}
+            isAuthenticated={Boolean(user)}
+            cloudProjects={cloudProjects}
+            guestProjects={guestProjects}
+            lastCctvProject={
+              [...(user ? cloudProjects : []), ...guestProjects].find(
+                (p) => p.projectType === 'cctv'
+              ) || null
+            }
+            onResumeProject={handleOpenProject}
+            onOpenSampleTemplate={handleOpenSampleCctvTemplate}
+            onCreateBlankProject={handleCreateBlankCctvProject}
+            onOpenSavedProject={handleOpenProject}
+            onRenameProject={handleRenameProject}
+            onDuplicateProject={handleDuplicateProject}
+            onDeleteProject={handleDeleteProject}
+            onBackToDashboard={() => navigateToView('dashboard')}
+          />
+        )
       ) : currentView === 'workspace' && activeProject ? (
         <Workspace
           project={activeProject}

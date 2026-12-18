@@ -428,10 +428,16 @@ test('Vercel serverless & Express Admin API files exist and route /api/* separat
 
   const vercelJson = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8')) as {
     rewrites: Array<{ source: string; destination: string }>;
+    functions?: Record<string, { includeFiles?: string }>;
   };
   assert.equal(vercelJson.rewrites[0].source, '/api/(.*)');
   assert.equal(vercelJson.rewrites[0].destination, '/api/index');
+  assert.ok(vercelJson.functions?.['api/index.ts']?.includeFiles?.includes('_apiAppBundle.mjs'));
   assert.ok(fs.existsSync(path.resolve('api/index.ts')));
+  assert.ok(fs.existsSync(path.resolve('scripts/buildApiBundle.mjs')));
+  const apiEntrySrc = fs.readFileSync(path.resolve('api/index.ts'), 'utf8');
+  assert.match(apiEntrySrc, /_apiAppBundle\.mjs/);
+  assert.equal(apiEntrySrc.includes('../src/server/apiApp'), false);
 });
 
 // 6. Task 5 Automated Tests: Credential Validation, Course Updates, Role RBAC & Live HTTP API
@@ -851,11 +857,17 @@ await runLiveApiTests();
 
 // 7. Advanced Upgrade Verification: HTTPS/FTP/SMB, IP/Cable Assistants, 14 Templates, Guided Setup & CCTV Lab
 import { NETWORK_TEMPLATES } from '../src/data/networkTemplates';
-import { CCTV_GUIDED_STEPS } from '../src/data/cctvGuidedSteps';
+import { CCTV_GUIDED_MODES, CCTV_GUIDED_STEPS } from '../src/data/cctvGuidedSteps';
 import { analyzeInterfaceIpConfig, isValidIPv6 } from '../src/engine/ipAssistant';
 import { recommendConnectionBetweenDevices } from '../src/engine/cableAssistant';
-import { GUIDED_NETWORK_TRACKS } from '../src/engine/guidedSetupEngine';
 import {
+  checkRequiredDevicesStatus,
+  getGuidedTracksByCategory,
+  GUIDED_CATEGORIES,
+  GUIDED_NETWORK_TRACKS,
+} from '../src/engine/guidedSetupEngine';
+import {
+  evaluateAcls,
   simulateFileShareDownload,
   simulateFileShareList,
   simulateFileShareUpload,
@@ -863,7 +875,9 @@ import {
   simulateFtpDownload,
   simulateFtpUpload,
   simulateHttpRequest,
+  simulatePrintJob,
 } from '../src/engine/simulationEngine';
+import { createDevice } from '../src/models/deviceFactory';
 import { evaluateCctvSystem, validateCctvConnection } from '../src/engine/cctvEngine';
 import { CCTV_CATALOG, CCTV_TEMPLATES, createCctvDevice } from '../src/models/cctvCatalog';
 import { buildTopologySvgString, normalizeProject } from '../src/services/projectService';
@@ -889,13 +903,15 @@ test('HTTP/HTTPS (:80/:443), FTP Upload/Download & SMB File Share with permissio
   const httpsDisabled = simulateHttpRequest(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections, 'https');
   assert.equal(httpsDisabled.success, false);
 
-  // FTP Upload + Download
-  const ftpConn = simulateFtpConnect(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', topo.devices, topo.connections);
+  // FTP Login failure + valid Upload + Download (default account: admin / netlab)
+  const ftpBad = simulateFtpConnect(pc.id, srv.interfaces[0].ipAddress, 'admin', 'wrong-pass', topo.devices, topo.connections);
+  assert.equal(ftpBad.success, false);
+  const ftpConn = simulateFtpConnect(pc.id, srv.interfaces[0].ipAddress, 'admin', 'netlab', topo.devices, topo.connections);
   assert.equal(ftpConn.success, true);
-  const upRes = simulateFtpUpload(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', { name: 'backup.cfg', content: 'hostname Core-R1' }, topo.devices, topo.connections);
+  const upRes = simulateFtpUpload(pc.id, srv.interfaces[0].ipAddress, 'admin', 'netlab', { name: 'backup.cfg', content: 'hostname Core-R1' }, topo.devices, topo.connections);
   assert.equal(upRes.success, true);
-  assert.ok(srv.serverServices!.ftp.files.some((f) => f.name === 'backup.cfg'));
-  const dlRes = simulateFtpDownload(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', 'backup.cfg', topo.devices, topo.connections);
+  assert.ok(upRes.updatedDevices.find((d) => d.id === srv.id)!.serverServices!.ftp.files.some((f) => f.name === 'backup.cfg'));
+  const dlRes = simulateFtpDownload(pc.id, srv.interfaces[0].ipAddress, 'admin', 'netlab', 'backup.cfg', upRes.updatedDevices, topo.connections);
   assert.equal(dlRes.success, true);
   assert.equal(dlRes.file?.content, 'hostname Core-R1');
 
@@ -1044,7 +1060,160 @@ test('CCTV Lab supports 15 devices, 4 modes, PoE budget limits, HDD format gate 
   assert.match(buildTopologySvgString(cctvProj), /CCTV Lab/);
 });
 
+// 8. Categories A-H Guided Mode, Printer Wireless/Queue, Firewall ACL Rule Order & 7-Mode CCTV Guided Install
+test('Guided Mode Categories A-H populate cleanly, evaluate required devices & validate real Printer/Firewall/Troubleshooting labs', () => {
+  assert.equal(GUIDED_CATEGORIES.length, 8);
+  assert.equal(GUIDED_NETWORK_TRACKS.length, 12);
+  for (const cat of GUIDED_CATEGORIES) {
+    assert.ok(
+      getGuidedTracksByCategory(cat.id).length >= 1,
+      `Expected at least 1 guided track under category ${cat.id}`
+    );
+  }
+
+  // Wired Printer track validation against empty vs built topology
+  const prtTrack = GUIDED_NETWORK_TRACKS.find((t) => t.id === 'wired-network-printer')!;
+  const emptyStatus = checkRequiredDevicesStatus(prtTrack, { devices: [], connections: [], groups: [] });
+  assert.equal(emptyStatus.some((s) => !s.satisfied), true);
+
+  const pc = createDevice('pc', 100, 120, []);
+  const sw = createDevice('switch-l2', 260, 120, [pc]);
+  const nprt = createDevice('network-printer', 420, 120, [pc, sw]);
+  assert.ok(nprt.interfaces.some((i) => i.name === 'wlan0'));
+  pc.interfaces[0].ipAddress = '192.168.10.20';
+  pc.interfaces[0].subnetMask = '255.255.255.0';
+  nprt.interfaces[0].ipAddress = '192.168.10.55';
+  nprt.interfaces[0].subnetMask = '255.255.255.0';
+  const prtTopo = {
+    devices: [pc, sw, nprt],
+    connections: [
+      { id: 'c1', sourceDeviceId: pc.id, sourceInterfaceId: pc.interfaces[0].id, targetDeviceId: sw.id, targetInterfaceId: sw.interfaces[0].id, cableType: 'straight-through' as const },
+      { id: 'c2', sourceDeviceId: nprt.id, sourceInterfaceId: nprt.interfaces[0].id, targetDeviceId: sw.id, targetInterfaceId: sw.interfaces[1].id, cableType: 'straight-through' as const },
+    ],
+    groups: [],
+  };
+  const builtStatus = checkRequiredDevicesStatus(prtTrack, prtTopo);
+  assert.equal(builtStatus.every((s) => s.satisfied), true);
+  for (const step of prtTrack.steps) {
+    assert.equal(step.validate(prtTopo).passed, true, `Expected printer guided step ${step.id} to pass`);
+  }
+  const printOk = simulatePrintJob(pc.id, '192.168.10.55', 'TestPage.pdf', 1, prtTopo.devices, prtTopo.connections);
+  assert.equal(printOk.success, true);
+
+  // Firewall ACL Priority Ordering Test
+  const fw = createDevice('firewall', 200, 200, []);
+  fw.acls = [
+    {
+      id: 'rule-allow',
+      type: 'extended',
+      action: 'permit',
+      protocol: 'icmp',
+      srcIp: '10.0.1.0',
+      srcMask: '255.255.255.0',
+      dstIp: 'any',
+      direction: 'in',
+      interfaceId: fw.interfaces[0].id,
+    },
+    {
+      id: 'rule-deny',
+      type: 'extended',
+      action: 'deny',
+      protocol: 'icmp',
+      srcIp: '10.0.1.10',
+      srcMask: '255.255.255.255',
+      dstIp: 'any',
+      direction: 'in',
+      interfaceId: fw.interfaces[0].id,
+    },
+  ];
+  const allowFirst = evaluateAcls(fw, 'in', fw.interfaces[0].id, 'ICMP', '10.0.1.10', '10.0.2.10');
+  assert.equal(allowFirst.permitted, true);
+  assert.equal(allowFirst.matchedIndex, 0);
+
+  // Reorder deny rule to priority #1 -> blocked cleanly
+  fw.acls = [fw.acls[1], fw.acls[0]];
+  const denyFirst = evaluateAcls(fw, 'in', fw.interfaces[0].id, 'ICMP', '10.0.1.10', '10.0.2.10');
+  assert.equal(denyFirst.permitted, false);
+  assert.equal(denyFirst.matchedIndex, 0);
+
+  // Troubleshooting track catches duplicate IPs & passes after deduplication
+  const tsTrack = GUIDED_NETWORK_TRACKS.find((t) => t.id === 'troubleshoot-duplicate-ip-subnet')!;
+  const pcA = createDevice('pc', 100, 100, []);
+  const pcB = createDevice('pc', 300, 100, [pcA]);
+  pcA.interfaces[0].ipAddress = '192.168.1.10';
+  pcA.interfaces[0].subnetMask = '255.255.255.0';
+  pcB.interfaces[0].ipAddress = '192.168.1.10'; // intentional conflict
+  pcB.interfaces[0].subnetMask = '255.255.255.0';
+  const dupTopo = {
+    devices: [pcA, pcB],
+    connections: [{ id: 'cx', sourceDeviceId: pcA.id, sourceInterfaceId: pcA.interfaces[0].id, targetDeviceId: pcB.id, targetInterfaceId: pcB.interfaces[0].id, cableType: 'crossover' as const }],
+    groups: [],
+  };
+  assert.equal(tsTrack.steps[0].validate(dupTopo).passed, false);
+  pcB.interfaces[0].ipAddress = '192.168.1.11';
+  assert.equal(tsTrack.steps[0].validate(dupTopo).passed, true);
+  assert.equal(tsTrack.steps[1].validate(dupTopo).passed, true);
+  assert.equal(tsTrack.steps[2].validate(dupTopo).passed, true);
+});
+
+test('Blank CCTV projects start empty, cable validation enforces port rules & all 7 CCTV Guided Modes validate cleanly', () => {
+  // Blank CCTV project starts with 0 devices and 0 connections
+  const blankCctv = normalizeProject(
+    createNewProject('Blank CCTV', '', { devices: [], connections: [], groups: [] }, 'local', undefined, undefined, 'cctv', {
+      systemMode: 'ip',
+      devices: [],
+      connections: [],
+    })
+  );
+  assert.equal(blankCctv.projectType, 'cctv');
+  assert.equal(blankCctv.cctvTopology?.devices.length, 0);
+  assert.equal(blankCctv.cctvTopology?.connections.length, 0);
+
+  // Validate all 7 CCTV guided modes exist & validate templates
+  assert.equal(CCTV_GUIDED_MODES.length, 7);
+  const expectedIds = [
+    'basic-analog',
+    'ip-cctv',
+    'poe-cctv',
+    'hybrid-cctv',
+    'small-shop',
+    'office-cctv',
+    'custom-cctv',
+  ];
+  assert.deepEqual(CCTV_GUIDED_MODES.map((m) => m.id), expectedIds);
+
+  const analogTopo = CCTV_TEMPLATES.find((t) => t.id === 'analog')!.build();
+  const analogDiag = evaluateCctvSystem(analogTopo);
+  const analogMode = CCTV_GUIDED_MODES.find((m) => m.id === 'basic-analog')!;
+  analogMode.steps.forEach((s) => {
+    assert.equal(s.validate(analogTopo, analogDiag, true).passed, true, `Analog mode step ${s.id} failed`);
+  });
+
+  const poeTopo = CCTV_TEMPLATES.find((t) => t.id === 'direct-poe')!.build();
+  const poeDiag = evaluateCctvSystem(poeTopo);
+  const poeMode = CCTV_GUIDED_MODES.find((m) => m.id === 'poe-cctv')!;
+  poeMode.steps.forEach((s) => {
+    assert.equal(s.validate(poeTopo, poeDiag, true).passed, true, `PoE mode step ${s.id} failed`);
+  });
+
+  const hybridTopo = CCTV_TEMPLATES.find((t) => t.id === 'hybrid')!.build();
+  const hybridDiag = evaluateCctvSystem(hybridTopo);
+  const hybridMode = CCTV_GUIDED_MODES.find((m) => m.id === 'hybrid-cctv')!;
+  hybridMode.steps.forEach((s) => {
+    assert.equal(s.validate(hybridTopo, hybridDiag, true).passed, true, `Hybrid mode step ${s.id} failed`);
+  });
+
+  // Occupied port rejection test
+  const sw = createCctvDevice('poe-switch', 200, 200, []);
+  const cam = createCctvDevice('ip-bullet', 100, 100, [sw]);
+  const occupiedLink = validateCctvConnection(cam, cam.ports[0], sw, sw.ports[0], 'ethernet-poe', [
+    { id: 'c1', sourceDeviceId: cam.id, sourcePortId: cam.ports[0].id, targetDeviceId: sw.id, targetPortId: sw.ports[0].id, cableType: 'ethernet-poe' },
+  ]);
+  assert.equal(occupiedLink.valid, false);
+});
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+
 
 
 

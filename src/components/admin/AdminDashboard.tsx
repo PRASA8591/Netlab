@@ -119,7 +119,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRefreshAcademyContent,
 }) => {
   const [loading, setLoading] = useState(true);
+  const [healthLoaded, setHealthLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [telemetryWarning, setTelemetryWarning] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [health, setHealth] = useState<AdminServerHealth>({
     ok: false,
@@ -156,17 +158,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!isAdmin) return;
     setLoading(true);
     setError(null);
+    setTelemetryWarning(null);
     try {
       const [srvHealth, userRes, certsRes, resultsRes, logsRes] = await Promise.all([
         getAdminServerHealth(),
-        fetchAllAdminUsers(user),
+        fetchAllAdminUsers(user).catch((userErr) => ({
+          users: [] as AdminUserSummary[],
+          source: 'firestore' as const,
+          warning:
+            userErr instanceof Error
+              ? userErr.message
+              : 'Permission denied (users): Publish firestore.rules or mount FIREBASE_SERVICE_ACCOUNT_JSON.',
+        })),
         loadAllCertificatesAdmin(user).catch(() => [] as CertificateRecord[]),
         loadAllQuizResultsAdmin(user).catch(() => [] as QuizAttempt[]),
         isSuperAdmin ? fetchAuditLogs(user).catch(() => [] as AuditLogRecord[]) : Promise.resolve([]),
       ]);
       setHealth(srvHealth);
+      setHealthLoaded(true);
       setUsers(userRes.users);
       setUsersSource(userRes.source);
+      if (userRes.warning) {
+        setTelemetryWarning(userRes.warning);
+      }
       setCertificates(certsRes);
       setQuizResults(resultsRes);
       setAuditLogs(logsRes);
@@ -468,23 +482,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {!health.adminSdkConfigured && (
+          {healthLoaded && !health.adminSdkConfigured && (
             <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-700/50 text-xs text-amber-200 flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold">Firebase Admin SDK Server Credentials Not Mounted</div>
                 <p className="mt-0.5 text-amber-200/85">
-                  Firestore course/lesson/quiz/announcement management works directly via Firebase Custom
-                  Claims. To enable server-side account enable/disable, deletion, Custom Claim role
-                  assignment, and server quiz grading, configure{' '}
+                  Firestore course, lesson, quiz, and announcement management works directly via
+                  Firebase Custom Claims. To enable server-side user listing, account enable/disable,
+                  deletion, Custom Claim role assignment, and server quiz grading, configure{' '}
                   <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</code> in Vercel Environment
                   Variables (or{' '}
-                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_PATH</code> locally).
+                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_PATH</code> locally) and redeploy.
                   {health.diagnosticMessage ? ` Status: ${health.diagnosticMessage}` : ''}
                 </p>
               </div>
             </div>
           )}
+
+          {telemetryWarning &&
+            ['overview', 'users', 'roles', 'students', 'reports'].includes(activeSection) && (
+              <div className="p-3.5 rounded-xl bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{telemetryWarning}</span>
+              </div>
+            )}
 
           {error && (
             <div className="p-3.5 rounded-xl bg-red-950/40 border border-red-800/60 text-xs text-red-200 flex items-start gap-2">

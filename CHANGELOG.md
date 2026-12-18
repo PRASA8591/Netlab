@@ -2,6 +2,17 @@
 
 All notable changes to **PrasaTek NetLab** by **PrasaTek System Solutions** are documented in this file.
 
+## [2.4.0] - 2026-12-18
+
+### Fixed — Vercel Serverless API Bundling & Admin Telemetry Resilience
+- **Vercel `/api/index` Bundle**: Added `scripts/buildApiBundle.mjs` (invoked automatically in `npm run build`) to compile `src/server/apiApp.ts` into `api/_apiAppBundle.mjs` and include it in `vercel.json` (`functions["api/index.ts"].includeFiles`), eliminating `ERR_MODULE_NOT_FOUND` on Vercel Node serverless deployments.
+- **Firebase Admin & Firestore Fallback**: Hardened `src/services/adminService.ts` and `AdminDashboard.tsx` with HTTP response validation on `/api/health`, forced token claim refreshes, graceful fallback queries when Admin SDK credentials are absent in local/preview environments, and non-blocking Admin Courses / Lessons / Quizzes workflows.
+
+### Added & Fixed — Dynamic Guided Mode (`A–H`), Printer & Firewall Upgrades, and CCTV Startup / Cabling
+- **Dynamic Guided Mode (`GUIDED MODE`)**: Replaced the single fixed beginner toggle with `GuidedTaskSelectorModal.tsx` organizing **12 dynamically-validated tasks** across **Categories `A–H`** (`Basic Networking`, `Printer Networking`, `File Sharing (SMB/FTP)`, `Server Config`, `Firewall & Security`, `Routing & IP Config`, `Network Troubleshooting`, `Advanced Networking`), including **Show Required Devices First** canvas readiness checks, additive `+ Place` buttons, and Switch/Restart controls.
+- **Printer & Firewall ACL Upgrades**: Added wireless `wlan0` interface support (`deviceFactory.ts`), printer discovery/queue/paper refill actions, and top-down ACL priority `Move Up` / `Move Down` ordering plus an **ACL Rule Order Tester** in `DeviceConfigModal.tsx` backed by exported `evaluateAcls()`.
+- **CCTV Lab Startup Screen, Cable Picker & 7-Mode Guided Install**: Removed automatic sample creation on `/cctv` in favor of an explicit 3-option `CctvStartupScreen.tsx` (Sample Project, Blank Project, Saved Projects), fixed the `CctvCanvas.tsx` port-picker `mouseup->click` dismissal race with `Escape` cancellation and compatible port highlighting, and expanded `cctvGuidedSteps.ts` to 7 non-destructive CCTV installation tracks.
+
 ## [2.3.0] - 2026-12-17
 
 ### Added — Network Simulator Advanced Upgrade & Dedicated CCTV Lab

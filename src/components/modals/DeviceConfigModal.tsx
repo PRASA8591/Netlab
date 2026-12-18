@@ -23,6 +23,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Calculator,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   executeIosCliCommand,
@@ -32,6 +34,7 @@ import {
 import { analyzeInterfaceIpConfig } from '../../engine/ipAssistant';
 import { calculateSubnetDetails } from '../../engine/ipUtils';
 import {
+  evaluateAcls,
   simulateDhcpRequest,
   simulateFileShareDownload,
   simulateFileShareList,
@@ -196,7 +199,9 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   const [newServerFileName, setNewServerFileName] = useState('');
   const [newServerFileContent, setNewServerFileContent] = useState('');
 
-  // ACL draft
+  // ACL draft & firewall tester state
+  const [aclDirection, setAclDirection] = useState<'in' | 'out'>('in');
+  const [aclInterfaceId, setAclInterfaceId] = useState<string>('');
   const [aclAction, setAclAction] = useState<'permit' | 'deny'>('deny');
   const [aclProto, setAclProto] = useState<'ip' | 'icmp' | 'tcp' | 'udp'>('icmp');
   const [aclSrcIp, setAclSrcIp] = useState('192.168.1.10');
@@ -204,6 +209,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   const [aclDstIp, setAclDstIp] = useState('10.0.2.100');
   const [aclDstMask, setAclDstMask] = useState('255.255.255.255');
   const [aclPort, setAclPort] = useState('');
+  const [aclTestResult, setAclTestResult] = useState<string | null>(null);
 
   // VLAN draft
   const [newVlanId, setNewVlanId] = useState('');
@@ -421,12 +427,20 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
     ...(isEndHost ? [{ id: 'desktop', label: 'Desktop & Apps' }] : []),
     { id: 'config', label: 'Interfaces & Config' },
     ...(isRouterOrFw || isSwitch ? [{ id: 'cli', label: 'Cisco IOS CLI' }] : []),
-    ...(isRouterOrFw ? [{ id: 'security', label: 'ACLs & NAT' }] : []),
+    ...(isRouterOrFw ? [{ id: 'security', label: 'ACLs & Firewall' }] : []),
     ...(isSwitch ? [{ id: 'vlans', label: 'VLANs & STP' }] : []),
     ...(isServer ? [{ id: 'services', label: 'Server Services' }] : []),
-    ...(isPrinter ? [{ id: 'printer', label: 'Print Queue' }] : []),
+    ...(isPrinter ? [{ id: 'printer', label: 'Print Queue & Status' }] : []),
     ...(isWirelessHost ? [{ id: 'wireless', label: 'Wireless Radio' }] : []),
   ];
+
+  const discoveredPrinters = allDevices
+    .filter((d) => d.type === 'printer' || d.type === 'network-printer')
+    .map((p) => {
+      const ip = p.interfaces.find((i) => i.isL3 && i.ipAddress)?.ipAddress || '';
+      return { id: p.id, name: p.name, ip };
+    })
+    .filter((p) => Boolean(p.ip));
 
   const activeMailServer = allDevices.find((d) =>
     d.interfaces.some((i) => i.ipAddress.trim() === mailToServerIp.trim())
@@ -1232,7 +1246,28 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                   onSubmit={handleSubmitPrint}
                   className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3"
                 >
-                  <h4 className="font-semibold">Send Print Job to Network Printer</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-semibold">Send Print Job to Network Printer (TCP/9100)</h4>
+                    {discoveredPrinters.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] text-slate-400">Detected Printers:</span>
+                        {discoveredPrinters.map((dp) => (
+                          <button
+                            key={dp.id}
+                            type="button"
+                            onClick={() => setPrintTargetIp(dp.ip)}
+                            className={`px-2 py-0.5 rounded border font-mono text-[11px] ${
+                              printTargetIp === dp.ip
+                                ? 'bg-sky-600 border-sky-500 text-white'
+                                : 'bg-[var(--nl-bg-surface)] border-[var(--nl-border)] text-slate-300'
+                            }`}
+                          >
+                            {dp.name} ({dp.ip})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
                       type="text"
@@ -1259,7 +1294,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="px-4 py-1.5 bg-sky-600 text-white rounded-md font-medium"
+                    className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-md font-medium"
                   >
                     Print Document
                   </button>
@@ -1575,15 +1610,76 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
               </div>
 
               <div className="space-y-3">
-                <h4 className="font-semibold">Access Control Lists (ACL / Firewall Rules)</h4>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-semibold">Access Control Lists (ACL / Firewall Rules — Top-Down Priority)</h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const testProto =
+                        aclProto === 'tcp'
+                          ? aclPort === '443'
+                            ? 'HTTPS'
+                            : aclPort === '21'
+                            ? 'FTP'
+                            : aclPort === '445'
+                            ? 'SMB'
+                            : 'HTTP'
+                          : aclProto === 'udp'
+                          ? 'DNS'
+                          : 'ICMP';
+                      const res = evaluateAcls(
+                        device,
+                        aclDirection,
+                        aclInterfaceId || device.interfaces[0]?.id || '',
+                        testProto,
+                        aclSrcIp.trim() === 'any' ? '192.168.1.10' : aclSrcIp.trim(),
+                        aclDstIp.trim() === 'any' ? '10.0.2.100' : aclDstIp.trim(),
+                        aclPort ? Number(aclPort) : undefined
+                      );
+                      setAclTestResult(
+                        res.matchedRule
+                          ? `${res.permitted ? 'PERMITTED' : 'BLOCKED'} by Rule #${(res.matchedIndex ?? 0) + 1} (${res.matchedRule.action.toUpperCase()} ${res.matchedRule.protocol.toUpperCase()} ${res.matchedRule.srcIp} -> ${res.matchedRule.dstIp || 'any'})`
+                          : 'PERMITTED (no matching explicit rule matched sample packet)'
+                      );
+                    }}
+                    className="px-3 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded font-medium"
+                  >
+                    Test Rule Order
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <select
+                    value={aclDirection}
+                    onChange={(e) => setAclDirection(e.target.value as 'in' | 'out')}
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    aria-label="ACL Direction"
+                  >
+                    <option value="in">Inbound (in)</option>
+                    <option value="out">Outbound (out)</option>
+                  </select>
+                  <select
+                    value={aclInterfaceId}
+                    onChange={(e) => setAclInterfaceId(e.target.value)}
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    aria-label="ACL Interface"
+                  >
+                    <option value="">All Interfaces</option>
+                    {device.interfaces
+                      .filter((i) => i.isL3)
+                      .map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.name} ({i.ipAddress || 'Unassigned'})
+                        </option>
+                      ))}
+                  </select>
                   <select
                     value={aclAction}
                     onChange={(e) => setAclAction(e.target.value as 'permit' | 'deny')}
                     className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    aria-label="ACL Action"
                   >
-                    <option value="deny">Deny</option>
-                    <option value="permit">Permit</option>
+                    <option value="deny">Deny (Block)</option>
+                    <option value="permit">Permit (Allow)</option>
                   </select>
                   <select
                     value={aclProto}
@@ -1591,12 +1687,15 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       setAclProto(e.target.value as 'ip' | 'icmp' | 'tcp' | 'udp')
                     }
                     className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    aria-label="ACL Protocol"
                   >
                     <option value="icmp">ICMP</option>
                     <option value="tcp">TCP</option>
                     <option value="udp">UDP</option>
                     <option value="ip">Any IP</option>
                   </select>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                   <input
                     type="text"
                     value={aclSrcIp}
@@ -1606,9 +1705,23 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                   />
                   <input
                     type="text"
+                    value={aclSrcMask}
+                    onChange={(e) => setAclSrcMask(e.target.value)}
+                    placeholder="Src Mask"
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                  <input
+                    type="text"
                     value={aclDstIp}
                     onChange={(e) => setAclDstIp(e.target.value)}
                     placeholder="Dst IP / any"
+                    className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={aclDstMask}
+                    onChange={(e) => setAclDstMask(e.target.value)}
+                    placeholder="Dst Mask"
                     className="px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
                   />
                   <input
@@ -1624,13 +1737,14 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       const rule: AclRule = {
                         id: generateId('acl'),
                         type: 'extended',
-                        direction: 'in',
+                        direction: aclDirection,
+                        interfaceId: aclInterfaceId || undefined,
                         action: aclAction,
                         protocol: aclProto,
                         srcIp: aclSrcIp.trim() || 'any',
-                        srcMask: aclSrcMask,
+                        srcMask: aclSrcMask.trim() || '255.255.255.255',
                         dstIp: aclDstIp.trim() || 'any',
-                        dstMask: aclDstMask,
+                        dstMask: aclDstMask.trim() || '255.255.255.255',
                         dstPort: aclPort ? Number(aclPort) : undefined,
                       };
                       onUpdateDevice({
@@ -1638,37 +1752,87 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                         acls: [...(device.acls || []), rule],
                       });
                     }}
-                    className="px-3 py-1.5 bg-sky-600 text-white rounded font-medium"
+                    className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-medium"
                   >
                     Add Rule
                   </button>
                 </div>
+                {aclTestResult && (
+                  <p className="font-mono text-[11px] text-sky-400">{aclTestResult}</p>
+                )}
 
                 {(device.acls || []).length > 0 && (
                   <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)] font-mono">
-                    {(device.acls || []).map((r) => (
-                      <div
-                        key={r.id}
-                        className="p-2.5 bg-[var(--nl-bg-app)] flex items-center justify-between"
-                      >
-                        <span>
-                          {r.action.toUpperCase()} {r.protocol.toUpperCase()} {r.srcIp} →{' '}
-                          {r.dstIp || 'any'} {r.dstPort ? `port ${r.dstPort}` : ''}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateDevice({
-                              ...device,
-                              acls: (device.acls || []).filter((x) => x.id !== r.id),
-                            })
-                          }
-                          className="text-slate-400 hover:text-red-400"
+                    {(device.acls || []).map((r, idx, arr) => {
+                      const ifaceName = r.interfaceId
+                        ? device.interfaces.find((i) => i.id === r.interfaceId)?.name || 'IF'
+                        : 'ALL';
+                      return (
+                        <div
+                          key={r.id}
+                          className="p-2.5 bg-[var(--nl-bg-app)] flex items-center justify-between gap-2"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-slate-500 shrink-0">#{idx + 1}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                r.action === 'permit'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-red-500/15 text-red-400'
+                              }`}
+                            >
+                              {r.action.toUpperCase()}
+                            </span>
+                            <span className="truncate">
+                              [{r.direction.toUpperCase()}/{ifaceName}] {r.protocol.toUpperCase()}{' '}
+                              {r.srcIp} → {r.dstIp || 'any'}{' '}
+                              {r.dstPort ? `port ${r.dstPort}` : ''}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => {
+                                const next = [...arr];
+                                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                onUpdateDevice({ ...device, acls: next });
+                              }}
+                              title="Increase Priority (Move Up)"
+                              className="p-1 text-slate-400 hover:text-sky-400 disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === arr.length - 1}
+                              onClick={() => {
+                                const next = [...arr];
+                                [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                onUpdateDevice({ ...device, acls: next });
+                              }}
+                              title="Decrease Priority (Move Down)"
+                              className="p-1 text-slate-400 hover:text-sky-400 disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateDevice({
+                                  ...device,
+                                  acls: arr.filter((x) => x.id !== r.id),
+                                })
+                              }
+                              title="Delete Rule"
+                              className="p-1 text-slate-400 hover:text-red-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2590,29 +2754,104 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
           {/* NETWORK PRINTER QUEUE */}
           {tab === 'printer' && device.printerConfig && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
                 <div>
                   <div className="font-semibold">
                     Status: {device.printerConfig.status.toUpperCase()} · Paper:{' '}
                     {device.printerConfig.paperLevel}%
                   </div>
+                  <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    {device.interfaces
+                      .filter((i) => i.isL3)
+                      .map((i) => `${i.name}: ${i.ipAddress || 'Unassigned'}`)
+                      .join(' · ')}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateDevice({
-                      ...device,
-                      printerConfig: {
-                        ...device.printerConfig!,
-                        status: device.printerConfig!.status === 'offline' ? 'ready' : 'offline',
-                      },
-                    })
-                  }
-                  className="px-3 py-1 bg-slate-800 text-slate-200 rounded"
-                >
-                  {device.printerConfig.status === 'offline' ? 'Set Ready' : 'Set Offline'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDevice({
+                        ...device,
+                        printerConfig: {
+                          ...device.printerConfig!,
+                          paperLevel: 100,
+                        },
+                      })
+                    }
+                    className="px-2.5 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-sky-500 rounded"
+                  >
+                    Refill Paper
+                  </button>
+                  {device.printerConfig.queue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDevice({
+                          ...device,
+                          printerConfig: {
+                            ...device.printerConfig!,
+                            queue: [],
+                          },
+                        })
+                      }
+                      className="px-2.5 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-red-500 text-red-300 rounded"
+                    >
+                      Clear Queue
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDevice({
+                        ...device,
+                        printerConfig: {
+                          ...device.printerConfig!,
+                          status: device.printerConfig!.status === 'offline' ? 'ready' : 'offline',
+                        },
+                      })
+                    }
+                    className="px-3 py-1 bg-slate-800 text-slate-200 rounded"
+                  >
+                    {device.printerConfig.status === 'offline' ? 'Set Ready' : 'Set Offline'}
+                  </button>
+                </div>
               </div>
+
+              {device.type === 'network-printer' && (
+                <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2">
+                  <div className="font-semibold text-[11px] text-slate-300">
+                    Wireless Printer Adapter (WLAN0)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={device.wirelessClient?.ssid || ''}
+                      onChange={(e) =>
+                        onUpdateDevice({
+                          ...device,
+                          wirelessClient: { ...device.wirelessClient, ssid: e.target.value },
+                        })
+                      }
+                      placeholder="Target SSID (e.g. PrasaTek-WiFi)"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                    />
+                    <input
+                      type="text"
+                      value={device.wirelessClient?.passphrase || ''}
+                      onChange={(e) =>
+                        onUpdateDevice({
+                          ...device,
+                          wirelessClient: { ...device.wirelessClient, passphrase: e.target.value },
+                        })
+                      }
+                      placeholder="WPA2 Passphrase"
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <h4 className="font-semibold">
                   Print Queue ({device.printerConfig.queue.length})

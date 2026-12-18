@@ -2,6 +2,11 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "api/_apiAppBundle.mjs"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

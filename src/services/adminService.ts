@@ -75,8 +75,8 @@ export async function getAdminServerHealth(): Promise<AdminServerHealth> {
       return {
         ok: false,
         adminSdkConfigured: false,
-        diagnosticCode: 'api-unreachable',
-        diagnosticMessage: 'Backend /api/health endpoint did not return JSON.',
+        diagnosticCode: res.ok ? 'api-non-json' : `http-${res.status}`,
+        diagnosticMessage: `Backend /api/health returned HTTP ${res.status} (${contentType || 'no content-type'}).`,
         projectId: 'netlab-7c157',
       };
     }
@@ -122,11 +122,39 @@ export async function recordAdminAudit(
 
 // ---------- User & Role Management ----------
 
+function mapFirestoreDocToAdminUser(
+  id: string,
+  raw: Record<string, unknown>
+): AdminUserSummary {
+  const roleRaw = (raw.role as UserRole) || 'student';
+  const lp =
+    (raw.learningProgress as LearningProgress | undefined) || createEmptyLearningProgress();
+  const rowIsSuper = roleRaw === 'super_admin';
+  const rowIsAdm = rowIsSuper || roleRaw === 'admin';
+  return {
+    uid: String(raw.uid || id),
+    email: String(raw.email || ''),
+    displayName: String(raw.displayName || 'Unnamed User'),
+    role: roleRaw,
+    claims: { admin: rowIsAdm, superAdmin: rowIsSuper },
+    disabled: Boolean(raw.disabled),
+    preferredLanguage: raw.preferredLanguage === 'si' ? 'si' : 'en',
+    projectCount: typeof raw.projectCount === 'number' ? raw.projectCount : 0,
+    completedLessonsCount: Array.isArray(lp.completedLessons) ? lp.completedLessons.length : 0,
+    completedCoursesCount: Array.isArray(lp.completedCourses) ? lp.completedCourses.length : 0,
+    totalPoints: typeof lp.totalPoints === 'number' ? lp.totalPoints : 0,
+    createdAt: timestampToMillis(raw.createdAt, Date.now()),
+    lastSignInTime: raw.lastLoginAt ? timestampToMillis(raw.lastLoginAt, 0) : undefined,
+    learningProgress: lp,
+  };
+}
+
 export async function fetchAllAdminUsers(
   user: User
-): Promise<{ users: AdminUserSummary[]; source: 'admin-sdk' | 'firestore' }> {
+): Promise<{ users: AdminUserSummary[]; source: 'admin-sdk' | 'firestore'; warning?: string }> {
   await waitForAuthenticatedUser(user.uid);
   let shouldFallbackToFirestore = false;
+  let apiFailureReason: string | undefined;
 
   try {
     let headers = await authHeaders(user, false);
@@ -149,7 +177,19 @@ export async function fetchAllAdminUsers(
       );
     }
 
-    // 503 admin-sdk-unconfigured or non-JSON static host fallback
+    if (res.status >= 500 && contentType.includes('application/json')) {
+      const body = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        diagnosticMessage?: string;
+      };
+      if (body.code === 'admin-sdk-unconfigured') {
+        apiFailureReason = body.diagnosticMessage;
+      }
+    } else if (!res.ok) {
+      apiFailureReason = `Backend /api/admin/users returned HTTP ${res.status}.`;
+    }
+
+    // 503 admin-sdk-unconfigured or static/edge fallback
     shouldFallbackToFirestore = true;
   } catch (err) {
     // Re-throw explicit 401/403 authorization errors; only fall back on transport/unconfigured server
@@ -161,6 +201,7 @@ export async function fetchAllAdminUsers(
 
   try {
     // Force-refresh ID token claims before querying Firestore directly so newly granted claims are active
+    await user.getIdToken(true);
     const tokenResult = await user.getIdTokenResult(true);
     const isSuper = tokenResult.claims?.superAdmin === true;
     const isAdm = isSuper || tokenResult.claims?.admin === true;
@@ -172,39 +213,76 @@ export async function fetchAllAdminUsers(
       );
     }
 
-    // Super Admins can read all user profiles; regular Admins query only permitted student profiles
-    const usersQuery = isSuper
-      ? query(collection(db, 'users'))
-      : query(collection(db, 'users'), where('role', '==', 'student'));
-
-    const snap = await getDocs(usersQuery);
     const list: AdminUserSummary[] = [];
-    snap.forEach((docSnap) => {
-      const raw = docSnap.data() as Record<string, unknown>;
-      const roleRaw = (raw.role as UserRole) || 'student';
-      const lp =
-        (raw.learningProgress as LearningProgress | undefined) || createEmptyLearningProgress();
-      const rowIsSuper = roleRaw === 'super_admin';
-      const rowIsAdm = rowIsSuper || roleRaw === 'admin';
-      list.push({
-        uid: String(raw.uid || docSnap.id),
-        email: String(raw.email || ''),
-        displayName: String(raw.displayName || 'Unnamed User'),
-        role: roleRaw,
-        claims: { admin: rowIsAdm, superAdmin: rowIsSuper },
-        disabled: Boolean(raw.disabled),
-        preferredLanguage: raw.preferredLanguage === 'si' ? 'si' : 'en',
-        projectCount: typeof raw.projectCount === 'number' ? raw.projectCount : 0,
-        completedLessonsCount: Array.isArray(lp.completedLessons) ? lp.completedLessons.length : 0,
-        completedCoursesCount: Array.isArray(lp.completedCourses) ? lp.completedCourses.length : 0,
-        totalPoints: typeof lp.totalPoints === 'number' ? lp.totalPoints : 0,
-        createdAt: timestampToMillis(raw.createdAt, Date.now()),
-        lastSignInTime: raw.lastLoginAt ? timestampToMillis(raw.lastLoginAt, 0) : undefined,
-        learningProgress: lp,
+    const seenUids = new Set<string>();
+    let warning: string | undefined;
+
+    try {
+      const usersQuery = isSuper
+        ? query(collection(db, 'users'))
+        : query(collection(db, 'users'), where('role', '==', 'student'));
+
+      const snap = await getDocs(usersQuery);
+      snap.forEach((docSnap) => {
+        const mapped = mapFirestoreDocToAdminUser(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>
+        );
+        seenUids.add(mapped.uid);
+        list.push(mapped);
       });
-    });
+    } catch (primaryErr) {
+      const code = (primaryErr as { code?: string })?.code || '';
+      const msg = primaryErr instanceof Error ? primaryErr.message : '';
+      const isPermErr = code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+
+      if (!isPermErr) {
+        throw primaryErr;
+      }
+
+      // If Super Admin collection list was denied (e.g. live Console firestore.rules need publishing),
+      // attempt student-scoped query and self-doc read without crashing Courses/Lessons/Quizzes.
+      if (isSuper) {
+        try {
+          const studentSnap = await getDocs(
+            query(collection(db, 'users'), where('role', '==', 'student'))
+          );
+          studentSnap.forEach((docSnap) => {
+            const mapped = mapFirestoreDocToAdminUser(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            );
+            seenUids.add(mapped.uid);
+            list.push(mapped);
+          });
+        } catch {
+          // Fall through to self-profile fallback below
+        }
+      }
+
+      if (!seenUids.has(user.uid)) {
+        try {
+          const selfSnap = await getDoc(doc(db, 'users', user.uid));
+          if (selfSnap.exists()) {
+            const selfMapped = mapFirestoreDocToAdminUser(
+              selfSnap.id,
+              selfSnap.data() as Record<string, unknown>
+            );
+            list.push(selfMapped);
+            seenUids.add(selfMapped.uid);
+          }
+        } catch {
+          // Ignore self-read error
+        }
+      }
+
+      warning = apiFailureReason
+        ? `User directory limited in Firestore fallback (${apiFailureReason}). Ensure FIREBASE_SERVICE_ACCOUNT_JSON is set in Vercel and updated firestore.rules are published in Firebase Console.`
+        : 'User directory read on /users was denied by published Firebase Console rules. Publish the updated firestore.rules or set FIREBASE_SERVICE_ACCOUNT_JSON in Vercel for full user listing.';
+    }
+
     list.sort((a, b) => b.createdAt - a.createdAt);
-    return { users: list, source: 'firestore' };
+    return { users: list, source: 'firestore', warning };
   } catch (err) {
     throw handleFirestoreError(err, OperationType.LIST, 'users');
   }

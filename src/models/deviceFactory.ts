@@ -359,22 +359,31 @@ export function createDevice(
     }
   }
 
-  if (type === 'tablet' || type === 'smartphone' || type === 'laptop' || type === 'pc') {
+  if (
+    type === 'tablet' ||
+    type === 'smartphone' ||
+    type === 'laptop' ||
+    type === 'pc' ||
+    type === 'network-printer'
+  ) {
     device.wirelessClient = {};
-    device.localFiles = [
-      {
-        id: generateId('lfile'),
-        name: 'lab-notes.txt',
-        sizeKb: 3,
-        content: `Local workstation file created on ${device.name}.`,
-      },
-      {
-        id: generateId('lfile'),
-        name: 'router-draft.cfg',
-        sizeKb: 5,
-        content: 'interface GigabitEthernet0/0\n ip address 192.168.1.1 255.255.255.0\n no shutdown',
-      },
-    ];
+    if (type !== 'network-printer') {
+      device.localFiles = [
+        {
+          id: generateId('lfile'),
+          name: 'lab-notes.txt',
+          sizeKb: 3,
+          content: `Local workstation file created on ${device.name}.`,
+        },
+        {
+          id: generateId('lfile'),
+          name: 'router-draft.cfg',
+          sizeKb: 5,
+          content:
+            'interface GigabitEthernet0/0\n ip address 192.168.1.1 255.255.255.0\n no shutdown',
+        },
+      ];
+    }
   }
 
   if (type === 'server') {

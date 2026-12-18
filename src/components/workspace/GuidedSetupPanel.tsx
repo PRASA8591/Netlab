@@ -26,6 +26,8 @@ interface GuidedSetupPanelProps {
   onNext: () => void;
   onTogglePause: () => void;
   onStop: () => void;
+  onSwitchTask?: () => void;
+  onRestart?: () => void;
   onOpenTargetModal?: (step: GuidedStep) => void;
 }
 
@@ -40,6 +42,8 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
   onNext,
   onTogglePause,
   onStop,
+  onSwitchTask,
+  onRestart,
   onOpenTargetModal,
 }) => {
   const step = track.steps[stepIndex];
@@ -69,7 +73,7 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           {step.autoOpenModal && targetDevice && onOpenTargetModal && (
             <button
               type="button"
@@ -77,7 +81,25 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/30 rounded-md font-medium"
             >
               <Sliders className="w-3 h-3" />
-              <span>{lang === 'si' ? `${targetDevice.name} IP සකසන්න` : `Open ${targetDevice.name} IP`}</span>
+              <span>{lang === 'si' ? `${targetDevice.name} සකසන්න` : `Configure ${targetDevice.name}`}</span>
+            </button>
+          )}
+          {onSwitchTask && (
+            <button
+              type="button"
+              onClick={onSwitchTask}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-md"
+            >
+              <span>{lang === 'si' ? 'වෙනත් කාර්යයක්' : 'Switch Task'}</span>
+            </button>
+          )}
+          {onRestart && stepIndex > 0 && (
+            <button
+              type="button"
+              onClick={onRestart}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-md"
+            >
+              <span>{lang === 'si' ? 'මුල සිට' : 'Restart'}</span>
             </button>
           )}
           <button
@@ -121,7 +143,7 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
             type="button"
             onClick={onStop}
             className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-950/50 border border-red-800/50 text-red-300 hover:bg-red-900/50 rounded-md"
-            title="Stop Guided Setup"
+            title="Stop Guided Mode"
           >
             <Square className="w-3 h-3" />
             <span>{lang === 'si' ? 'නවත්වන්න' : 'Stop'}</span>

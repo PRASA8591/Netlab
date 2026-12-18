@@ -31,7 +31,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { GUIDED_NETWORK_TRACKS, type GuidedStep } from '../engine/guidedSetupEngine';
+import {
+  GUIDED_NETWORK_TRACKS,
+  type GuidedStep,
+  type GuidedTrack,
+} from '../engine/guidedSetupEngine';
 import { computeAllRoutingTables } from '../engine/routingEngine';
 import {
   simulateDnsLookup,
@@ -63,6 +67,7 @@ import type {
 } from '../types/network';
 import { useWorkspaceHistory } from '../workspace/useWorkspaceHistory';
 import { DeviceConfigModal, type DesktopAppId } from './modals/DeviceConfigModal';
+import { GuidedTaskSelectorModal } from './modals/GuidedTaskSelectorModal';
 import { NetworkTemplatesModal } from './modals/NetworkTemplatesModal';
 import { ConsoleBottomPanel } from './workspace/ConsoleBottomPanel';
 import { DeviceLibrarySidebar } from './workspace/DeviceLibrarySidebar';
@@ -151,8 +156,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     undefined
   );
 
-  // Templates & Guided Setup state
+  // Templates & Guided Mode state
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [guidedModalOpen, setGuidedModalOpen] = useState(false);
+  const [guidedTrackId, setGuidedTrackId] = useState<string>(GUIDED_NETWORK_TRACKS[0].id);
   const [guidedOn, setGuidedOn] = useState(false);
   const [guidedPaused, setGuidedPaused] = useState(false);
   const [guidedStepIndex, setGuidedStepIndex] = useState(0);
@@ -946,7 +953,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     []
   );
 
-  const guidedTrack = GUIDED_NETWORK_TRACKS[0];
+  const guidedTrack: GuidedTrack =
+    GUIDED_NETWORK_TRACKS.find((t) => t.id === guidedTrackId) || GUIDED_NETWORK_TRACKS[0];
   const currentGuidedStep: GuidedStep | null = guidedOn
     ? guidedTrack.steps[guidedStepIndex] || null
     : null;
@@ -977,7 +985,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setGuidedOn(false);
       setGuidedPaused(false);
       setGuidedStepIndex(0);
-      appendLog('success', 'GuidedSetup', 'Completed Guided Network Setup track.');
+      appendLog('success', 'GuidedMode', `Completed "${guidedTrack.name.en}".`);
       return;
     }
     const nextIdx = guidedStepIndex + 1;
@@ -1262,20 +1270,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Right: Guided Setup, Templates, Tools, Delete, Export, Save As, Save */}
+        {/* Right: Guided Mode, Templates, Tools, Delete, Export, Save As, Save */}
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           <button
             type="button"
-            onClick={() => {
-              setGuidedOn((on) => {
-                const next = !on;
-                if (next) {
-                  setGuidedPaused(false);
-                  setGuidedBlockedMsg(null);
-                }
-                return next;
-              });
-            }}
+            onClick={() => setGuidedModalOpen(true)}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
               guidedOn
                 ? 'bg-emerald-600 border-emerald-500 text-white'
@@ -1283,7 +1282,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             }`}
           >
             <Compass className="w-3.5 h-3.5" />
-            <span>GUIDED SETUP: {guidedOn ? 'ON' : 'OFF'}</span>
+            <span>{guidedOn ? `GUIDED MODE (${guidedStepIndex + 1}/${guidedTrack.steps.length})` : 'GUIDED MODE'}</span>
           </button>
 
           <button
@@ -1491,7 +1490,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </div>
       )}
 
-      {/* Guided Network Setup Mode Panel */}
+      {/* Guided Network Mode Panel */}
       {guidedOn && (
         <GuidedSetupPanel
           track={guidedTrack}
@@ -1510,6 +1509,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             setGuidedOn(false);
             setGuidedPaused(false);
             setGuidedStepIndex(0);
+            setGuidedBlockedMsg(null);
+          }}
+          onSwitchTask={() => setGuidedModalOpen(true)}
+          onRestart={() => {
+            setGuidedStepIndex(0);
+            setGuidedPaused(false);
             setGuidedBlockedMsg(null);
           }}
           onOpenTargetModal={openGuidedTargetModal}
@@ -1677,6 +1682,27 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         onLoadTemplate={(topo, tpl) =>
           handleLoadTemplateTopology(topo, lang === 'si' ? tpl.title.si : tpl.title.en)
         }
+      />
+
+      {/* Dynamic Guided Mode Task Selector Modal (Categories A-H) */}
+      <GuidedTaskSelectorModal
+        isOpen={guidedModalOpen}
+        topology={topology}
+        lang={lang}
+        activeTrackId={guidedTrackId}
+        onClose={() => setGuidedModalOpen(false)}
+        onStartTask={(track) => {
+          setGuidedTrackId(track.id);
+          setGuidedStepIndex(0);
+          setGuidedPaused(false);
+          setGuidedBlockedMsg(null);
+          setGuidedOn(true);
+          setGuidedModalOpen(false);
+          appendLog('info', 'GuidedMode', `Started guided task: "${track.name.en}".`);
+        }}
+        onPlaceRequiredDevice={(type) => {
+          handleQuickAddDevice(type);
+        }}
       />
 
       {/* Save As Modal */}

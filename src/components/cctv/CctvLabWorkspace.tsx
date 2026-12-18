@@ -24,10 +24,15 @@ import {
   SkipForward,
   Square,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { CCTV_GUIDED_STEPS } from '../../data/cctvGuidedSteps';
+import {
+  CCTV_GUIDED_MODES,
+  CCTV_GUIDED_STEPS,
+  type CctvGuidedModeId,
+} from '../../data/cctvGuidedSteps';
 import { evaluateCctvSystem } from '../../engine/cctvEngine';
 import {
   CCTV_CABLE_TYPES,
@@ -60,6 +65,7 @@ interface CctvLabWorkspaceProps {
   onExportProject: (project: NetLabProject) => void;
   onExportSvg: (project: NetLabProject) => void;
   onExportPng: (project: NetLabProject) => Promise<void>;
+  onExitToStartup?: () => void;
   onBackToDashboard: () => void;
 }
 
@@ -73,6 +79,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   onExportProject,
   onExportSvg,
   onExportPng,
+  onExitToStartup,
   onBackToDashboard,
 }) => {
   const initialCctv: CctvTopologyState = useMemo(
@@ -103,8 +110,10 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
-  // Guided CCTV Installation Mode
+  // Guided CCTV Installation Mode (7 selectable systems)
   const [guidedOn, setGuidedOn] = useState(false);
+  const [guidedSelectorOpen, setGuidedSelectorOpen] = useState(false);
+  const [guidedModeId, setGuidedModeId] = useState<CctvGuidedModeId>('ip-cctv');
   const [guidedPaused, setGuidedPaused] = useState(false);
   const [guidedIndex, setGuidedIndex] = useState(0);
 
@@ -209,7 +218,10 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
     });
   }, [cctvTopology.devices]);
 
-  const activeGuidedStep = CCTV_GUIDED_STEPS[guidedIndex] || CCTV_GUIDED_STEPS[0];
+  const activeGuidedMode =
+    CCTV_GUIDED_MODES.find((m) => m.id === guidedModeId) || CCTV_GUIDED_MODES[1];
+  const activeGuidedSteps = activeGuidedMode?.steps || CCTV_GUIDED_STEPS;
+  const activeGuidedStep = activeGuidedSteps[guidedIndex] || activeGuidedSteps[0];
   const guidedValidation = useMemo(
     () => activeGuidedStep.validate(cctvTopology, diagnostics, hasOpenedPreview),
     [activeGuidedStep, cctvTopology, diagnostics, hasOpenedPreview]
@@ -249,6 +261,17 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             <Camera className="w-3.5 h-3.5" />
             <span className="max-w-[160px] truncate">{project.name}</span>
           </div>
+
+          {onExitToStartup && (
+            <button
+              type="button"
+              onClick={onExitToStartup}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] text-xs font-medium hover:border-cyan-500 text-cyan-300"
+              title="Open CCTV Startup Screen (Sample / Blank / Saved)"
+            >
+              <span>Startup</span>
+            </button>
+          )}
 
           {/* System Mode Picker */}
           <select
@@ -304,13 +327,10 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Guided CCTV Install Toggle */}
+          {/* 7-Mode Guided CCTV Install Selector */}
           <button
             type="button"
-            onClick={() => {
-              setGuidedOn((v) => !v);
-              setGuidedPaused(false);
-            }}
+            onClick={() => setGuidedSelectorOpen(true)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
               guidedOn
                 ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
@@ -318,7 +338,11 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             }`}
           >
             <GraduationCap className="w-3.5 h-3.5" />
-            <span>GUIDED INSTALL: {guidedOn ? 'ON' : 'OFF'}</span>
+            <span>
+              {guidedOn
+                ? `GUIDED INSTALL (${guidedIndex + 1}/${activeGuidedSteps.length})`
+                : 'GUIDED INSTALL'}
+            </span>
           </button>
         </div>
 
@@ -540,8 +564,11 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
         <div className="px-4 py-2.5 bg-[var(--nl-bg-surface)] border-b border-amber-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[11px] font-semibold">
+                {lang === 'si' ? activeGuidedMode.name.si : activeGuidedMode.name.en}
+              </span>
               <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] font-mono font-semibold">
-                Step {activeGuidedStep.stepNumber} / {CCTV_GUIDED_STEPS.length}
+                Step {activeGuidedStep.stepNumber} / {activeGuidedSteps.length}
               </span>
               <span className="text-xs font-semibold text-[var(--nl-text-primary)]">
                 {lang === 'si' ? activeGuidedStep.title.si : activeGuidedStep.title.en}
@@ -570,7 +597,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
             {activeGuidedStep.targetCategory === 'preview' && (
               <button
                 type="button"
@@ -583,6 +610,13 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
                 Open Preview
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setGuidedSelectorOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] hover:border-amber-500/50 text-xs"
+            >
+              {lang === 'si' ? 'වෙනත් ක්‍රමයක්' : 'Switch Mode'}
+            </button>
             <button
               type="button"
               disabled={guidedIndex === 0}
@@ -602,8 +636,8 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             </button>
             <button
               type="button"
-              disabled={guidedIndex >= CCTV_GUIDED_STEPS.length - 1}
-              onClick={() => setGuidedIndex((i) => Math.min(CCTV_GUIDED_STEPS.length - 1, i + 1))}
+              disabled={guidedIndex >= activeGuidedSteps.length - 1}
+              onClick={() => setGuidedIndex((i) => Math.min(activeGuidedSteps.length - 1, i + 1))}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium"
             >
               <span>Next</span>
@@ -771,6 +805,83 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
         onClose={() => setPreviewOpen(false)}
         onSelectCamera={(camId) => setSelectedDeviceId(camId)}
       />
+
+      {/* 7-Mode CCTV Guided Install Selector Modal */}
+      {guidedSelectorOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select CCTV Guided Install System"
+        >
+          <div className="w-full max-w-3xl max-h-[88vh] bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-[var(--nl-border)] flex items-center justify-between gap-3 bg-[var(--nl-bg-surface-2)]">
+              <div className="flex items-center gap-2.5">
+                <GraduationCap className="w-5 h-5 text-amber-400 shrink-0" />
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-[var(--nl-text-primary)]">
+                    {lang === 'si'
+                      ? 'ඔබ ගොඩනඟන්නේ කුමන CCTV පද්ධතියද?'
+                      : 'Which CCTV system do you want to build?'}
+                  </h2>
+                  <p className="text-[11px] text-[var(--nl-text-muted)]">
+                    {lang === 'si'
+                      ? 'පද්ධති 7න් එකක් තෝරන්න — ඔබේ දැනට පවතින Canvas සැලැස්ම ආරක්ෂිතයි.'
+                      : 'Choose one of 7 CCTV installation guides. Starting Guided Install never overwrites your canvas.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuidedSelectorOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+                aria-label="Close CCTV Guided Selector"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-3">
+              {CCTV_GUIDED_MODES.map((mode) => {
+                const isSelected = guidedModeId === mode.id && guidedOn;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => {
+                      setGuidedModeId(mode.id);
+                      setGuidedIndex(0);
+                      setGuidedPaused(false);
+                      setGuidedOn(true);
+                      setGuidedSelectorOpen(false);
+                    }}
+                    className={`text-left p-3.5 rounded-xl border transition-colors space-y-1.5 ${
+                      isSelected
+                        ? 'bg-amber-500/15 border-amber-500'
+                        : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] hover:border-amber-500/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-[var(--nl-text-primary)]">
+                        {lang === 'si' ? mode.name.si : mode.name.en}
+                      </span>
+                      <span className="text-[10px] font-mono text-amber-300 shrink-0">
+                        {mode.steps.length} steps
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--nl-text-muted)] leading-relaxed">
+                      {lang === 'si' ? mode.summary.si : mode.summary.en}
+                    </p>
+                    <div className="text-[10px] font-mono text-cyan-400 pt-1">
+                      {lang === 'si' ? mode.recommendedDevices.si : mode.recommendedDevices.en}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
