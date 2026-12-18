@@ -9,6 +9,7 @@ import { AcademyHome } from './components/academy/AcademyHome';
 import { CertificateModal } from './components/academy/CertificateModal';
 import { LessonView } from './components/academy/LessonView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
+import { CctvLabWorkspace } from './components/cctv/CctvLabWorkspace';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
 import {
@@ -18,6 +19,7 @@ import {
   mergeAcademyCatalog,
 } from './data/curriculum';
 import { validateLabTopology } from './engine/labValidator';
+import { CCTV_TEMPLATES } from './models/cctvCatalog';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
 import {
   applyLessonCompletionToProgress,
@@ -93,7 +95,7 @@ import {
   type SystemSettingsRecord,
   type UserProfile,
 } from './types/academy';
-import type { NetLabProject, ProjectShareEntry, TopologyState } from './types/network';
+import type { NetLabProject, ProjectShareEntry, ProjectType, TopologyState } from './types/network';
 import { adminSectionToPath, guardAdminRoute, parseAppRoute } from './utils/adminRoutes';
 
 const THEME_KEY = 'prasatek_netlab_theme';
@@ -153,7 +155,7 @@ export default function App() {
   );
 
   const [currentView, setCurrentView] = useState<
-    'dashboard' | 'academy' | 'workspace' | 'admin'
+    'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin'
   >(initialRoute.view);
   const [adminSection, setAdminSection] = useState<AdminRouteSection>(
     initialRoute.adminSection
@@ -205,7 +207,10 @@ export default function App() {
 
   // Route navigation helper syncing SPA state & browser URL cleanly
   const navigateToView = useCallback(
-    (view: 'dashboard' | 'academy' | 'workspace' | 'admin', section?: AdminRouteSection) => {
+    (
+      view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin',
+      section?: AdminRouteSection
+    ) => {
       if (view === 'admin') {
         const requested = section || adminSection || 'overview';
         const guard = guardAdminRoute(requested, authClaims);
@@ -218,6 +223,11 @@ export default function App() {
         setAdminSection(guard.resolvedSection);
         setCurrentView('admin');
         pushUrlPath(adminSectionToPath(guard.resolvedSection));
+        return;
+      }
+      if (view === 'cctv') {
+        setCurrentView('cctv');
+        pushUrlPath('/cctv');
         return;
       }
       setCurrentView(view);
@@ -238,6 +248,44 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Ensure entering /cctv automatically selects or scaffolds an active CCTV Lab project
+  useEffect(() => {
+    if (!authReady || currentView !== 'cctv') return;
+    if (activeProject?.projectType === 'cctv' && activeProject.cctvTopology) return;
+
+    const allOwned = [...cloudProjects, ...sharedProjects, ...guestProjects];
+    const existingCctv = allOwned.find((p) => p.projectType === 'cctv' && p.cctvTopology);
+    if (existingCctv) {
+      setActiveProject(existingCctv);
+      return;
+    }
+
+    const defaultCctv = CCTV_TEMPLATES.find((t) => t.id === 'ip') || CCTV_TEMPLATES[0];
+    const starter = createNewProject(
+      'IP CCTV Starter Lab',
+      'Mode 2 IP Camera + PoE Switch + NVR + HDD + Monitor system',
+      { devices: [], connections: [], groups: [] },
+      user ? 'cloud' : 'local',
+      user?.uid,
+      user?.email || undefined,
+      'cctv',
+      defaultCctv.build()
+    );
+    if (user) {
+      setActiveProject(starter);
+      saveCloudProject(user.uid, starter, 'Initial CCTV Lab workspace', true)
+        .then((saved) => {
+          setCloudProjects((prev) => [saved, ...prev]);
+          setActiveProject(saved);
+        })
+        .catch(() => {});
+    } else {
+      const saved = saveGuestProject(starter, 'Initial CCTV Lab workspace');
+      setGuestProjects(loadGuestProjects());
+      setActiveProject(saved);
+    }
+  }, [authReady, currentView, activeProject, cloudProjects, sharedProjects, guestProjects, user]);
 
   // Enforce protected Admin / Super Admin route guards whenever authReady or claims update
   useEffect(() => {
@@ -452,13 +500,20 @@ export default function App() {
   const handleCreateProject = async (
     name: string,
     description: string,
-    templateId: string
+    templateId: string,
+    projectType: ProjectType = 'network'
   ) => {
-    const template =
-      STARTER_TEMPLATES.find((t) => t.id === templateId) || STARTER_TEMPLATES[0];
-    const topology = template.build();
     setActiveLabLesson(null);
     setActiveLabReport(null);
+
+    const isCctv = projectType === 'cctv';
+    const topology = isCctv
+      ? { devices: [], connections: [], groups: [] }
+      : (STARTER_TEMPLATES.find((t) => t.id === templateId) || STARTER_TEMPLATES[0]).build();
+    const cctvTopology = isCctv
+      ? (CCTV_TEMPLATES.find((t) => t.id === templateId) || CCTV_TEMPLATES[1]).build()
+      : undefined;
+    const targetView = isCctv ? 'cctv' : 'workspace';
 
     if (user) {
       const draft = createNewProject(
@@ -467,7 +522,9 @@ export default function App() {
         topology,
         'cloud',
         user.uid,
-        user.email || undefined
+        user.email || undefined,
+        projectType,
+        cctvTopology
       );
       try {
         setSaveStatus('saving');
@@ -476,7 +533,7 @@ export default function App() {
         setSaveError(null);
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
-        navigateToView('workspace');
+        navigateToView(targetView);
       } catch (err) {
         const msg = formatFirestoreError(err, lang);
         setSaveStatus('error');
@@ -485,12 +542,21 @@ export default function App() {
         throw new Error(msg);
       }
     } else {
-      const draft = createNewProject(name, description, topology, 'local');
+      const draft = createNewProject(
+        name,
+        description,
+        topology,
+        'local',
+        undefined,
+        undefined,
+        projectType,
+        cctvTopology
+      );
       const saved = saveGuestProject(draft, 'Initial project creation');
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
       setSaveStatus('saved');
-      navigateToView('workspace');
+      navigateToView(targetView);
     }
   };
 
@@ -504,11 +570,12 @@ export default function App() {
       setActiveProject({
         ...project,
         topology: autoDraft.topology,
+        ...(autoDraft.cctvTopology ? { cctvTopology: autoDraft.cctvTopology } : {}),
       });
     } else {
       setActiveProject(project);
     }
-    navigateToView('workspace');
+    navigateToView(project.projectType === 'cctv' ? 'cctv' : 'workspace');
   };
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
@@ -557,7 +624,9 @@ export default function App() {
         sourceProject.topology,
         'cloud',
         user.uid,
-        user.email || undefined
+        user.email || undefined,
+        sourceProject.projectType || 'network',
+        sourceProject.cctvTopology
       );
       const saved = await saveCloudProject(
         user.uid,
@@ -573,7 +642,11 @@ export default function App() {
         newName,
         sourceProject.description,
         sourceProject.topology,
-        'local'
+        'local',
+        undefined,
+        undefined,
+        sourceProject.projectType || 'network',
+        sourceProject.cctvTopology
       );
       const saved = saveGuestProject(draft, `Saved copy from "${sourceProject.name}"`);
       setGuestProjects(loadGuestProjects());
@@ -631,6 +704,7 @@ export default function App() {
       user?.uid,
       user?.email || undefined
     );
+    const targetView = imported.projectType === 'cctv' ? 'cctv' : 'workspace';
     if (user) {
       try {
         const saved = await saveCloudProject(
@@ -641,7 +715,7 @@ export default function App() {
         );
         setCloudProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
-        navigateToView('workspace');
+        navigateToView(targetView);
       } catch (err) {
         throw new Error(formatFirestoreError(err, lang));
       }
@@ -649,7 +723,7 @@ export default function App() {
       const saved = saveGuestProject(imported, 'Imported JSON topology');
       setGuestProjects(loadGuestProjects());
       setActiveProject(saved);
-      navigateToView('workspace');
+      navigateToView(targetView);
     }
   };
 
@@ -944,6 +1018,7 @@ export default function App() {
         currentView={currentView}
         onNavigate={(v) => navigateToView(v)}
         hasActiveProject={Boolean(activeProject)}
+        activeProjectIsCctv={activeProject?.projectType === 'cctv'}
         user={user}
         isAdmin={authClaims.isAdmin}
         isSuperAdmin={authClaims.isSuperAdmin}
@@ -960,7 +1035,7 @@ export default function App() {
 
       {!authReady ? (
         <div className="flex-1 flex items-center justify-center text-sm text-[var(--nl-text-muted)]">
-          Initializing PrasaTek NetLab & verifying Firebase session...
+          Initializing PrasaTek NetLab &amp; verifying Firebase session...
         </div>
       ) : currentView === 'admin' && authClaims.isAdmin && user ? (
         <AdminDashboard
@@ -980,6 +1055,19 @@ export default function App() {
           onRefreshAcademyContent={() =>
             refreshAcademyCatalogAndSettings(authClaims.isAdmin, user)
           }
+        />
+      ) : currentView === 'cctv' && activeProject?.projectType === 'cctv' ? (
+        <CctvLabWorkspace
+          project={activeProject}
+          lang={lang}
+          readOnly={isActiveReadOnly}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          onSaveProject={handleSaveProject}
+          onExportProject={exportProjectToJson}
+          onExportSvg={exportTopologyAsSvg}
+          onExportPng={exportTopologyAsPng}
+          onBackToDashboard={() => navigateToView('dashboard')}
         />
       ) : currentView === 'workspace' && activeProject ? (
         <Workspace

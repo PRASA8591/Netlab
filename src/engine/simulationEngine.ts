@@ -3,6 +3,7 @@ import { generateId } from '../models/deviceFactory';
 import type {
   AclRule,
   CableType,
+  FtpFile,
   NetworkConnection,
   NetworkDevice,
   NetworkInterface,
@@ -10,6 +11,7 @@ import type {
   PacketProtocol,
   PingResult,
   PrintJob,
+  SharedFolder,
   TracerouteHop,
   TracerouteResult,
 } from '../types/network';
@@ -338,7 +340,13 @@ function evaluateAcls(
   if (rules.length === 0) return { permitted: true };
 
   const normalizedProto =
-    protocol === 'HTTP' || protocol === 'FTP' || protocol === 'SMTP' || protocol === 'POP3' || protocol === 'PRINT'
+    protocol === 'HTTP' ||
+    protocol === 'HTTPS' ||
+    protocol === 'FTP' ||
+    protocol === 'SMB' ||
+    protocol === 'SMTP' ||
+    protocol === 'POP3' ||
+    protocol === 'PRINT'
       ? 'tcp'
       : protocol === 'DNS' || protocol === 'DHCP' || protocol === 'NTP'
       ? 'udp'
@@ -1465,9 +1473,14 @@ export function simulateHttpRequest(
   clientId: string,
   urlOrHost: string,
   rawDevices: NetworkDevice[],
-  connections: NetworkConnection[]
+  connections: NetworkConnection[],
+  preferredProtocol?: 'http' | 'https'
 ): {
   success: boolean;
+  protocol?: 'http' | 'https';
+  statusCode?: number;
+  port?: number;
+  tlsInfo?: string;
   title?: string;
   body?: string;
   resolvedIp?: string;
@@ -1475,14 +1488,19 @@ export function simulateHttpRequest(
   error?: string;
   hops: PacketHop[];
 } {
-  const cleaned = urlOrHost
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .split('/')[0]
-    .split(':')[0];
+  const rawInput = urlOrHost.trim();
+  const useHttps =
+    preferredProtocol === 'https' || /^https:\/\//i.test(rawInput);
+  const scheme: 'http' | 'https' = useHttps ? 'https' : 'http';
+
+  const withoutScheme = rawInput.replace(/^https?:\/\//i, '');
+  const hostPortPart = withoutScheme.split('/')[0];
+  const [hostPart, portPart] = hostPortPart.split(':');
+  const cleaned = (hostPart || '').trim();
+  const requestedPort = portPart ? Number(portPart) : undefined;
 
   if (!cleaned) {
-    return { success: false, error: 'Enter a hostname or IPv4 address.', hops: [] };
+    return { success: false, protocol: scheme, error: 'Enter a hostname or IPv4 address.', hops: [] };
   }
 
   let targetIp = cleaned;
@@ -1493,6 +1511,7 @@ export function simulateHttpRequest(
     if (!dns.success || !dns.resolvedIp) {
       return {
         success: false,
+        protocol: scheme,
         error: dns.traceLines.join(' '),
         hops: dns.hops,
       };
@@ -1501,28 +1520,52 @@ export function simulateHttpRequest(
     dnsHops = dns.hops;
   }
 
+  const targetPort = requestedPort || (useHttps ? 443 : 80);
   const httpDelivery = simulatePacketDelivery(clientId, targetIp, rawDevices, connections, {
-    protocol: 'HTTP',
-    dstPort: 80,
+    protocol: useHttps ? 'HTTPS' : 'HTTP',
+    dstPort: targetPort,
   });
 
   const combinedHops = [...dnsHops, ...httpDelivery.hops];
   if (!httpDelivery.success || !httpDelivery.targetDevice) {
     return {
       success: false,
+      protocol: scheme,
+      port: targetPort,
       resolvedIp: targetIp,
-      error: `HTTP Connection Failed: ${httpDelivery.errorReason}`,
+      error: `${scheme.toUpperCase()} Connection Failed: ${httpDelivery.errorReason}`,
       hops: combinedHops,
     };
   }
 
   const httpSvc = httpDelivery.targetDevice.serverServices?.http;
-  if (!httpSvc?.enabled) {
+  const configuredPort = useHttps ? httpSvc?.httpsPort || 443 : httpSvc?.port || 80;
+  if (
+    !httpSvc ||
+    (!useHttps && !httpSvc.enabled) ||
+    (useHttps && httpSvc.httpsEnabled === false)
+  ) {
     return {
       success: false,
+      protocol: scheme,
+      statusCode: 503,
+      port: targetPort,
       resolvedIp: targetIp,
       serverName: httpDelivery.targetDevice.name,
-      error: `Connection refused: HTTP Server on ${httpDelivery.targetDevice.name} is disabled.`,
+      error: `Connection refused (503): ${scheme.toUpperCase()} Service on ${httpDelivery.targetDevice.name} is disabled.`,
+      hops: combinedHops,
+    };
+  }
+
+  if (requestedPort && requestedPort !== configuredPort) {
+    return {
+      success: false,
+      protocol: scheme,
+      statusCode: 404,
+      port: targetPort,
+      resolvedIp: targetIp,
+      serverName: httpDelivery.targetDevice.name,
+      error: `Connection refused on port ${requestedPort}: Server listens on TCP/${configuredPort}.`,
       hops: combinedHops,
     };
   }
@@ -1533,11 +1576,452 @@ export function simulateHttpRequest(
 
   return {
     success: true,
+    protocol: scheme,
+    statusCode: 200,
+    port: configuredPort,
+    tlsInfo: useHttps
+      ? `TLS 1.3 Verified · CN=${cleaned} · Issued by PrasaTek Simulated Root CA`
+      : undefined,
     resolvedIp: targetIp,
     serverName: httpDelivery.targetDevice.name,
     title: site?.title || `${httpDelivery.targetDevice.name} Web Server`,
-    body: site?.body || '200 OK — Served via PrasaTek NetLab HTTP Simulation.',
+    body:
+      site?.body ||
+      `200 OK — Served via PrasaTek NetLab ${scheme.toUpperCase()} Simulation.`,
     hops: combinedHops,
+  };
+}
+
+function resolveTargetHostIp(
+  clientId: string,
+  hostOrIp: string,
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): { ok: boolean; ip?: string; error?: string; dnsHops: PacketHop[] } {
+  const cleaned = hostOrIp.trim();
+  if (!cleaned) {
+    return { ok: false, error: 'Enter a server IPv4 address or hostname.', dnsHops: [] };
+  }
+  if (isValidIPv4(cleaned)) {
+    return { ok: true, ip: cleaned, dnsHops: [] };
+  }
+  const dns = simulateDnsLookup(clientId, cleaned, rawDevices, connections);
+  if (!dns.success || !dns.resolvedIp) {
+    return { ok: false, error: dns.traceLines.join(' '), dnsHops: dns.hops };
+  }
+  return { ok: true, ip: dns.resolvedIp, dnsHops: dns.hops };
+}
+
+export function simulateFtpConnect(
+  clientId: string,
+  serverIpOrHost: string,
+  username: string,
+  password: string,
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  serverName?: string;
+  resolvedIp?: string;
+  files: FtpFile[];
+  hops: PacketHop[];
+} {
+  const targetRes = resolveTargetHostIp(clientId, serverIpOrHost, rawDevices, connections);
+  if (!targetRes.ok || !targetRes.ip) {
+    return {
+      success: false,
+      message: `FTP Failed: ${targetRes.error}`,
+      files: [],
+      hops: targetRes.dnsHops,
+    };
+  }
+
+  const delivery = simulatePacketDelivery(clientId, targetRes.ip, rawDevices, connections, {
+    protocol: 'FTP',
+    dstPort: 21,
+  });
+  const hops = [...targetRes.dnsHops, ...delivery.hops];
+
+  if (!delivery.success || !delivery.targetDevice) {
+    return {
+      success: false,
+      resolvedIp: targetRes.ip,
+      message: `FTP Failed: ${delivery.errorReason}`,
+      files: [],
+      hops,
+    };
+  }
+
+  const ftpSvc = delivery.targetDevice.serverServices?.ftp;
+  if (!ftpSvc?.enabled) {
+    return {
+      success: false,
+      resolvedIp: targetRes.ip,
+      serverName: delivery.targetDevice.name,
+      message: `FTP Refused (421): Service disabled on ${delivery.targetDevice.name}.`,
+      files: [],
+      hops,
+    };
+  }
+
+  const authOk = ftpSvc.users.some(
+    (u) => u.username === username.trim() && u.password === password
+  );
+  if (!authOk) {
+    return {
+      success: false,
+      resolvedIp: targetRes.ip,
+      serverName: delivery.targetDevice.name,
+      message: '530 Login incorrect. Check FTP username and password.',
+      files: [],
+      hops,
+    };
+  }
+
+  return {
+    success: true,
+    resolvedIp: targetRes.ip,
+    serverName: delivery.targetDevice.name,
+    files: [...ftpSvc.files],
+    message: `230 Logged in to ${delivery.targetDevice.name} (${ftpSvc.files.length} file(s) listed).`,
+    hops,
+  };
+}
+
+export function simulateFtpUpload(
+  clientId: string,
+  serverIpOrHost: string,
+  username: string,
+  password: string,
+  file: { name: string; content: string; sizeKb?: number },
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  files: FtpFile[];
+  updatedDevices: NetworkDevice[];
+  hops: PacketHop[];
+} {
+  const conn = simulateFtpConnect(
+    clientId,
+    serverIpOrHost,
+    username,
+    password,
+    rawDevices,
+    connections
+  );
+  if (!conn.success || !conn.resolvedIp) {
+    return {
+      success: false,
+      message: conn.message,
+      files: [],
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: conn.hops,
+    };
+  }
+
+  const fileName = file.name.trim();
+  if (!fileName) {
+    return {
+      success: false,
+      message: '553 Upload Failed: Specify a valid filename.',
+      files: conn.files,
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: conn.hops,
+    };
+  }
+
+  const updatedDevices: NetworkDevice[] = JSON.parse(JSON.stringify(rawDevices));
+  const server = updatedDevices.find((d) =>
+    d.interfaces.some((i) => i.isL3 && i.ipAddress.trim() === conn.resolvedIp)
+  );
+  const ftpSvc = server?.serverServices?.ftp;
+  if (!server || !ftpSvc) {
+    return {
+      success: false,
+      message: '451 Requested action aborted: FTP storage unavailable.',
+      files: conn.files,
+      updatedDevices,
+      hops: conn.hops,
+    };
+  }
+
+  const sizeKb = Math.max(1, file.sizeKb ?? Math.ceil(file.content.length / 64) + 1);
+  const uploaded: FtpFile = {
+    id: generateId('ftpfile'),
+    name: fileName,
+    sizeKb,
+    content: file.content || `Uploaded via FTP from client at ${new Date().toISOString()}`,
+  };
+  ftpSvc.files = [uploaded, ...ftpSvc.files.filter((f) => f.name !== fileName)];
+
+  return {
+    success: true,
+    message: `226 STOR "${fileName}" (${sizeKb} KB) uploaded to ${server.name}.`,
+    files: [...ftpSvc.files],
+    updatedDevices,
+    hops: conn.hops,
+  };
+}
+
+export function simulateFtpDownload(
+  clientId: string,
+  serverIpOrHost: string,
+  username: string,
+  password: string,
+  fileName: string,
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  file?: FtpFile;
+  updatedDevices: NetworkDevice[];
+  hops: PacketHop[];
+} {
+  const conn = simulateFtpConnect(
+    clientId,
+    serverIpOrHost,
+    username,
+    password,
+    rawDevices,
+    connections
+  );
+  if (!conn.success || !conn.resolvedIp) {
+    return {
+      success: false,
+      message: conn.message,
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: conn.hops,
+    };
+  }
+
+  const targetFile = conn.files.find((f) => f.name === fileName);
+  if (!targetFile) {
+    return {
+      success: false,
+      message: `550 Failed to open file "${fileName}": No such file on FTP server.`,
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: conn.hops,
+    };
+  }
+
+  const updatedDevices: NetworkDevice[] = JSON.parse(JSON.stringify(rawDevices));
+  const client = updatedDevices.find((d) => d.id === clientId);
+  if (client) {
+    const localCopy: FtpFile = { ...targetFile, id: generateId('lfile') };
+    client.localFiles = [
+      localCopy,
+      ...(client.localFiles || []).filter((f) => f.name !== targetFile.name),
+    ];
+  }
+
+  return {
+    success: true,
+    message: `226 RETR "${targetFile.name}" (${targetFile.sizeKb} KB) downloaded to ${client?.name || 'client'}.`,
+    file: targetFile,
+    updatedDevices,
+    hops: conn.hops,
+  };
+}
+
+export function simulateFileShareList(
+  clientId: string,
+  serverIpOrHost: string,
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  serverName?: string;
+  resolvedIp?: string;
+  shares: SharedFolder[];
+  hops: PacketHop[];
+} {
+  const targetRes = resolveTargetHostIp(clientId, serverIpOrHost, rawDevices, connections);
+  if (!targetRes.ok || !targetRes.ip) {
+    return {
+      success: false,
+      message: `SMB Error: ${targetRes.error}`,
+      shares: [],
+      hops: targetRes.dnsHops,
+    };
+  }
+
+  const delivery = simulatePacketDelivery(clientId, targetRes.ip, rawDevices, connections, {
+    protocol: 'SMB',
+    dstPort: 445,
+  });
+  const hops = [...targetRes.dnsHops, ...delivery.hops];
+
+  if (!delivery.success || !delivery.targetDevice) {
+    return {
+      success: false,
+      resolvedIp: targetRes.ip,
+      message: `Network Path Unreachable: ${delivery.errorReason}`,
+      shares: [],
+      hops,
+    };
+  }
+
+  const fsSvc = delivery.targetDevice.serverServices?.fileShare;
+  if (!fsSvc?.enabled) {
+    return {
+      success: false,
+      resolvedIp: targetRes.ip,
+      serverName: delivery.targetDevice.name,
+      message: `SMB Connection Refused: File Sharing is disabled on ${delivery.targetDevice.name}.`,
+      shares: [],
+      hops,
+    };
+  }
+
+  return {
+    success: true,
+    resolvedIp: targetRes.ip,
+    serverName: delivery.targetDevice.name,
+    shares: JSON.parse(JSON.stringify(fsSvc.shares)),
+    message: `Connected to \\\\${delivery.targetDevice.name} (${targetRes.ip}) · ${fsSvc.shares.length} shared folder(s).`,
+    hops,
+  };
+}
+
+export function simulateFileShareUpload(
+  clientId: string,
+  serverIpOrHost: string,
+  shareName: string,
+  file: { name: string; content: string; sizeKb?: number },
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  shares: SharedFolder[];
+  updatedDevices: NetworkDevice[];
+  hops: PacketHop[];
+} {
+  const list = simulateFileShareList(clientId, serverIpOrHost, rawDevices, connections);
+  if (!list.success || !list.resolvedIp) {
+    return {
+      success: false,
+      message: list.message,
+      shares: [],
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: list.hops,
+    };
+  }
+
+  const updatedDevices: NetworkDevice[] = JSON.parse(JSON.stringify(rawDevices));
+  const server = updatedDevices.find((d) =>
+    d.interfaces.some((i) => i.isL3 && i.ipAddress.trim() === list.resolvedIp)
+  );
+  const share = server?.serverServices?.fileShare?.shares.find(
+    (s) => s.name.toLowerCase() === shareName.trim().toLowerCase()
+  );
+
+  if (!server || !share) {
+    return {
+      success: false,
+      message: `Share "\\\\${server?.name || serverIpOrHost}\\${shareName}" not found.`,
+      shares: list.shares,
+      updatedDevices,
+      hops: list.hops,
+    };
+  }
+
+  if (share.permission === 'read') {
+    return {
+      success: false,
+      message: `Access Denied (0x80070005): Share "${share.name}" is Read-Only.`,
+      shares: server.serverServices!.fileShare!.shares,
+      updatedDevices,
+      hops: list.hops,
+    };
+  }
+
+  const fileName = file.name.trim();
+  if (!fileName) {
+    return {
+      success: false,
+      message: 'Invalid filename.',
+      shares: server.serverServices!.fileShare!.shares,
+      updatedDevices,
+      hops: list.hops,
+    };
+  }
+
+  const sizeKb = Math.max(1, file.sizeKb ?? Math.ceil(file.content.length / 64) + 1);
+  const newFile: FtpFile = {
+    id: generateId('smbfile'),
+    name: fileName,
+    sizeKb,
+    content: file.content || `Uploaded to \\\\${server.name}\\${share.name}`,
+  };
+  share.files = [newFile, ...share.files.filter((f) => f.name !== fileName)];
+
+  return {
+    success: true,
+    message: `Uploaded "${fileName}" (${sizeKb} KB) to \\\\${server.name}\\${share.name}.`,
+    shares: JSON.parse(JSON.stringify(server.serverServices!.fileShare!.shares)),
+    updatedDevices,
+    hops: list.hops,
+  };
+}
+
+export function simulateFileShareDownload(
+  clientId: string,
+  serverIpOrHost: string,
+  shareName: string,
+  fileName: string,
+  rawDevices: NetworkDevice[],
+  connections: NetworkConnection[]
+): {
+  success: boolean;
+  message: string;
+  file?: FtpFile;
+  updatedDevices: NetworkDevice[];
+  hops: PacketHop[];
+} {
+  const list = simulateFileShareList(clientId, serverIpOrHost, rawDevices, connections);
+  if (!list.success || !list.resolvedIp) {
+    return {
+      success: false,
+      message: list.message,
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: list.hops,
+    };
+  }
+
+  const share = list.shares.find(
+    (s) => s.name.toLowerCase() === shareName.trim().toLowerCase()
+  );
+  const targetFile = share?.files.find((f) => f.name === fileName);
+  if (!share || !targetFile) {
+    return {
+      success: false,
+      message: `File "${fileName}" not found in \\\\${list.serverName}\\${shareName}.`,
+      updatedDevices: JSON.parse(JSON.stringify(rawDevices)),
+      hops: list.hops,
+    };
+  }
+
+  const updatedDevices: NetworkDevice[] = JSON.parse(JSON.stringify(rawDevices));
+  const client = updatedDevices.find((d) => d.id === clientId);
+  if (client) {
+    client.localFiles = [
+      { ...targetFile, id: generateId('lfile') },
+      ...(client.localFiles || []).filter((f) => f.name !== targetFile.name),
+    ];
+  }
+
+  return {
+    success: true,
+    message: `Downloaded "${targetFile.name}" (${targetFile.sizeKb} KB) from \\\\${list.serverName}\\${share.name} to ${client?.name || 'client'}.`,
+    file: targetFile,
+    updatedDevices,
+    hops: list.hops,
   };
 }
 

@@ -36,16 +36,19 @@ PrasaTek NetLab runs completely in modern web browsers as a React Single-Page Ap
 ## 5. Main Features
 
 ### Implemented Features (Verified in Codebase)
-- Interactive drag-and-drop network topology canvas with zoom, pan, grid snap, multi-selection, copy/paste, undo/redo, and device grouping.
-- Real IPv4 L1/L2/L3 packet forwarding engine (`Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP`, `FTP`, `SMTP/POP3`, `Print`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, `ACLs`).
+- Interactive drag-and-drop **Network Simulator** (`/` / `/simulator`) with zoom, pan, fit-to-screen, grid snap, multi-selection, right-click context menu, inline rename, duplicate, copy/paste, undo/redo, and device grouping.
+- **14 Pre-Wired Network Learning Templates** (`src/data/networkTemplates.ts`) and interactive **Guided Setup Mode (`GUIDED SETUP: ON/OFF`)** with real topology validation, step-by-step EN/SI instructions, WHY tips, Pause/Resume/Previous/Next controls, and pulsing target highlights.
+- Real **IP Assistant** (IPv4/IPv6 validation, subnet/mask/CIDR calculation, usable IP range, duplicate IP detection, gateway subnet mismatch warnings) and **Cable & Connection Assistant** recommending media & available ports with bilingual WHY explanations.
+- Real IPv4 L1/L2/L3 packet forwarding & application engine (`Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP :80`, `HTTPS :443 TLS`, `FTP Upload/Download`, `SMB File Sharing` with Read/Read-Write permissions, `SMTP/POP3`, `Print`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, `ACLs`).
+- Dedicated **CCTV Simulation & Learning Lab (`/cctv`)** with a separate 15-device hardware library (Analog/IP Bullet & Dome, PTZ, Indoor, Outdoor, DVR, NVR, Hybrid XVR, PoE Switch, Ethernet Switch, CCTV Router, Monitor, Surveillance HDD), 4 CCTV modes (Analog BNC, IP + PoE Switch, Direct PoE NVR, Hybrid), PoE wattage budget enforcement, HDD SATA format gating, **11-Step Guided CCTV Installation Mode**, and interactive **CCTV Camera Preview Wall (`1 / 4 / 9 / 16`)** with simulated feeds and real offline/recording diagnostics.
 - Cisco IOS-inspired interactive device CLI (`Router`, `L2 Switch`, `L3 Switch`, `Firewall`, `PC/Server` terminal).
 - Real-time & Step-by-Step simulation playback controls with speed adjustment (`simulationSettings`).
 - **PrasaTek NetLab Academy**: 10 progressive levels (90 full bilingual lessons in English & Sinhala) with SVG architecture diagrams, quizzes, interactive simulator labs, bookmarks, notes, achievements, and PrasaTek certificates.
 - 10-in-1 **Network Engineering Toolbox** (`Subnet`, `VLSM`, `IP Planner`, `Binary/Hex Converter`, `Protocol Reference`, `Bilingual Glossary`, `DHCP Scope`, `MAC Lookup`, `Topology Analyzer`, `Platform Docs`).
-- Guest Mode (`localStorage`), Cloud Firestore project storage, project sharing (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration with per-project progress and retry support.
+- Guest Mode (`localStorage`), Cloud Firestore project storage separating `network` vs `cctv` projects (`projectType`), project sharing (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration with per-project progress and retry support.
 
 ### Planned Features (Roadmap)
-- IPv6 addressing, SLAAC, and dual-stack routing simulation.
+- Full OSPFv3 / dual-stack IPv6 dynamic routing table exchange across multi-hop WAN topologies.
 - BGP multi-AS routing and site-to-site IPsec VPN tunnel visualization.
 - Automated Playwright end-to-end browser UI test suite against Firebase Local Emulator Suite.
 
@@ -54,26 +57,28 @@ PrasaTek NetLab runs completely in modern web browsers as a React Single-Page Ap
 
 ---
 
-## 6. Network Simulator Features
-- Interactive HTML5/SVG canvas supporting drag-and-drop placement, box selection, multi-device drag, and connection inspection.
-- 6 physical/wireless cable media types: **Copper Straight-Through**, **Copper Crossover**, **Fiber Optic**, **Serial DCE/DTE**, **Console (RS-232)**, and **802.11 Wireless Link**.
+## 6. Network Simulator & CCTV Lab Features
+- Interactive HTML5/SVG canvas supporting drag-and-drop placement, Fit to Screen, box selection, right-click device/canvas context menu, inline device rename, power toggle, and connection inspection.
+- 6 physical/wireless network cable media types: **Copper Straight-Through**, **Copper Crossover**, **Fiber Optic**, **Serial DCE/DTE**, **Console (RS-232)**, and **802.11 Wireless Link**.
+- 5 dedicated CCTV cable media types in `/cctv`: **BNC Coaxial**, **Cat6 Ethernet (PoE)**, **Cat6 Ethernet (Data)**, **HDMI / VGA**, and **SATA Storage Link**.
 - Live link status indicators, animated packet hops, console simulation event log, and undo/redo history stack (`useWorkspaceHistory`).
 - Auto-save drafts in `localStorage` (`prasatek_netlab_autosave_v1_*`) plus debounced cloud sync with accurate **Saving / Saved / Save Failed (Retry)** indicators.
 
 ## 7. Device Library
-PrasaTek NetLab includes **22 configurable network & end devices** across 3 categories (`src/models/deviceCatalog.ts`):
+PrasaTek NetLab includes **22 configurable network & end devices** across 3 categories (`src/models/deviceCatalog.ts`) plus **15 dedicated CCTV devices** across 5 categories (`src/models/cctvCatalog.ts`):
 
 | Category | Devices Implemented |
 | --- | --- |
 | **End Devices (8)** | PC Workstation (`PT-PC-2400`), Laptop (`PT-LAP-1600`), Enterprise Server (`PT-SRV-E500`), Printer (`PT-PRN-310`), Network Printer (`PT-NPRN-800`), IP Phone (`PT-VOIP-7960`), Tablet (`PT-TAB-11`), Smartphone (`PT-PHN-5G`) |
 | **Network Devices (10)** | Ethernet Hub (`PT-HUB-8P`), Layer 2 Switch (`PT-SW-2960`), Layer 3 Switch (`PT-SW-3560`), Router (`PT-RTR-2911`), Wireless Router (`PT-WRT-300N`), Access Point (`PT-AP-1240`), Firewall (`PT-ASA-5506`), Broadband Modem (`PT-MOD-DOCSIS`), Network Bridge (`PT-BRG-2P`), Signal Repeater (`PT-RPT-L1`) |
 | **Network Infrastructure (4)** | WAN Cloud (`PT-CLD-WAN`), Internet Cloud (`PT-INET-GW`), Generic Network (`PT-GEN-NET`), Custom Device (`PT-CUST-01`) |
+| **CCTV Lab (15)** | Analog Bullet/Dome, IP Bullet/Dome, PTZ, Indoor/Outdoor Cameras, DVR, NVR, Hybrid XVR, PoE Switch, Ethernet Switch, CCTV Router, CCTV Monitor, Surveillance HDD |
 
 ## 8. Network Configuration Capabilities
-- **IPv4 & Addressing**: Static IP, Subnet Mask, Default Gateway, DNS Server, DHCP dynamic lease discovery (`DORA` simulation), MAC table & ARP cache inspection.
+- **IPv4 & IPv6 Addressing**: Static IPv4/IPv6 validation, Subnet Mask, Default Gateway subnet verification, DNS Server, live inline Subnet Calculator, DHCP dynamic lease discovery (`DORA` simulation), MAC table & ARP cache inspection.
 - **L2 Switching**: 802.1Q VLAN creation (`1`, `10`, `20`, custom), Access & Trunk port modes, allowed VLAN lists, Spanning Tree Protocol loop detection (`stpEngine.ts`).
 - **L3 Routing**: Directly connected routes, Static Routes, RIPv2, and OSPF dynamic route computation (`routingEngine.ts`), plus L3 Switch SVIs/routed uplinks.
-- **Network Services (`Enterprise Server`)**: DHCP Pools, DNS `A` records, HTTP web pages, FTP file listings, SMTP/POP3 mailbox accounts, and NTP sync.
+- **Network Services (`Enterprise Server`)**: DHCP Pools, DNS `A` records, **HTTP (:80) & HTTPS (:443 TLS)** web server, **FTP Upload/Download** file storage, **SMB File Sharing** (`Public` read-write, `IT-ReadOnly` read-only, custom shares), SMTP/POP3 mailbox accounts, and NTP sync.
 - **Security & Wireless**: Firewall / Router Standard & Extended ACLs (`in`/`out`, `permit`/`deny`, `ip`/`icmp`/`tcp`/`udp`), NAT/PAT overload, and WPA2-PSK wireless SSID association.
 
 ## 9. PrasaTek NetLab Academy

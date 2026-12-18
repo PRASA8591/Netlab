@@ -2,6 +2,16 @@
 
 All notable changes to **PrasaTek NetLab** by **PrasaTek System Solutions** are documented in this file.
 
+## [2.3.0] - 2026-12-17
+
+### Added — Network Simulator Advanced Upgrade & Dedicated CCTV Lab
+- **HTTP/HTTPS, Real FTP & SMB File Sharing**: Upgraded `simulationEngine.ts` and `DeviceConfigModal.tsx` with HTTPS (:443 TLS) protocol switching, interactive FTP client file Upload/Download, and SMB File Sharing (`Public`, `IT-ReadOnly`, custom folders, read/read-write enforcement).
+- **Live IP Assistant & Cable/Connection Assistant**: Added `ipAssistant.ts` (IPv4/IPv6 validation, live subnet/range breakdown, duplicate IP & wrong-subnet gateway warnings, collapsible Quick Subnet Calculator) and `cableAssistant.ts` (EN/SI cable & port recommendations).
+- **Canvas Ergonomics**: Added **Fit to Screen**, right-click device/canvas context menu (Inspect, Rename inline, Connect, Power On/Off, Copy, Duplicate, Delete, Paste, Grid Snap), and guided canvas highlight pulses.
+- **14 Network Templates & Guided Setup Mode**: Added 14 pre-wired templates (`src/data/networkTemplates.ts`) and interactive **Guided Setup Mode** (`guidedSetupEngine.ts`, `GuidedSetupPanel.tsx`) with 12 validated EN/SI steps, WHY explanations, Pause/Resume/Next/Previous/Stop, and direct modal shortcuts.
+- **Dedicated CCTV Lab (`/cctv`)**: Added separate CCTV Lab architecture (`src/types/cctv.ts`, `src/models/cctvCatalog.ts`, `src/engine/cctvEngine.ts`, `src/data/cctvGuidedSteps.ts`, `src/components/cctv/*`) with 15 CCTV device types, 4 system modes (Analog, IP + PoE Switch, Direct PoE NVR, Hybrid DVR), PoE budget enforcement, HDD SATA format gating, 11-step Guided Installation, and simulated `1/4/9/16` **Camera Preview Wall** with real offline/recording diagnostics.
+- **Project Separation & Security Rules**: Extended `NetLabProject` (`projectType: 'network' | 'cctv'`, optional `cctvTopology`) and `firestore.rules` / `firebase-blueprint.json` with full backward compatibility for existing projects.
+
 ## [2.2.0] - 2026-12-17
 
 ### Added — Production Admin & Super Admin Management System

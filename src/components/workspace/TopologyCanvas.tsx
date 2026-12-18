@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { recommendConnectionBetweenDevices } from '../../engine/cableAssistant';
 import { evaluateConnectionStatus, validateCableConnection } from '../../engine/simulationEngine';
 import { computeStpTopology } from '../../engine/stpEngine';
+import type { LanguageCode } from '../../types/academy';
 import type {
   CableType,
   DeviceGroup,
@@ -32,8 +34,14 @@ interface TopologyCanvasProps {
   pan: { x: number; y: number };
   activePacket: ActivePacketAnimation | null;
   forcedHopIndex?: number | null;
+  highlightedDeviceId?: string | null;
+  highlightedPortHint?: string | null;
+  canPaste?: boolean;
+  lang?: LanguageCode;
   onZoomChange: (nextZoom: number) => void;
   onPanChange: (nextPan: { x: number; y: number }) => void;
+  onFitToScreen?: () => void;
+  onToggleGridSnap?: () => void;
   onSelectDevices: (ids: string[]) => void;
   onSelectConnection: (id: string | null) => void;
   onDropNewDevice: (type: DeviceType, x: number, y: number) => void;
@@ -49,6 +57,13 @@ interface TopologyCanvasProps {
   ) => void;
   onConnectionError: (reason: string) => void;
   onPingDevices: (srcDevId: string, dstDevId: string) => void;
+  onRenameDevice?: (deviceId: string, nextName: string) => void;
+  onToggleDevicePower?: (deviceId: string) => void;
+  onDuplicateDevice?: (deviceId: string) => void;
+  onCopyDevice?: (deviceId: string) => void;
+  onPasteDevices?: () => void;
+  onDeleteDevice?: (deviceId: string) => void;
+  onStartConnectFromDevice?: (deviceId: string) => void;
 }
 
 const NODE_WIDTH = 112;
@@ -69,8 +84,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   pan,
   activePacket,
   forcedHopIndex = null,
+  highlightedDeviceId = null,
+  highlightedPortHint = null,
+  canPaste = false,
+  lang = 'en',
   onZoomChange,
   onPanChange,
+  onFitToScreen,
+  onToggleGridSnap,
   onSelectDevices,
   onSelectConnection,
   onDropNewDevice,
@@ -80,6 +101,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   onCreateConnection,
   onConnectionError,
   onPingDevices,
+  onRenameDevice,
+  onToggleDevicePower,
+  onDuplicateDevice,
+  onCopyDevice,
+  onPasteDevices,
+  onDeleteDevice,
+  onStartConnectFromDevice,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -117,6 +145,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   const [mouseWorldPos, setMouseWorldPos] = useState<{ x: number; y: number } | null>(null);
 
   const [pingSourceId, setPingSourceId] = useState<string | null>(null);
+  const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    deviceId: string | null;
+  } | null>(null);
+  const [renamingDeviceId, setRenamingDeviceId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [packetHopIndex, setPacketHopIndex] = useState(0);
   const [packetProgress, setPacketProgress] = useState(0);
 
@@ -126,6 +162,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     setConnectSource(null);
     setPortPicker(null);
     setPingSourceId(null);
+    setContextMenu(null);
   }, [activeTool, selectedCableType]);
 
   useEffect(() => {
@@ -237,6 +274,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    setContextMenu(null);
     if (
       e.target !== containerRef.current &&
       (e.target as HTMLElement).dataset.canvasBg !== 'true'
@@ -474,11 +512,35 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     }
   };
 
+  const connectHoverRec = (() => {
+    if (activeTool !== 'connect' || !connectSource || !hoveredDeviceId || hoveredDeviceId === connectSource.deviceId) {
+      return null;
+    }
+    const src = devices.find((d) => d.id === connectSource.deviceId);
+    const dst = devices.find((d) => d.id === hoveredDeviceId);
+    if (!src || !dst) return null;
+    return recommendConnectionBetweenDevices(src, dst, connections);
+  })();
+
+  const contextDevice = contextMenu?.deviceId
+    ? devices.find((d) => d.id === contextMenu.deviceId) || null
+    : null;
+
   return (
     <div
       ref={containerRef}
       data-canvas-bg="true"
       onMouseDown={handleCanvasMouseDown}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        setContextMenu({
+          x: Math.min(rect.width - 190, Math.max(8, e.clientX - rect.left)),
+          y: Math.min(rect.height - 230, Math.max(8, e.clientY - rect.top)),
+          deviceId: null,
+        });
+      }}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
@@ -502,14 +564,29 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       }}
     >
       {(activeTool === 'connect' || activeTool === 'ping') && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 bg-[var(--nl-bg-surface)]/95 border border-[var(--nl-border)] rounded-lg text-xs shadow-lg pointer-events-none">
-          {activeTool === 'connect'
-            ? connectSource
-              ? `Cable (${selectedCableType}): Select destination device`
-              : `Cable (${selectedCableType}): Select source device`
-            : pingSourceId
-            ? 'Click target device to run ICMP Ping (Esc to cancel)'
-            : 'Click source device to start ICMP Ping'}
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-md px-3.5 py-1.5 bg-[var(--nl-bg-surface)]/95 border border-[var(--nl-border)] rounded-lg text-xs shadow-lg pointer-events-none space-y-0.5">
+          <div>
+            {activeTool === 'connect'
+              ? connectSource
+                ? `Cable (${selectedCableType}): Select destination device`
+                : `Cable (${selectedCableType}): Select source device`
+              : pingSourceId
+              ? 'Click target device to run ICMP Ping (Esc to cancel)'
+              : 'Click source device to start ICMP Ping'}
+          </div>
+          {connectHoverRec && (
+            <div
+              className={`text-[11px] ${
+                connectHoverRec.compatible ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {connectHoverRec.compatible
+                ? `Assistant: Use ${connectHoverRec.cableLabel} — ${
+                    lang === 'si' ? connectHoverRec.whySi : connectHoverRec.whyEn
+                  }`
+                : connectHoverRec.incompatibilityReason}
+            </div>
+          )}
         </div>
       )}
 
@@ -713,12 +790,28 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           const isSelected = selectedDeviceIds.includes(device.id);
           const isConnectOrigin = connectSource?.deviceId === device.id;
           const isPingOrigin = pingSourceId === device.id;
+          const isGuidedTarget = highlightedDeviceId === device.id;
           const primaryIp = getPrimaryIpLabel(device);
 
           return (
             <div
               key={device.id}
               onMouseDown={(e) => handleDeviceMouseDown(e, device)}
+              onMouseEnter={() => setHoveredDeviceId(device.id)}
+              onMouseLeave={() => setHoveredDeviceId(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onSelectDevices([device.id]);
+                onSelectConnection(null);
+                const rect = containerRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                setContextMenu({
+                  x: Math.min(rect.width - 190, Math.max(8, e.clientX - rect.left)),
+                  y: Math.min(rect.height - 260, Math.max(8, e.clientY - rect.top)),
+                  deviceId: device.id,
+                });
+              }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 onDoubleClickDevice(device.id);
@@ -730,11 +823,18 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                 minHeight: NODE_HEIGHT,
               }}
               className={`absolute flex flex-col items-center justify-center p-2 rounded-xl border transition-shadow cursor-pointer ${
-                isSelected || isConnectOrigin || isPingOrigin
+                isGuidedTarget
+                  ? 'bg-[var(--nl-bg-surface)] border-amber-400 ring-2 ring-amber-400/60 shadow-[0_0_24px_rgba(251,191,36,0.35)] animate-pulse'
+                  : isSelected || isConnectOrigin || isPingOrigin
                   ? 'bg-[var(--nl-bg-surface)] border-sky-400 shadow-[0_0_0_2px_rgba(56,189,248,0.28)]'
                   : 'bg-[var(--nl-bg-surface)] border-[var(--nl-border)] hover:border-slate-500'
               } ${!device.powerOn ? 'opacity-55' : ''}`}
             >
+              {isGuidedTarget && highlightedPortHint && (
+                <span className="absolute -top-5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow">
+                  {highlightedPortHint}
+                </span>
+              )}
               <div
                 className={`mb-1 ${
                   !device.powerOn
@@ -748,9 +848,37 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
               >
                 <DeviceIcon type={device.type} className="w-7 h-7" />
               </div>
-              <div className="text-[11px] font-semibold truncate max-w-full px-1">
-                {device.name}
-              </div>
+              {renamingDeviceId === device.id ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (renameDraft.trim() && onRenameDevice) {
+                      onRenameDevice(device.id, renameDraft.trim());
+                    }
+                    setRenamingDeviceId(null);
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="w-full"
+                >
+                  <input
+                    autoFocus
+                    type="text"
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => {
+                      if (renameDraft.trim() && onRenameDevice) {
+                        onRenameDevice(device.id, renameDraft.trim());
+                      }
+                      setRenamingDeviceId(null);
+                    }}
+                    className="w-full px-1 py-0.5 bg-[var(--nl-bg-app)] border border-sky-500 rounded text-[11px] text-center font-semibold focus:outline-none"
+                  />
+                </form>
+              ) : (
+                <div className="text-[11px] font-semibold truncate max-w-full px-1">
+                  {device.name}
+                </div>
+              )}
               <div className="text-[10px] font-mono text-slate-400 truncate max-w-full">
                 {!device.powerOn
                   ? 'Powered Off'
@@ -821,6 +949,156 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
               place it.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="absolute z-40 w-48 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl py-1.5 text-xs"
+        >
+          {contextDevice ? (
+            <>
+              <div className="px-3 py-1 text-[10px] font-semibold text-slate-400 border-b border-[var(--nl-border)] truncate">
+                {contextDevice.name}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onDoubleClickDevice(contextDevice.id);
+                  setContextMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+              >
+                Configure Device
+              </button>
+              {onRenameDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenamingDeviceId(contextDevice.id);
+                    setRenameDraft(contextDevice.name);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Rename Device
+                </button>
+              )}
+              {onStartConnectFromDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartConnectFromDevice(contextDevice.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Connect Cable
+                </button>
+              )}
+              {onToggleDevicePower && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleDevicePower(contextDevice.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  {contextDevice.powerOn ? 'Power Off' : 'Power On'}
+                </button>
+              )}
+              {onCopyDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCopyDevice(contextDevice.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Copy
+                </button>
+              )}
+              {onDuplicateDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDuplicateDevice(contextDevice.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Duplicate
+                </button>
+              )}
+              {onDeleteDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteDevice(contextDevice.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-red-400 hover:bg-red-950/50 border-t border-[var(--nl-border)] mt-1 pt-1.5"
+                >
+                  Delete Device
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {canPaste && onPasteDevices && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPasteDevices();
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Paste Device(s)
+                </button>
+              )}
+              {onFitToScreen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFitToScreen();
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Fit to Screen
+                </button>
+              )}
+              {onToggleGridSnap && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleGridSnap();
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+                >
+                  Grid Snap: {gridSnap ? 'On' : 'Off'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onZoomChange(1);
+                  onPanChange({ x: 0, y: 0 });
+                  setContextMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-sky-600/20 hover:text-sky-400"
+              >
+                Reset Zoom (100%)
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

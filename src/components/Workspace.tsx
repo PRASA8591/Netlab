@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   Cable,
   Check,
   CheckCircle2,
+  Compass,
   Copy,
   Download,
   FilePlus2,
@@ -21,6 +23,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Scan,
   Trash2,
   Undo2,
   Wrench,
@@ -28,6 +31,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { GUIDED_NETWORK_TRACKS, type GuidedStep } from '../engine/guidedSetupEngine';
 import { computeAllRoutingTables } from '../engine/routingEngine';
 import {
   simulateDnsLookup,
@@ -54,12 +58,15 @@ import type {
   PacketHop,
   SimulationLogEntry,
   SimulationMode,
+  TopologyState,
   WorkspaceTool,
 } from '../types/network';
 import { useWorkspaceHistory } from '../workspace/useWorkspaceHistory';
-import { DeviceConfigModal } from './modals/DeviceConfigModal';
+import { DeviceConfigModal, type DesktopAppId } from './modals/DeviceConfigModal';
+import { NetworkTemplatesModal } from './modals/NetworkTemplatesModal';
 import { ConsoleBottomPanel } from './workspace/ConsoleBottomPanel';
 import { DeviceLibrarySidebar } from './workspace/DeviceLibrarySidebar';
+import { GuidedSetupPanel } from './workspace/GuidedSetupPanel';
 import { PropertiesSidebar } from './workspace/PropertiesSidebar';
 import {
   TopologyCanvas,
@@ -139,6 +146,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   const [clipboardDevices, setClipboardDevices] = useState<NetworkDevice[]>([]);
   const [configModalDeviceId, setConfigModalDeviceId] = useState<string | null>(null);
+  const [configModalInitialTab, setConfigModalInitialTab] = useState<string | undefined>(undefined);
+  const [configModalInitialDesktop, setConfigModalInitialDesktop] = useState<DesktopAppId | undefined>(
+    undefined
+  );
+
+  // Templates & Guided Setup state
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [guidedOn, setGuidedOn] = useState(false);
+  const [guidedPaused, setGuidedPaused] = useState(false);
+  const [guidedStepIndex, setGuidedStepIndex] = useState(0);
+  const [guidedBlockedMsg, setGuidedBlockedMsg] = useState<string | null>(null);
 
   // Simulation playback state
   const [simMode, setSimMode] = useState<SimulationMode>(
@@ -874,6 +892,116 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     redo,
   ]);
 
+  const handleFitToScreen = useCallback(() => {
+    if (topology.devices.length === 0) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const minX = Math.min(...topology.devices.map((d) => d.x));
+    const minY = Math.min(...topology.devices.map((d) => d.y));
+    const maxX = Math.max(...topology.devices.map((d) => d.x + 112));
+    const maxY = Math.max(...topology.devices.map((d) => d.y + 76));
+    const boxW = Math.max(200, maxX - minX + 120);
+    const boxH = Math.max(160, maxY - minY + 120);
+    const availW = Math.max(480, window.innerWidth - 620);
+    const availH = Math.max(320, window.innerHeight - 280);
+    const fitZoom = Math.min(1.4, Math.max(0.45, Number(Math.min(availW / boxW, availH / boxH).toFixed(2))));
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    setZoom(fitZoom);
+    setPan({
+      x: Math.round(availW / 2 - centerX * fitZoom),
+      y: Math.round(availH / 2 - centerY * fitZoom),
+    });
+  }, [topology.devices]);
+
+  const handleRenameSingleDevice = useCallback(
+    (deviceId: string, nextName: string) => {
+      commitTopology((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) => (d.id === deviceId ? { ...d, name: nextName } : d)),
+      }));
+      appendLog('info', 'Topology', `Renamed device to "${nextName}".`);
+    },
+    [commitTopology, appendLog]
+  );
+
+  const handleToggleSingleDevicePower = useCallback(
+    (deviceId: string) => {
+      commitTopology((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) => (d.id === deviceId ? { ...d, powerOn: !d.powerOn } : d)),
+      }));
+    },
+    [commitTopology]
+  );
+
+  const openModalForDevice = useCallback(
+    (deviceId: string, initialTab?: string, initialDesktop?: DesktopAppId) => {
+      setConfigModalInitialTab(initialTab);
+      setConfigModalInitialDesktop(initialDesktop);
+      setConfigModalDeviceId(deviceId);
+    },
+    []
+  );
+
+  const guidedTrack = GUIDED_NETWORK_TRACKS[0];
+  const currentGuidedStep: GuidedStep | null = guidedOn
+    ? guidedTrack.steps[guidedStepIndex] || null
+    : null;
+  const guidedTargetDevice =
+    currentGuidedStep && currentGuidedStep.findTargetDevice
+      ? currentGuidedStep.findTargetDevice(topology) || null
+      : null;
+
+  const openGuidedTargetModal = useCallback(
+    (step: GuidedStep) => {
+      const target = step.findTargetDevice ? step.findTargetDevice(topology) : undefined;
+      if (target && step.autoOpenModal) {
+        openModalForDevice(target.id, step.autoOpenModal.tab, step.autoOpenModal.desktopApp);
+      }
+    },
+    [topology, openModalForDevice]
+  );
+
+  const handleGuidedNext = () => {
+    if (!currentGuidedStep) return;
+    const res = currentGuidedStep.validate(topology);
+    if (!res.passed) {
+      setGuidedBlockedMsg(lang === 'si' ? res.feedback.si : res.feedback.en);
+      return;
+    }
+    setGuidedBlockedMsg(null);
+    if (guidedStepIndex + 1 >= guidedTrack.steps.length) {
+      setGuidedOn(false);
+      setGuidedPaused(false);
+      setGuidedStepIndex(0);
+      appendLog('success', 'GuidedSetup', 'Completed Guided Network Setup track.');
+      return;
+    }
+    const nextIdx = guidedStepIndex + 1;
+    setGuidedStepIndex(nextIdx);
+    const nextStep = guidedTrack.steps[nextIdx];
+    if (nextStep?.autoOpenModal) {
+      const target = nextStep.findTargetDevice ? nextStep.findTargetDevice(topology) : undefined;
+      if (target) {
+        openModalForDevice(
+          target.id,
+          nextStep.autoOpenModal.tab,
+          nextStep.autoOpenModal.desktopApp
+        );
+      }
+    }
+  };
+
+  const handleLoadTemplateTopology = (nextTopo: TopologyState, title: string) => {
+    commitTopology(() => nextTopo);
+    setSelectedDeviceIds([]);
+    setSelectedConnectionId(null);
+    appendLog('success', 'Templates', `Loaded learning template "${title}".`);
+  };
+
   const modalDevice = configModalDeviceId
     ? topology.devices.find((d) => d.id === configModalDeviceId) || null
     : null;
@@ -1099,6 +1227,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             </button>
             <button
               type="button"
+              onClick={handleFitToScreen}
+              title="Fit Topology to Screen"
+              className="p-1.5 text-slate-400 hover:text-slate-100 rounded-md"
+              aria-label="Fit to screen"
+            >
+              <Scan className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setZoom(1);
                 setPan({ x: 0, y: 0 });
@@ -1125,8 +1262,40 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Right: Tools, Delete, Export, Save As, Save */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right: Guided Setup, Templates, Tools, Delete, Export, Save As, Save */}
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setGuidedOn((on) => {
+                const next = !on;
+                if (next) {
+                  setGuidedPaused(false);
+                  setGuidedBlockedMsg(null);
+                }
+                return next;
+              });
+            }}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              guidedOn
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] text-sky-400 hover:border-sky-500'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>GUIDED SETUP: {guidedOn ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            title="Load 14 Guided Network Templates"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">Templates</span>
+          </button>
+
           {(selectedDeviceIds.length > 0 || selectedConnectionId) && (
             <button
               type="button"
@@ -1322,6 +1491,31 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </div>
       )}
 
+      {/* Guided Network Setup Mode Panel */}
+      {guidedOn && (
+        <GuidedSetupPanel
+          track={guidedTrack}
+          stepIndex={guidedStepIndex}
+          paused={guidedPaused}
+          topology={topology}
+          lang={lang}
+          blockedMessage={guidedBlockedMsg}
+          onPrev={() => {
+            setGuidedBlockedMsg(null);
+            setGuidedStepIndex((i) => Math.max(0, i - 1));
+          }}
+          onNext={handleGuidedNext}
+          onTogglePause={() => setGuidedPaused((p) => !p)}
+          onStop={() => {
+            setGuidedOn(false);
+            setGuidedPaused(false);
+            setGuidedStepIndex(0);
+            setGuidedBlockedMsg(null);
+          }}
+          onOpenTargetModal={openGuidedTargetModal}
+        />
+      )}
+
       {/* Main 3-Column IDE Body */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
         <div
@@ -1349,17 +1543,52 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             forcedHopIndex={
               simMode === 'simulation' && simPackets.length > 0 ? simIndex : null
             }
+            highlightedDeviceId={guidedOn && !guidedPaused ? guidedTargetDevice?.id || null : null}
+            highlightedPortHint={
+              guidedOn && !guidedPaused ? currentGuidedStep?.portHint || null : null
+            }
+            canPaste={clipboardDevices.length > 0}
+            lang={lang}
             onZoomChange={setZoom}
             onPanChange={setPan}
+            onFitToScreen={handleFitToScreen}
+            onToggleGridSnap={() => setGridSnap((g) => !g)}
             onSelectDevices={setSelectedDeviceIds}
             onSelectConnection={setSelectedConnectionId}
             onDropNewDevice={handleAddDevice}
-            onDoubleClickDevice={(id) => setConfigModalDeviceId(id)}
+            onDoubleClickDevice={(id) => openModalForDevice(id)}
             onMoveDevicesLive={handleMoveDevicesLive}
             onCommitMoveDevices={handleCommitMoveDevices}
             onCreateConnection={handleCreateConnection}
             onConnectionError={(reason) => appendLog('error', 'Link', reason)}
             onPingDevices={handlePingDevices}
+            onRenameDevice={handleRenameSingleDevice}
+            onToggleDevicePower={handleToggleSingleDevicePower}
+            onDuplicateDevice={(id) => {
+              setSelectedDeviceIds([id]);
+              const target = topology.devices.find((d) => d.id === id);
+              if (!target) return;
+              const clones = cloneDeviceList([target], topology.devices);
+              commitTopology((prev) => ({
+                ...prev,
+                devices: [...prev.devices, ...clones],
+              }));
+              setSelectedDeviceIds(clones.map((c) => c.id));
+            }}
+            onCopyDevice={(id) => {
+              const target = topology.devices.find((d) => d.id === id);
+              if (target) {
+                setClipboardDevices(JSON.parse(JSON.stringify([target])));
+                appendLog('info', 'Clipboard', `Copied ${target.name} to clipboard.`);
+              }
+            }}
+            onPasteDevices={handlePasteClipboard}
+            onDeleteDevice={(id) => handleDeleteDevices([id])}
+            onStartConnectFromDevice={(id) => {
+              setSelectedDeviceIds([id]);
+              setActiveTool('connect');
+              setPanMode(false);
+            }}
           />
 
           <ConsoleBottomPanel
@@ -1406,6 +1635,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             connections={topology.connections}
             selectedDeviceIds={selectedDeviceIds}
             selectedConnectionId={selectedConnectionId}
+            lang={lang}
             onUpdateDevice={handleUpdateDevice}
             onUpdateConnection={handleUpdateConnection}
             onDeleteDevices={handleDeleteDevices}
@@ -1413,22 +1643,40 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             onAlignDevices={handleAlignDevices}
             onGroupSelected={handleGroupSelected}
             onDuplicateSelected={handleDuplicateSelected}
-            onOpenConfigModal={(id) => setConfigModalDeviceId(id)}
+            onOpenConfigModal={(id) => openModalForDevice(id)}
           />
         </div>
       </div>
 
       {/* Full Device Configuration Modal */}
       <DeviceConfigModal
-        key={modalDevice?.id || 'none'}
+        key={`${modalDevice?.id || 'none'}_${configModalInitialTab || ''}_${configModalInitialDesktop || ''}`}
         device={modalDevice}
         allDevices={topology.devices}
         connections={topology.connections}
-        onClose={() => setConfigModalDeviceId(null)}
+        lang={lang}
+        initialTab={configModalInitialTab}
+        initialDesktopApp={configModalInitialDesktop}
+        onClose={() => {
+          setConfigModalDeviceId(null);
+          setConfigModalInitialTab(undefined);
+          setConfigModalInitialDesktop(undefined);
+        }}
         onUpdateDevice={handleUpdateDevice}
         onReplaceAllDevices={handleReplaceAllDevices}
         onRunCliCommand={handleExecuteCommand}
         onEmitPacketTrace={emitPacketTrace}
+      />
+
+      {/* 14 Network Templates Modal */}
+      <NetworkTemplatesModal
+        isOpen={templatesModalOpen}
+        hasExistingDevices={topology.devices.length > 0 || topology.connections.length > 0}
+        lang={lang}
+        onClose={() => setTemplatesModalOpen(false)}
+        onLoadTemplate={(topo, tpl) =>
+          handleLoadTemplateTopology(topo, lang === 'si' ? tpl.title.si : tpl.title.en)
+        }
       />
 
       {/* Save As Modal */}

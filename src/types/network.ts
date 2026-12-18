@@ -1,3 +1,7 @@
+import type { CctvTopologyState } from './cctv';
+
+export type ProjectType = 'network' | 'cctv';
+
 export type DeviceCategory = 'end-devices' | 'network-devices' | 'infrastructure' | 'other';
 
 export type DeviceType =
@@ -42,6 +46,7 @@ export interface NetworkInterface {
   macAddress: string;
   ipAddress: string;
   subnetMask: string;
+  ipv6Address?: string;
   adminUp: boolean;
   isL3: boolean;
   dhcpEnabled?: boolean;
@@ -146,6 +151,13 @@ export interface FtpFile {
   content: string;
 }
 
+export interface SharedFolder {
+  id: string;
+  name: string;
+  permission: 'read' | 'read-write';
+  files: FtpFile[];
+}
+
 export interface EmailAccount {
   email: string;
   password: string;
@@ -171,13 +183,19 @@ export interface ServerServicesConfig {
   };
   http: {
     enabled: boolean;
+    httpsEnabled?: boolean;
     port: number;
+    httpsPort?: number;
     sites: HttpSite[];
   };
   ftp: {
     enabled: boolean;
     users: FtpUser[];
     files: FtpFile[];
+  };
+  fileShare?: {
+    enabled: boolean;
+    shares: SharedFolder[];
   };
   email: {
     enabled: boolean;
@@ -246,6 +264,7 @@ export interface NetworkDevice {
   printerConfig?: PrinterConfig;
   macTable: MacTableEntry[];
   arpTable: ArpTableEntry[];
+  localFiles?: FtpFile[];
   groupId?: string;
   notes?: string;
 }
@@ -293,6 +312,7 @@ export interface SimulationSettings {
 export interface NetLabProject {
   id: string;
   projectId?: string;
+  projectType?: ProjectType;
   name: string;
   description: string;
   storageType: 'local' | 'cloud';
@@ -304,6 +324,7 @@ export interface NetLabProject {
   createdAt: number;
   updatedAt: number;
   topology: TopologyState;
+  cctvTopology?: CctvTopologyState;
   simulationSettings?: SimulationSettings;
   schemaVersion: number;
 }
@@ -325,7 +346,9 @@ export type PacketProtocol =
   | 'DHCP'
   | 'DNS'
   | 'HTTP'
+  | 'HTTPS'
   | 'FTP'
+  | 'SMB'
   | 'SMTP'
   | 'POP3'
   | 'NTP'

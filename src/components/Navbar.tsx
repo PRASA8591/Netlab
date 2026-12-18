@@ -1,6 +1,7 @@
 import React from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Camera,
   Globe2,
   GraduationCap,
   LogOut,
@@ -14,9 +15,10 @@ import { UI_TRANSLATIONS } from '../i18n/translations';
 import type { LanguageCode } from '../types/academy';
 
 interface NavbarProps {
-  currentView: 'dashboard' | 'academy' | 'workspace' | 'admin';
-  onNavigate: (view: 'dashboard' | 'academy' | 'workspace' | 'admin') => void;
+  currentView: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin';
+  onNavigate: (view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin') => void;
   hasActiveProject: boolean;
+  activeProjectIsCctv?: boolean;
   user: User | null;
   isAdmin?: boolean;
   isSuperAdmin?: boolean;
@@ -35,6 +37,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentView,
   onNavigate,
   hasActiveProject,
+  activeProjectIsCctv = false,
   user,
   isAdmin = false,
   isSuperAdmin = false,
@@ -95,7 +98,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <span>{t.academy}</span>
         </button>
 
-        {hasActiveProject && (
+        {hasActiveProject && !activeProjectIsCctv && (
           <button
             type="button"
             onClick={() => onNavigate('workspace')}
@@ -108,6 +111,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             {t.simulator}
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => onNavigate('cctv')}
+          className={`py-1 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+            currentView === 'cctv'
+              ? 'border-cyan-500 text-cyan-400'
+              : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] border-transparent'
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5" />
+          <span>{t.cctvLab}</span>
+        </button>
 
         <button
           type="button"

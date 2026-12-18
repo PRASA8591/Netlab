@@ -15,31 +15,63 @@ import {
   Trash2,
   Send,
   RefreshCw,
+  HardDrive,
+  Upload,
+  Download,
+  Lock,
+  AlertTriangle,
+  AlertCircle,
+  CheckCircle2,
+  Calculator,
 } from 'lucide-react';
 import {
   executeIosCliCommand,
   getCliPrompt,
   type CliSessionState,
 } from '../../engine/iosCliEngine';
+import { analyzeInterfaceIpConfig } from '../../engine/ipAssistant';
+import { calculateSubnetDetails } from '../../engine/ipUtils';
 import {
   simulateDhcpRequest,
+  simulateFileShareDownload,
+  simulateFileShareList,
+  simulateFileShareUpload,
+  simulateFtpConnect,
+  simulateFtpDownload,
+  simulateFtpUpload,
   simulateHttpRequest,
   simulatePacketDelivery,
   simulatePrintJob,
 } from '../../engine/simulationEngine';
 import { generateId } from '../../models/deviceFactory';
+import type { LanguageCode } from '../../types/academy';
 import type {
   AclRule,
   NetworkConnection,
   NetworkDevice,
   PacketHop,
+  SharedFolder,
 } from '../../types/network';
 import { DeviceIcon } from '../DeviceIcon';
+
+export type DesktopAppId =
+  | 'home'
+  | 'ip'
+  | 'cmd'
+  | 'browser'
+  | 'email'
+  | 'ftp'
+  | 'fileshare'
+  | 'print'
+  | 'wifi';
 
 interface DeviceConfigModalProps {
   device: NetworkDevice | null;
   allDevices: NetworkDevice[];
   connections: NetworkConnection[];
+  lang?: LanguageCode;
+  initialTab?: string;
+  initialDesktopApp?: DesktopAppId;
   onClose: () => void;
   onUpdateDevice: (updated: NetworkDevice) => void;
   onReplaceAllDevices: (nextDevices: NetworkDevice[]) => void;
@@ -51,6 +83,9 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   device,
   allDevices,
   connections,
+  lang = 'en',
+  initialTab,
+  initialDesktopApp,
   onClose,
   onUpdateDevice,
   onReplaceAllDevices,
@@ -80,10 +115,13 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
     ? 'printer'
     : 'config';
 
-  const [tab, setTab] = useState<string>(defaultTab);
-  const [desktopApp, setDesktopApp] = useState<
-    'home' | 'ip' | 'cmd' | 'browser' | 'email' | 'ftp' | 'print' | 'wifi'
-  >('home');
+  const [tab, setTab] = useState<string>(initialTab || defaultTab);
+  const [desktopApp, setDesktopApp] = useState<DesktopAppId>(initialDesktopApp || 'home');
+
+  // Quick inline subnet calculator state inside IP Config
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcIp, setCalcIp] = useState('192.168.1.10');
+  const [calcMask, setCalcMask] = useState('255.255.255.0');
 
   // Host Command Prompt state
   const [cmdInput, setCmdInput] = useState('');
@@ -99,8 +137,13 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   ]);
 
   // Browser state
-  const [browserUrl, setBrowserUrl] = useState('intranet.prasatek.local');
+  const [browserUrl, setBrowserUrl] = useState('http://intranet.prasatek.local');
+  const [browserProtocolMode, setBrowserProtocolMode] = useState<'auto' | 'http' | 'https'>('auto');
   const [browserResult, setBrowserResult] = useState<{
+    protocol?: 'http' | 'https';
+    statusCode?: number;
+    port?: number;
+    tlsInfo?: string;
     title?: string;
     body?: string;
     resolvedIp?: string;
@@ -122,6 +165,16 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   const [ftpPass, setFtpPass] = useState('netlab');
   const [ftpStatus, setFtpStatus] = useState<string | null>(null);
   const [ftpListedFiles, setFtpListedFiles] = useState<Array<{ name: string; sizeKb: number; content: string }>>([]);
+  const [ftpUploadName, setFtpUploadName] = useState('client-backup.cfg');
+  const [ftpUploadContent, setFtpUploadContent] = useState('hostname Client-Node\n! Saved via NetLab FTP');
+
+  // File Sharing (SMB) client state
+  const [smbServerIp, setSmbServerIp] = useState('192.168.10.50');
+  const [smbStatus, setSmbStatus] = useState<string | null>(null);
+  const [smbShares, setSmbShares] = useState<SharedFolder[]>([]);
+  const [smbActiveShare, setSmbActiveShare] = useState<string>('Public');
+  const [smbUploadName, setSmbUploadName] = useState('team-report.txt');
+  const [smbUploadContent, setSmbUploadContent] = useState('Uploaded from workstation via SMB.');
 
   // Print client state
   const [printTargetIp, setPrintTargetIp] = useState('192.168.10.60');
@@ -132,10 +185,16 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   // DHCP feedback
   const [dhcpMsg, setDhcpMsg] = useState<string | null>(null);
 
-  // Server Service sub-tab
-  const [serviceTab, setServiceTab] = useState<'dhcp' | 'dns' | 'http' | 'ftp' | 'email' | 'ntp'>(
-    'dhcp'
-  );
+  // Server Service sub-tab & drafts
+  const [serviceTab, setServiceTab] = useState<
+    'dhcp' | 'dns' | 'http' | 'ftp' | 'fileshare' | 'email' | 'ntp'
+  >('dhcp');
+  const [newShareName, setNewShareName] = useState('');
+  const [newSharePerm, setNewSharePerm] = useState<'read' | 'read-write'>('read-write');
+  const [newFtpUser, setNewFtpUser] = useState('');
+  const [newFtpPass, setNewFtpPass] = useState('');
+  const [newServerFileName, setNewServerFileName] = useState('');
+  const [newServerFileContent, setNewServerFileContent] = useState('');
 
   // ACL draft
   const [aclAction, setAclAction] = useState<'permit' | 'deny'>('deny');
@@ -194,14 +253,15 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
 
   const handleBrowse = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = simulateHttpRequest(device.id, browserUrl, allDevices, connections);
+    const pref = browserProtocolMode === 'auto' ? undefined : browserProtocolMode;
+    const res = simulateHttpRequest(device.id, browserUrl, allDevices, connections, pref);
     setBrowserResult(res);
     onEmitPacketTrace(
       res.hops,
       res.success,
       res.success
-        ? `HTTP 200 OK from ${res.serverName} (${res.resolvedIp})`
-        : res.error || 'HTTP request failed'
+        ? `${(res.protocol || 'http').toUpperCase()} ${res.statusCode || 200} OK from ${res.serverName} (${res.resolvedIp}:${res.port || 80})`
+        : res.error || 'Web request failed'
     );
   };
 
@@ -236,33 +296,108 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
 
   const handleFtpConnect = (e: React.FormEvent) => {
     e.preventDefault();
-    const delivery = simulatePacketDelivery(device.id, ftpServerIp, allDevices, connections, {
-      protocol: 'FTP',
-      dstPort: 21,
-    });
-    if (!delivery.success || !delivery.targetDevice) {
-      setFtpStatus(`FTP Failed: ${delivery.errorReason}`);
-      setFtpListedFiles([]);
-      onEmitPacketTrace(delivery.hops, false, `FTP Failed: ${delivery.errorReason}`);
-      return;
-    }
-    const ftpSvc = delivery.targetDevice.serverServices?.ftp;
-    if (!ftpSvc?.enabled) {
-      setFtpStatus(`FTP Refused: Service disabled on ${delivery.targetDevice.name}`);
-      setFtpListedFiles([]);
-      return;
-    }
-    const authOk = ftpSvc.users.some(
-      (u) => u.username === ftpUser && u.password === ftpPass
+    const res = simulateFtpConnect(
+      device.id,
+      ftpServerIp,
+      ftpUser,
+      ftpPass,
+      allDevices,
+      connections
     );
-    if (!authOk) {
-      setFtpStatus('530 Login incorrect. Check FTP username/password.');
-      setFtpListedFiles([]);
-      return;
+    setFtpListedFiles(res.files);
+    setFtpStatus(res.message);
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleFtpUploadFile = (fileName: string, content: string) => {
+    const res = simulateFtpUpload(
+      device.id,
+      ftpServerIp,
+      ftpUser,
+      ftpPass,
+      { name: fileName, content },
+      allDevices,
+      connections
+    );
+    setFtpStatus(res.message);
+    if (res.success) {
+      setFtpListedFiles(res.files);
+      onReplaceAllDevices(res.updatedDevices);
     }
-    setFtpListedFiles(ftpSvc.files);
-    setFtpStatus(`230 Logged in to ${delivery.targetDevice.name} (${ftpSvc.files.length} files).`);
-    onEmitPacketTrace(delivery.hops, true, `FTP session authenticated on ${ftpServerIp}`);
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleFtpDownloadFile = (fileName: string) => {
+    const res = simulateFtpDownload(
+      device.id,
+      ftpServerIp,
+      ftpUser,
+      ftpPass,
+      fileName,
+      allDevices,
+      connections
+    );
+    setFtpStatus(res.message);
+    if (res.success) {
+      onReplaceAllDevices(res.updatedDevices);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleSmbConnect = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = simulateFileShareList(device.id, smbServerIp, allDevices, connections);
+    setSmbStatus(res.message);
+    setSmbShares(res.shares);
+    if (res.shares.length > 0 && !res.shares.some((s) => s.name === smbActiveShare)) {
+      setSmbActiveShare(res.shares[0].name);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleSmbUploadFile = (fileName: string, content: string) => {
+    const res = simulateFileShareUpload(
+      device.id,
+      smbServerIp,
+      smbActiveShare,
+      { name: fileName, content },
+      allDevices,
+      connections
+    );
+    setSmbStatus(res.message);
+    if (res.success) {
+      setSmbShares(res.shares);
+      onReplaceAllDevices(res.updatedDevices);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const handleSmbDownloadFile = (shareName: string, fileName: string) => {
+    const res = simulateFileShareDownload(
+      device.id,
+      smbServerIp,
+      shareName,
+      fileName,
+      allDevices,
+      connections
+    );
+    setSmbStatus(res.message);
+    if (res.success) {
+      onReplaceAllDevices(res.updatedDevices);
+    }
+    onEmitPacketTrace(res.hops, res.success, res.message);
+  };
+
+  const exportTextDownload = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleSubmitPrint = (e: React.FormEvent) => {
@@ -378,6 +513,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                     { id: 'browser', label: 'Web Browser', icon: Globe },
                     { id: 'email', label: 'Email Client', icon: Mail },
                     { id: 'ftp', label: 'FTP Client', icon: FolderOpen },
+                    { id: 'fileshare', label: 'File Sharing (SMB)', icon: HardDrive },
                     { id: 'print', label: 'Print Utility', icon: Printer },
                     { id: 'wifi', label: 'PC Wireless', icon: Wifi },
                   ].map((app) => {
@@ -399,65 +535,229 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
 
               {desktopApp === 'ip' && (
                 <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-slate-400">
+                      {lang === 'si'
+                        ? 'IPv4, Subnet Mask, Default Gateway සහ විකල්ප IPv6 වින්‍යාස කරන්න.'
+                        : 'Configure static IPv4/IPv6 or DHCP with live subnet, duplicate, and gateway validation.'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCalcOpen((o) => !o)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-md font-medium"
+                    >
+                      <Calculator className="w-3.5 h-3.5 text-sky-400" />
+                      <span>{calcOpen ? 'Hide Subnet Helper' : 'Quick Subnet Calculator'}</span>
+                    </button>
+                  </div>
+
+                  {calcOpen && (
+                    <div className="p-3.5 bg-[var(--nl-bg-app)] border border-sky-500/40 rounded-lg space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={calcIp}
+                          onChange={(e) => setCalcIp(e.target.value)}
+                          placeholder="IP (e.g. 192.168.10.25)"
+                          className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                        <input
+                          type="text"
+                          value={calcMask}
+                          onChange={(e) => setCalcMask(e.target.value)}
+                          placeholder="Mask or /24"
+                          className="px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                      </div>
+                      {(() => {
+                        try {
+                          const det = calculateSubnetDetails(calcIp, calcMask);
+                          return (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+                              <div className="p-2 rounded bg-[var(--nl-bg-surface)]">
+                                <span className="text-slate-400 block font-sans">Network</span>
+                                <span className="text-sky-400">{det.networkAddress}/{det.cidr}</span>
+                              </div>
+                              <div className="p-2 rounded bg-[var(--nl-bg-surface)]">
+                                <span className="text-slate-400 block font-sans">Broadcast</span>
+                                <span>{det.broadcastAddress}</span>
+                              </div>
+                              <div className="p-2 rounded bg-[var(--nl-bg-surface)]">
+                                <span className="text-slate-400 block font-sans">Usable Range</span>
+                                <span className="text-emerald-400">
+                                  {det.firstUsableHost}–{det.lastUsableHost}
+                                </span>
+                              </div>
+                              <div className="p-2 rounded bg-[var(--nl-bg-surface)]">
+                                <span className="text-slate-400 block font-sans">Hosts</span>
+                                <span>{det.usableHosts}</span>
+                              </div>
+                            </div>
+                          );
+                        } catch (err) {
+                          return (
+                            <p className="text-[11px] text-amber-400">
+                              {err instanceof Error ? err.message : 'Enter valid IPv4 & mask'}
+                            </p>
+                          );
+                        }
+                      })()}
+                    </div>
+                  )}
+
                   {device.interfaces
                     .filter((i) => i.isL3)
-                    .map((iface) => (
-                      <div
-                        key={iface.id}
-                        className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold">
-                            {iface.name} ({iface.medium}) · {iface.macAddress}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRequestDhcp(iface.id)}
-                            className="flex items-center gap-1.5 px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-md"
-                          >
-                            <RefreshCw className="w-3 h-3" />
-                            <span>Request DHCP</span>
-                          </button>
-                        </div>
+                    .map((iface) => {
+                      const analysis = analyzeInterfaceIpConfig(
+                        device,
+                        iface,
+                        allDevices,
+                        connections
+                      );
+                      return (
+                        <div
+                          key={iface.id}
+                          className="p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono font-semibold">
+                              {iface.name} ({iface.medium}) · {iface.macAddress}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDhcp(iface.id)}
+                              className="flex items-center gap-1.5 px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-md"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>Request DHCP</span>
+                            </button>
+                          </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-slate-400 mb-1">IPv4 Address</label>
-                            <input
-                              type="text"
-                              value={iface.ipAddress}
-                              onChange={(e) =>
-                                onUpdateDevice({
-                                  ...device,
-                                  interfaces: device.interfaces.map((x) =>
-                                    x.id === iface.id
-                                      ? { ...x, ipAddress: e.target.value, dhcpEnabled: false }
-                                      : x
-                                  ),
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
-                            />
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-slate-400 mb-1">IPv4 Address</label>
+                              <input
+                                type="text"
+                                value={iface.ipAddress}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((x) =>
+                                      x.id === iface.id
+                                        ? { ...x, ipAddress: e.target.value, dhcpEnabled: false }
+                                        : x
+                                    ),
+                                  })
+                                }
+                                placeholder="e.g. 192.168.1.10"
+                                className={`w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border rounded font-mono ${
+                                  analysis.validIp ? 'border-[var(--nl-border)]' : 'border-red-500'
+                                }`}
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-slate-400 mb-1">Subnet Mask</label>
+                              <input
+                                type="text"
+                                value={iface.subnetMask}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((x) =>
+                                      x.id === iface.id ? { ...x, subnetMask: e.target.value } : x
+                                    ),
+                                  })
+                                }
+                                placeholder="255.255.255.0"
+                                className={`w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border rounded font-mono ${
+                                  analysis.validMask ? 'border-[var(--nl-border)]' : 'border-red-500'
+                                }`}
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-slate-400 mb-1">
+                                IPv6 Address (Optional)
+                              </label>
+                              <input
+                                type="text"
+                                value={iface.ipv6Address || ''}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((x) =>
+                                      x.id === iface.id ? { ...x, ipv6Address: e.target.value } : x
+                                    ),
+                                  })
+                                }
+                                placeholder="2001:db8:1::10/64"
+                                className={`w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border rounded font-mono ${
+                                  analysis.validIpv6 ? 'border-[var(--nl-border)]' : 'border-red-500'
+                                }`}
+                              />
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-slate-400 mb-1">Subnet Mask</label>
-                            <input
-                              type="text"
-                              value={iface.subnetMask}
-                              onChange={(e) =>
-                                onUpdateDevice({
-                                  ...device,
-                                  interfaces: device.interfaces.map((x) =>
-                                    x.id === iface.id ? { ...x, subnetMask: e.target.value } : x
-                                  ),
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
-                            />
-                          </div>
+
+                          {/* Live IP Assistant Feedback */}
+                          {analysis.subnet && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 font-mono text-[11px]">
+                              <div className="px-2.5 py-1.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]">
+                                <span className="text-slate-400 block font-sans">Network ID</span>
+                                <span className="text-sky-400">
+                                  {analysis.subnet.networkAddress}/{analysis.subnet.cidr}
+                                </span>
+                              </div>
+                              <div className="px-2.5 py-1.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]">
+                                <span className="text-slate-400 block font-sans">Broadcast</span>
+                                <span>{analysis.subnet.broadcastAddress}</span>
+                              </div>
+                              <div className="px-2.5 py-1.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]">
+                                <span className="text-slate-400 block font-sans">Usable Range</span>
+                                <span>
+                                  {analysis.subnet.firstUsableHost}–{analysis.subnet.lastUsableHost}
+                                </span>
+                              </div>
+                              <div className="px-2.5 py-1.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]">
+                                <span className="text-slate-400 block font-sans">Usable Hosts</span>
+                                <span>{analysis.subnet.usableHosts}</span>
+                              </div>
+                            </div>
+                          )}
+
+                          {analysis.diagnostics.length > 0 && (
+                            <div className="space-y-1.5">
+                              {analysis.diagnostics.map((d) => (
+                                <div
+                                  key={d.id}
+                                  className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] ${
+                                    d.severity === 'error'
+                                      ? 'bg-red-500/10 border-red-500/35 text-red-300'
+                                      : d.severity === 'warning'
+                                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-300'
+                                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  }`}
+                                >
+                                  {d.severity === 'error' ? (
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  ) : d.severity === 'warning' ? (
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  )}
+                                  <div>
+                                    <div className="font-semibold">
+                                      {lang === 'si' ? d.messageSi : d.messageEn}
+                                    </div>
+                                    <div className="opacity-85 mt-0.5">
+                                      {lang === 'si' ? d.whySi : d.whyEn}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
                     <div>
@@ -468,6 +768,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                         onChange={(e) =>
                           onUpdateDevice({ ...device, defaultGateway: e.target.value })
                         }
+                        placeholder="e.g. 192.168.1.1"
                         className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
                       />
                     </div>
@@ -525,13 +826,25 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
 
               {desktopApp === 'browser' && (
                 <div className="space-y-3">
-                  <form onSubmit={handleBrowse} className="flex gap-2">
+                  <form onSubmit={handleBrowse} className="flex flex-wrap gap-2">
+                    <select
+                      value={browserProtocolMode}
+                      onChange={(e) =>
+                        setBrowserProtocolMode(e.target.value as 'auto' | 'http' | 'https')
+                      }
+                      className="px-2.5 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg font-mono"
+                      aria-label="Browser protocol"
+                    >
+                      <option value="auto">Auto (URL)</option>
+                      <option value="http">HTTP :80</option>
+                      <option value="https">HTTPS :443</option>
+                    </select>
                     <input
                       type="text"
                       value={browserUrl}
                       onChange={(e) => setBrowserUrl(e.target.value)}
-                      placeholder="http://intranet.prasatek.local or 192.168.10.50"
-                      className="flex-1 px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg font-mono"
+                      placeholder="https://intranet.prasatek.local or http://192.168.10.50"
+                      className="flex-1 min-w-52 px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg font-mono"
                     />
                     <button
                       type="submit"
@@ -543,18 +856,34 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                   <div className="min-h-48 p-5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
                     {!browserResult ? (
                       <p className="text-slate-400">
-                        Enter a server IPv4 address or DNS hostname to send an HTTP GET request
-                        through the simulated network.
+                        Enter a server IPv4 address or DNS hostname with http:// or https:// to
+                        send a simulated TCP/80 HTTP or TLS TCP/443 HTTPS request through the
+                        network topology.
                       </p>
                     ) : browserResult.error ? (
                       <div className="text-red-400 space-y-1">
-                        <div className="font-semibold">Unable to Load Page</div>
+                        <div className="font-semibold">
+                          Unable to Load Page ({browserResult.statusCode || 'ERR'}) ·{' '}
+                          {(browserResult.protocol || 'http').toUpperCase()} Port{' '}
+                          {browserResult.port || 80}
+                        </div>
                         <div>{browserResult.error}</div>
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        <div className="text-[11px] font-mono text-emerald-400">
-                          200 OK · {browserResult.serverName} ({browserResult.resolvedIp})
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-emerald-400">
+                          <span>
+                            {browserResult.statusCode || 200} OK ·{' '}
+                            {(browserResult.protocol || 'http').toUpperCase()} ·{' '}
+                            {browserResult.serverName} ({browserResult.resolvedIp}:
+                            {browserResult.port || 80})
+                          </span>
+                          {browserResult.tlsInfo && (
+                            <span className="inline-flex items-center gap-1 text-sky-400">
+                              <Lock className="w-3 h-3" />
+                              <span>{browserResult.tlsInfo}</span>
+                            </span>
+                          )}
                         </div>
                         <h3 className="text-base font-semibold">{browserResult.title}</h3>
                         <p className="text-sm text-slate-300 leading-relaxed">
@@ -644,13 +973,13 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
               )}
 
               {desktopApp === 'ftp' && (
-                <div className="space-y-3">
-                  <form onSubmit={handleFtpConnect} className="grid grid-cols-4 gap-2">
+                <div className="space-y-4">
+                  <form onSubmit={handleFtpConnect} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                     <input
                       type="text"
                       value={ftpServerIp}
                       onChange={(e) => setFtpServerIp(e.target.value)}
-                      placeholder="FTP Server IP"
+                      placeholder="FTP Server IP or Host"
                       className="px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
                     />
                     <input
@@ -669,25 +998,230 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 bg-sky-600 text-white rounded font-medium"
+                      className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-medium"
                     >
                       Connect FTP
                     </button>
                   </form>
                   {ftpStatus && <p className="font-mono text-sky-400">{ftpStatus}</p>}
-                  {ftpListedFiles.length > 0 && (
-                    <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)]">
-                      {ftpListedFiles.map((f, idx) => (
-                        <div key={idx} className="p-3 bg-[var(--nl-bg-app)] space-y-1">
-                          <div className="flex justify-between font-mono font-semibold">
-                            <span>{f.name}</span>
-                            <span className="text-slate-400">{f.sizeKb} KB</span>
-                          </div>
-                          <pre className="text-[11px] text-slate-400 whitespace-pre-wrap">
-                            {f.content}
-                          </pre>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Remote FTP Server Files */}
+                    <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2.5">
+                      <h4 className="font-semibold">Remote FTP Server Directory</h4>
+                      {ftpListedFiles.length === 0 ? (
+                        <p className="text-slate-400">
+                          Connect to an active FTP server to list and download remote files.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-60 overflow-y-auto">
+                          {ftpListedFiles.map((f, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 font-mono font-semibold">
+                                <span className="truncate">{f.name}</span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-slate-400">{f.sizeKb} KB</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFtpDownloadFile(f.name)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-sans text-[11px]"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Get</span>
+                                  </button>
+                                </div>
+                              </div>
+                              <pre className="text-[11px] text-slate-400 whitespace-pre-wrap max-h-20 overflow-y-auto">
+                                {f.content}
+                              </pre>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
+                    </div>
+
+                    {/* Local Host Files & Upload Composer */}
+                    <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-3">
+                      <h4 className="font-semibold">
+                        Local Client Files ({(device.localFiles || []).length})
+                      </h4>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        {(device.localFiles || []).map((lf) => (
+                          <div
+                            key={lf.id}
+                            className="p-2 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded flex items-center justify-between gap-2 font-mono"
+                          >
+                            <span className="truncate">
+                              {lf.name} ({lf.sizeKb} KB)
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleFtpUploadFile(lf.name, lf.content)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-sans text-[11px]"
+                              >
+                                <Upload className="w-3 h-3" />
+                                <span>Put</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => exportTextDownload(lf.name, lf.content)}
+                                className="px-1.5 py-0.5 border border-[var(--nl-border)] rounded font-sans text-[11px]"
+                                title="Save copy to disk"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="pt-2 border-t border-[var(--nl-border)] space-y-2">
+                        <div className="font-semibold text-[11px] text-slate-300">
+                          Upload New File to FTP Server
+                        </div>
+                        <input
+                          type="text"
+                          value={ftpUploadName}
+                          onChange={(e) => setFtpUploadName(e.target.value)}
+                          placeholder="Filename (e.g. backup.cfg)"
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                        <textarea
+                          rows={2}
+                          value={ftpUploadContent}
+                          onChange={(e) => setFtpUploadContent(e.target.value)}
+                          className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleFtpUploadFile(ftpUploadName, ftpUploadContent)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded font-medium"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>Upload (STOR)</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {desktopApp === 'fileshare' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleSmbConnect} className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={smbServerIp}
+                      onChange={(e) => setSmbServerIp(e.target.value)}
+                      placeholder="File Server IP or hostname (e.g. 192.168.10.50)"
+                      className="flex-1 min-w-52 px-3 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-medium"
+                    >
+                      Connect Share (SMB/445)
+                    </button>
+                  </form>
+                  {smbStatus && <p className="font-mono text-sky-400">{smbStatus}</p>}
+
+                  {smbShares.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {smbShares.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => setSmbActiveShare(s.name)}
+                              className={`px-2.5 py-1 rounded font-mono text-[11px] border ${
+                                smbActiveShare === s.name
+                                  ? 'bg-sky-600 text-white border-sky-500'
+                                  : 'bg-[var(--nl-bg-surface)] border-[var(--nl-border)] text-slate-300'
+                              }`}
+                            >
+                              \\{s.name} ({s.permission === 'read' ? 'RO' : 'RW'})
+                            </button>
+                          ))}
+                        </div>
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                          {(smbShares.find((s) => s.name === smbActiveShare)?.files || []).map(
+                            (f) => (
+                              <div
+                                key={f.id}
+                                className="p-2.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2 font-mono font-semibold">
+                                  <span className="truncate">{f.name}</span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-slate-400">{f.sizeKb} KB</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSmbDownloadFile(smbActiveShare, f.name)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-sans text-[11px]"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Copy Local</span>
+                                    </button>
+                                  </div>
+                                </div>
+                                <pre className="text-[11px] text-slate-400 whitespace-pre-wrap">
+                                  {f.content}
+                                </pre>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2.5">
+                        <h4 className="font-semibold">Upload to \\{smbActiveShare}</h4>
+                        <input
+                          type="text"
+                          value={smbUploadName}
+                          onChange={(e) => setSmbUploadName(e.target.value)}
+                          placeholder="Filename"
+                          className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                        <textarea
+                          rows={3}
+                          value={smbUploadContent}
+                          onChange={(e) => setSmbUploadContent(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSmbUploadFile(smbUploadName, smbUploadContent)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-medium"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>Upload to Share</span>
+                          </button>
+                        </div>
+                        {(device.localFiles || []).length > 0 && (
+                          <div className="pt-2 border-t border-[var(--nl-border)] space-y-1">
+                            <div className="text-[11px] text-slate-400">
+                              Quick push from local host files:
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(device.localFiles || []).map((lf) => (
+                                <button
+                                  key={lf.id}
+                                  type="button"
+                                  onClick={() => handleSmbUploadFile(lf.name, lf.content)}
+                                  className="px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-sky-500 rounded font-mono text-[11px]"
+                                >
+                                  ↑ {lf.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -834,68 +1368,119 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
               <div className="space-y-2">
                 <h4 className="font-semibold">Interfaces ({device.interfaces.length})</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {device.interfaces.map((iface) => (
-                    <div
-                      key={iface.id}
-                      className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-semibold">
-                          {iface.name} · {iface.medium}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateDevice({
-                              ...device,
-                              interfaces: device.interfaces.map((i) =>
-                                i.id === iface.id ? { ...i, adminUp: !i.adminUp } : i
-                              ),
-                            })
-                          }
-                          className={`px-2 py-0.5 rounded text-[11px] ${
-                            iface.adminUp
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-red-500/20 text-red-300'
-                          }`}
-                        >
-                          {iface.adminUp ? 'Up' : 'Shutdown'}
-                        </button>
-                      </div>
-                      {iface.isL3 && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={iface.ipAddress}
-                            onChange={(e) =>
+                  {device.interfaces.map((iface) => {
+                    const analysis = iface.isL3
+                      ? analyzeInterfaceIpConfig(device, iface, allDevices, connections)
+                      : null;
+                    return (
+                      <div
+                        key={iface.id}
+                        className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold">
+                            {iface.name} · {iface.medium}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
                               onUpdateDevice({
                                 ...device,
                                 interfaces: device.interfaces.map((i) =>
-                                  i.id === iface.id ? { ...i, ipAddress: e.target.value } : i
+                                  i.id === iface.id ? { ...i, adminUp: !i.adminUp } : i
                                 ),
                               })
                             }
-                            placeholder="IPv4"
-                            className="px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
-                          />
-                          <input
-                            type="text"
-                            value={iface.subnetMask}
-                            onChange={(e) =>
-                              onUpdateDevice({
-                                ...device,
-                                interfaces: device.interfaces.map((i) =>
-                                  i.id === iface.id ? { ...i, subnetMask: e.target.value } : i
-                                ),
-                              })
-                            }
-                            placeholder="Mask"
-                            className="px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
-                          />
+                            className={`px-2 py-0.5 rounded text-[11px] ${
+                              iface.adminUp
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-red-500/20 text-red-300'
+                            }`}
+                          >
+                            {iface.adminUp ? 'Up' : 'Shutdown'}
+                          </button>
                         </div>
-                      )}
-                    </div>
-                  ))}
+                        {iface.isL3 && (
+                          <div className="space-y-1.5">
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={iface.ipAddress}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((i) =>
+                                      i.id === iface.id ? { ...i, ipAddress: e.target.value } : i
+                                    ),
+                                  })
+                                }
+                                placeholder="IPv4"
+                                className={`px-2 py-1 bg-[var(--nl-bg-surface)] border rounded font-mono ${
+                                  analysis && !analysis.validIp
+                                    ? 'border-red-500'
+                                    : 'border-[var(--nl-border)]'
+                                }`}
+                              />
+                              <input
+                                type="text"
+                                value={iface.subnetMask}
+                                onChange={(e) =>
+                                  onUpdateDevice({
+                                    ...device,
+                                    interfaces: device.interfaces.map((i) =>
+                                      i.id === iface.id ? { ...i, subnetMask: e.target.value } : i
+                                    ),
+                                  })
+                                }
+                                placeholder="Mask"
+                                className={`px-2 py-1 bg-[var(--nl-bg-surface)] border rounded font-mono ${
+                                  analysis && !analysis.validMask
+                                    ? 'border-red-500'
+                                    : 'border-[var(--nl-border)]'
+                                }`}
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={iface.ipv6Address || ''}
+                              onChange={(e) =>
+                                onUpdateDevice({
+                                  ...device,
+                                  interfaces: device.interfaces.map((i) =>
+                                    i.id === iface.id ? { ...i, ipv6Address: e.target.value } : i
+                                  ),
+                                })
+                              }
+                              placeholder="Optional IPv6 (e.g. 2001:db8::1/64)"
+                              className={`w-full px-2 py-1 bg-[var(--nl-bg-surface)] border rounded font-mono text-[11px] ${
+                                analysis && !analysis.validIpv6
+                                  ? 'border-red-500'
+                                  : 'border-[var(--nl-border)]'
+                              }`}
+                            />
+                            {analysis && analysis.diagnostics.length > 0 && (
+                              <div className="text-[11px] space-y-0.5">
+                                {analysis.diagnostics.map((d) => (
+                                  <div
+                                    key={d.id}
+                                    className={
+                                      d.severity === 'error'
+                                        ? 'text-red-400'
+                                        : d.severity === 'warning'
+                                        ? 'text-amber-400'
+                                        : 'text-emerald-400'
+                                    }
+                                  >
+                                    {lang === 'si' ? d.messageSi : d.messageEn}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -1209,7 +1794,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
           {tab === 'services' && device.serverServices && (
             <div className="space-y-4">
               <div className="flex items-center gap-1.5 flex-wrap pb-2 border-b border-[var(--nl-border)]">
-                {(['dhcp', 'dns', 'http', 'ftp', 'email', 'ntp'] as const).map((svc) => (
+                {(['dhcp', 'dns', 'http', 'ftp', 'fileshare', 'email', 'ntp'] as const).map((svc) => (
                   <button
                     key={svc}
                     type="button"
@@ -1220,7 +1805,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                         : 'bg-[var(--nl-bg-app)] text-slate-400'
                     }`}
                   >
-                    {svc}
+                    {svc === 'fileshare' ? 'File Share' : svc}
                   </button>
                 ))}
               </div>
@@ -1501,30 +2086,98 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
 
               {serviceTab === 'http' && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">HTTP Web Server</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateDevice({
-                          ...device,
-                          serverServices: {
-                            ...device.serverServices!,
-                            http: {
-                              ...device.serverServices!.http,
-                              enabled: !device.serverServices!.http.enabled,
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">HTTP &amp; HTTPS Web Server</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                enabled: !device.serverServices!.http.enabled,
+                              },
                             },
-                          },
-                        })
-                      }
-                      className={`px-3 py-1 rounded ${
-                        device.serverServices.http.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-slate-800 text-slate-300'
-                      }`}
-                    >
-                      {device.serverServices.http.enabled ? 'HTTP Enabled' : 'Disabled'}
-                    </button>
+                          })
+                        }
+                        className={`px-3 py-1 rounded ${
+                          device.serverServices.http.enabled
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {device.serverServices.http.enabled ? 'HTTP (80) On' : 'HTTP Off'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                httpsEnabled: device.serverServices!.http.httpsEnabled === false,
+                              },
+                            },
+                          })
+                        }
+                        className={`px-3 py-1 rounded ${
+                          device.serverServices.http.httpsEnabled !== false
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {device.serverServices.http.httpsEnabled !== false
+                          ? 'HTTPS TLS (443) On'
+                          : 'HTTPS Off'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">HTTP TCP Port</label>
+                      <input
+                        type="number"
+                        value={device.serverServices.http.port || 80}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                port: Number(e.target.value) || 80,
+                              },
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">HTTPS TLS Port</label>
+                      <input
+                        type="number"
+                        value={device.serverServices.http.httpsPort || 443}
+                        onChange={(e) =>
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              http: {
+                                ...device.serverServices!.http,
+                                httpsPort: Number(e.target.value) || 443,
+                              },
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                    </div>
                   </div>
                   {device.serverServices.http.sites.map((site) => (
                     <div
@@ -1575,10 +2228,10 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
               )}
 
               {serviceTab === 'ftp' && (
-                <div className="space-y-2">
+                <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
-                      FTP Service (Default user: admin / netlab)
+                      FTP Service (Default: admin / netlab)
                     </span>
                     <button
                       type="button"
@@ -1603,11 +2256,283 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       {device.serverServices.ftp.enabled ? 'Enabled' : 'Disabled'}
                     </button>
                   </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2">
+                      <div className="font-semibold text-[11px]">FTP Accounts</div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={newFtpUser}
+                          onChange={(e) => setNewFtpUser(e.target.value)}
+                          placeholder="Username"
+                          className="flex-1 px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                        />
+                        <input
+                          type="text"
+                          value={newFtpPass}
+                          onChange={(e) => setNewFtpPass(e.target.value)}
+                          placeholder="Password"
+                          className="flex-1 px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newFtpUser.trim()) return;
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                ftp: {
+                                  ...device.serverServices!.ftp,
+                                  users: [
+                                    ...device.serverServices!.ftp.users,
+                                    { username: newFtpUser.trim(), password: newFtpPass },
+                                  ],
+                                },
+                              },
+                            });
+                            setNewFtpUser('');
+                            setNewFtpPass('');
+                          }}
+                          className="px-2.5 py-1 bg-sky-600 text-white rounded"
+                        >
+                          Add
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {device.serverServices.ftp.users.map((u, idx) => (
+                          <div
+                            key={`${u.username}_${idx}`}
+                            className="flex items-center justify-between px-2 py-1 bg-[var(--nl-bg-surface)] rounded font-mono text-[11px]"
+                          >
+                            <span>{u.username}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateDevice({
+                                  ...device,
+                                  serverServices: {
+                                    ...device.serverServices!,
+                                    ftp: {
+                                      ...device.serverServices!.ftp,
+                                      users: device.serverServices!.ftp.users.filter(
+                                        (_, i) => i !== idx
+                                      ),
+                                    },
+                                  },
+                                })
+                              }
+                              className="text-slate-400 hover:text-red-400"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2">
+                      <div className="font-semibold text-[11px]">Add File to FTP Root</div>
+                      <input
+                        type="text"
+                        value={newServerFileName}
+                        onChange={(e) => setNewServerFileName(e.target.value)}
+                        placeholder="filename.cfg"
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                      <textarea
+                        rows={2}
+                        value={newServerFileContent}
+                        onChange={(e) => setNewServerFileContent(e.target.value)}
+                        placeholder="File contents..."
+                        className="w-full px-2 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newServerFileName.trim()) return;
+                          onUpdateDevice({
+                            ...device,
+                            serverServices: {
+                              ...device.serverServices!,
+                              ftp: {
+                                ...device.serverServices!.ftp,
+                                files: [
+                                  {
+                                    id: generateId('ftpfile'),
+                                    name: newServerFileName.trim(),
+                                    sizeKb: Math.max(1, Math.ceil(newServerFileContent.length / 64) + 1),
+                                    content: newServerFileContent || 'FTP server file',
+                                  },
+                                  ...device.serverServices!.ftp.files,
+                                ],
+                              },
+                            },
+                          });
+                          setNewServerFileName('');
+                          setNewServerFileContent('');
+                        }}
+                        className="px-2.5 py-1 bg-sky-600 text-white rounded"
+                      >
+                        Add FTP File
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="border border-[var(--nl-border)] rounded-lg divide-y divide-[var(--nl-border)]">
                     {device.serverServices.ftp.files.map((f) => (
-                      <div key={f.id} className="p-2.5 bg-[var(--nl-bg-app)] flex justify-between">
-                        <span className="font-mono">{f.name}</span>
-                        <span className="text-slate-400">{f.sizeKb} KB</span>
+                      <div key={f.id} className="p-2.5 bg-[var(--nl-bg-app)] flex justify-between items-center">
+                        <span className="font-mono">{f.name} ({f.sizeKb} KB)</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDevice({
+                              ...device,
+                              serverServices: {
+                                ...device.serverServices!,
+                                ftp: {
+                                  ...device.serverServices!.ftp,
+                                  files: device.serverServices!.ftp.files.filter(
+                                    (x) => x.id !== f.id
+                                  ),
+                                },
+                              },
+                            })
+                          }
+                          className="text-slate-400 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {serviceTab === 'fileshare' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">SMB File Sharing Service (TCP/445)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const current = device.serverServices!.fileShare || {
+                          enabled: true,
+                          shares: [],
+                        };
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            fileShare: {
+                              ...current,
+                              enabled: !current.enabled,
+                            },
+                          },
+                        });
+                      }}
+                      className={`px-3 py-1 rounded ${
+                        device.serverServices.fileShare?.enabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {device.serverServices.fileShare?.enabled ? 'SMB Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newShareName}
+                      onChange={(e) => setNewShareName(e.target.value)}
+                      placeholder="New shared folder name (e.g. Finance)"
+                      className="flex-1 px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded font-mono"
+                    />
+                    <select
+                      value={newSharePerm}
+                      onChange={(e) => setNewSharePerm(e.target.value as 'read' | 'read-write')}
+                      className="px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded"
+                    >
+                      <option value="read-write">Read / Write</option>
+                      <option value="read">Read-Only</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newShareName.trim()) return;
+                        const current = device.serverServices!.fileShare || {
+                          enabled: true,
+                          shares: [],
+                        };
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            fileShare: {
+                              ...current,
+                              shares: [
+                                ...current.shares,
+                                {
+                                  id: generateId('share'),
+                                  name: newShareName.trim(),
+                                  permission: newSharePerm,
+                                  files: [],
+                                },
+                              ],
+                            },
+                          },
+                        });
+                        setNewShareName('');
+                      }}
+                      className="px-3 py-1.5 bg-sky-600 text-white rounded"
+                    >
+                      Add Share
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {(device.serverServices.fileShare?.shares || []).map((sh) => (
+                      <div
+                        key={sh.id}
+                        className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold">\\{sh.name}</span>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={sh.permission}
+                              onChange={(e) => {
+                                const current = device.serverServices!.fileShare!;
+                                onUpdateDevice({
+                                  ...device,
+                                  serverServices: {
+                                    ...device.serverServices!,
+                                    fileShare: {
+                                      ...current,
+                                      shares: current.shares.map((item) =>
+                                        item.id === sh.id
+                                          ? {
+                                              ...item,
+                                              permission: e.target.value as 'read' | 'read-write',
+                                            }
+                                          : item
+                                      ),
+                                    },
+                                  },
+                                });
+                              }}
+                              className="px-2 py-0.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded text-[11px]"
+                            >
+                              <option value="read-write">Read / Write</option>
+                              <option value="read">Read-Only</option>
+                            </select>
+                            <span className="text-[11px] text-slate-400">
+                              {sh.files.length} file(s)
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     ))}
                   </div>

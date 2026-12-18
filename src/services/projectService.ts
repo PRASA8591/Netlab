@@ -18,12 +18,14 @@ import {
   createDefaultServerServices,
   generateId,
 } from '../models/deviceFactory';
+import type { CctvTopologyState } from '../types/cctv';
 import type { LanguageCode } from '../types/academy';
 import type {
   NetLabProject,
   NetworkDevice,
   ProjectRevision,
   ProjectShareEntry,
+  ProjectType,
   TopologyState,
 } from '../types/network';
 import {
@@ -65,8 +67,21 @@ export function normalizeTopology(topology: TopologyState): TopologyState {
       })),
     };
 
-    if (normalized.type === 'server' && !normalized.serverServices) {
-      normalized.serverServices = createDefaultServerServices();
+    if (normalized.type === 'server') {
+      const defaults = createDefaultServerServices();
+      if (!normalized.serverServices) {
+        normalized.serverServices = defaults;
+      } else {
+        normalized.serverServices = {
+          ...normalized.serverServices,
+          http: {
+            ...normalized.serverServices.http,
+            httpsEnabled: normalized.serverServices.http.httpsEnabled ?? true,
+            httpsPort: normalized.serverServices.http.httpsPort ?? 443,
+          },
+          fileShare: normalized.serverServices.fileShare || defaults.fileShare,
+        };
+      }
     }
     if (
       (normalized.type === 'printer' || normalized.type === 'network-printer') &&
@@ -98,8 +113,20 @@ export function normalizeTopology(topology: TopologyState): TopologyState {
   };
 }
 
+export function normalizeCctvTopology(cctv?: CctvTopologyState): CctvTopologyState {
+  if (!cctv) {
+    return { systemMode: 'ip', devices: [], connections: [] };
+  }
+  return {
+    systemMode: cctv.systemMode || 'ip',
+    devices: Array.isArray(cctv.devices) ? cctv.devices : [],
+    connections: Array.isArray(cctv.connections) ? cctv.connections : [],
+  };
+}
+
 export function normalizeProject(project: NetLabProject): NetLabProject {
   const id = project.id || project.projectId || generateId('proj');
+  const projectType: ProjectType = project.projectType === 'cctv' ? 'cctv' : 'network';
   const topology = normalizeTopology(
     project.topology || {
       devices: (project as unknown as { devices?: NetworkDevice[] }).devices || [],
@@ -107,14 +134,20 @@ export function normalizeProject(project: NetLabProject): NetLabProject {
       groups: [],
     }
   );
+  const cctvTopology =
+    projectType === 'cctv' || project.cctvTopology
+      ? normalizeCctvTopology(project.cctvTopology)
+      : undefined;
 
   return {
     ...project,
     id,
     projectId: id,
+    projectType,
     createdAt: timestampToMillis(project.createdAt, Date.now()),
     updatedAt: timestampToMillis(project.updatedAt, Date.now()),
     topology,
+    ...(cctvTopology ? { cctvTopology } : {}),
     simulationSettings: project.simulationSettings || {
       mode: 'realtime',
       speed: 1,
@@ -189,12 +222,17 @@ function writeGuestProjects(projects: NetLabProject[]): void {
 }
 
 function appendRevision(project: NetLabProject, summary: string): ProjectRevision[] {
+  const isCctv = project.projectType === 'cctv' && project.cctvTopology;
   const rev: ProjectRevision = {
     id: generateId('rev'),
     timestamp: Date.now(),
     summary,
-    deviceCount: project.topology.devices.length,
-    connectionCount: project.topology.connections.length,
+    deviceCount: isCctv
+      ? project.cctvTopology!.devices.length
+      : project.topology.devices.length,
+    connectionCount: isCctv
+      ? project.cctvTopology!.connections.length
+      : project.topology.connections.length,
   };
   return [rev, ...(project.revisions || [])].slice(0, 20);
 }
@@ -229,11 +267,15 @@ export function deleteGuestProject(projectId: string): void {
   clearAutoSaveDraft(projectId);
 }
 
-export function saveAutoSaveDraft(projectId: string, topology: TopologyState): void {
+export function saveAutoSaveDraft(
+  projectId: string,
+  topology: TopologyState,
+  cctvTopology?: CctvTopologyState
+): void {
   try {
     localStorage.setItem(
       `${AUTOSAVE_PREFIX}${projectId}`,
-      JSON.stringify({ updatedAt: Date.now(), topology })
+      JSON.stringify({ updatedAt: Date.now(), topology, cctvTopology })
     );
   } catch {
     // Ignore storage quota errors during background autosave
@@ -242,7 +284,7 @@ export function saveAutoSaveDraft(projectId: string, topology: TopologyState): v
 
 export function loadAutoSaveDraft(
   projectId: string
-): { updatedAt: number; topology: TopologyState } | null {
+): { updatedAt: number; topology: TopologyState; cctvTopology?: CctvTopologyState } | null {
   try {
     const raw = localStorage.getItem(`${AUTOSAVE_PREFIX}${projectId}`);
     if (!raw) return null;
@@ -251,6 +293,9 @@ export function loadAutoSaveDraft(
     return {
       updatedAt: parsed.updatedAt || 0,
       topology: normalizeTopology(parsed.topology),
+      cctvTopology: parsed.cctvTopology
+        ? normalizeCctvTopology(parsed.cctvTopology)
+        : undefined,
     };
   } catch {
     return null;
@@ -654,14 +699,24 @@ export function createNewProject(
   topology: TopologyState,
   storageType: 'local' | 'cloud',
   ownerId?: string,
-  ownerEmail?: string
+  ownerEmail?: string,
+  projectType: ProjectType = 'network',
+  cctvTopology?: CctvTopologyState
 ): NetLabProject {
   const now = Date.now();
   const id = generateId('proj');
+  const devCount =
+    projectType === 'cctv' && cctvTopology ? cctvTopology.devices.length : topology.devices.length;
+  const connCount =
+    projectType === 'cctv' && cctvTopology
+      ? cctvTopology.connections.length
+      : topology.connections.length;
+
   return normalizeProject({
     id,
     projectId: id,
-    name: name.trim() || 'Untitled Network',
+    projectType,
+    name: name.trim() || (projectType === 'cctv' ? 'Untitled CCTV System' : 'Untitled Network'),
     description: description.trim(),
     storageType,
     ownerId,
@@ -673,13 +728,14 @@ export function createNewProject(
         id: generateId('rev'),
         timestamp: now,
         summary: 'Project created',
-        deviceCount: topology.devices.length,
-        connectionCount: topology.connections.length,
+        deviceCount: devCount,
+        connectionCount: connCount,
       },
     ],
     createdAt: now,
     updatedAt: now,
     topology,
+    ...(cctvTopology ? { cctvTopology } : {}),
     simulationSettings: {
       mode: 'realtime',
       speed: 1,
@@ -698,9 +754,11 @@ export function exportProjectToJson(project: NetLabProject): void {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     project: {
+      projectType: project.projectType || 'network',
       name: project.name,
       description: project.description,
       topology: project.topology,
+      ...(project.cctvTopology ? { cctvTopology: project.cctvTopology } : {}),
       simulationSettings: project.simulationSettings,
     },
   };
@@ -740,6 +798,72 @@ function escapeXml(str: string): string {
 }
 
 export function buildTopologySvgString(project: NetLabProject): string {
+  if (project.projectType === 'cctv' && project.cctvTopology) {
+    const { devices, connections } = project.cctvTopology;
+    const nodeW = 132;
+    const nodeH = 88;
+    let minX = 0;
+    let minY = 0;
+    let maxX = 920;
+    let maxY = 580;
+
+    if (devices.length > 0) {
+      minX = Math.min(...devices.map((d) => d.x)) - 60;
+      minY = Math.min(...devices.map((d) => d.y)) - 60;
+      maxX = Math.max(...devices.map((d) => d.x + nodeW)) + 60;
+      maxY = Math.max(...devices.map((d) => d.y + nodeH)) + 60;
+    }
+
+    const width = Math.max(420, maxX - minX);
+    const height = Math.max(320, maxY - minY);
+    const lines: string[] = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}">`,
+      `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="#090D16" />`,
+      `<text x="${minX + 18}" y="${minY + 26}" fill="#38BDF8" font-family="sans-serif" font-size="13" font-weight="600">${escapeXml(
+        project.name
+      )} — PrasaTek NetLab CCTV Lab</text>`,
+    ];
+
+    for (const conn of connections) {
+      const s = devices.find((d) => d.id === conn.sourceDeviceId);
+      const t = devices.find((d) => d.id === conn.targetDeviceId);
+      if (!s || !t) continue;
+      const stroke =
+        conn.cableType === 'bnc'
+          ? '#F59E0B'
+          : conn.cableType === 'ethernet-poe'
+          ? '#06B6D4'
+          : conn.cableType === 'hdmi-vga'
+          ? '#A855F7'
+          : conn.cableType === 'sata-storage'
+          ? '#F97316'
+          : '#10B981';
+      lines.push(
+        `<line x1="${s.x + nodeW / 2}" y1="${s.y + nodeH / 2}" x2="${t.x + nodeW / 2}" y2="${t.y + nodeH / 2}" stroke="${stroke}" stroke-width="2.4" />`
+      );
+    }
+
+    for (const d of devices) {
+      const sub =
+        d.cameraConfig?.ipAddress ||
+        d.recorderConfig?.ipAddress ||
+        d.routerConfig?.lanIp ||
+        d.model;
+      lines.push(
+        `<rect x="${d.x}" y="${d.y}" width="${nodeW}" height="${nodeH}" rx="10" fill="#111827" stroke="#334155" stroke-width="1.5" />`,
+        `<text x="${d.x + nodeW / 2}" y="${d.y + 38}" text-anchor="middle" fill="#F1F5F9" font-family="sans-serif" font-size="12" font-weight="600">${escapeXml(
+          d.name
+        )}</text>`,
+        `<text x="${d.x + nodeW / 2}" y="${d.y + 58}" text-anchor="middle" fill="#22D3EE" font-family="monospace" font-size="10">${escapeXml(
+          sub
+        )}</text>`
+      );
+    }
+
+    lines.push('</svg>');
+    return lines.join('\n');
+  }
+
   const { devices, connections } = project.topology;
   const nodeW = 116;
   const nodeH = 78;
@@ -872,6 +996,28 @@ export function parseImportedProjectJson(
       ? (obj.project as Record<string, unknown>)
       : obj;
 
+  const importedType: ProjectType = candidate.projectType === 'cctv' ? 'cctv' : 'network';
+  const importedCctv = candidate.cctvTopology as CctvTopologyState | undefined;
+
+  if (importedType === 'cctv' && importedCctv && Array.isArray(importedCctv.devices)) {
+    const name =
+      typeof candidate.name === 'string' && candidate.name.trim()
+        ? `${candidate.name.trim()} (Imported)`
+        : 'Imported CCTV Topology';
+    const description =
+      typeof candidate.description === 'string' ? candidate.description : '';
+    return createNewProject(
+      name,
+      description,
+      { devices: [], connections: [], groups: [] },
+      storageType,
+      ownerId,
+      ownerEmail,
+      'cctv',
+      normalizeCctvTopology(importedCctv)
+    );
+  }
+
   const topology = candidate.topology as TopologyState | undefined;
   if (
     !topology ||
@@ -917,7 +1063,8 @@ export function parseImportedProjectJson(
     }),
     storageType,
     ownerId,
-    ownerEmail
+    ownerEmail,
+    'network'
   );
 }
 

@@ -12,11 +12,14 @@ import {
   Layers,
   Copy,
 } from 'lucide-react';
+import { recommendConnectionBetweenDevices } from '../../engine/cableAssistant';
+import { analyzeInterfaceIpConfig } from '../../engine/ipAssistant';
 import { isValidIPv4, isValidSubnetMask } from '../../engine/ipUtils';
 import { evaluateConnectionStatus } from '../../engine/simulationEngine';
 import { computeStpTopology } from '../../engine/stpEngine';
 import { CABLE_TYPES, getCatalogItem } from '../../models/deviceCatalog';
 import { generateId } from '../../models/deviceFactory';
+import type { LanguageCode } from '../../types/academy';
 import type {
   CableType,
   NetworkConnection,
@@ -31,6 +34,7 @@ interface PropertiesSidebarProps {
   connections: NetworkConnection[];
   selectedDeviceIds: string[];
   selectedConnectionId: string | null;
+  lang?: LanguageCode;
   onUpdateDevice: (updated: NetworkDevice) => void;
   onUpdateConnection: (updated: NetworkConnection) => void;
   onDeleteDevices: (deviceIds: string[]) => void;
@@ -46,6 +50,7 @@ export const PropertiesSidebar: React.FC<PropertiesSidebarProps> = ({
   connections,
   selectedDeviceIds,
   selectedConnectionId,
+  lang = 'en',
   onUpdateDevice,
   onUpdateConnection,
   onDeleteDevices,
@@ -59,6 +64,7 @@ export const PropertiesSidebar: React.FC<PropertiesSidebarProps> = ({
   const [routeMask, setRouteMask] = useState('255.255.255.0');
   const [routeNextHop, setRouteNextHop] = useState('');
   const [routeError, setRouteError] = useState<string | null>(null);
+  const [cableTargetId, setCableTargetId] = useState('');
 
   const stp = computeStpTopology(devices, connections);
 
@@ -445,6 +451,9 @@ export const PropertiesSidebar: React.FC<PropertiesSidebarProps> = ({
           <div className="space-y-2.5">
             {device.interfaces.map((iface) => {
               const peer = getConnectedPeer(iface.id);
+              const analysis = iface.isL3
+                ? analyzeInterfaceIpConfig(device, iface, devices, connections)
+                : null;
               const ipValid = !iface.ipAddress.trim() || isValidIPv4(iface.ipAddress);
               const maskValid =
                 !iface.subnetMask.trim() || isValidSubnetMask(iface.subnetMask);
@@ -527,6 +536,24 @@ export const PropertiesSidebar: React.FC<PropertiesSidebarProps> = ({
                           maskValid ? 'border-[var(--nl-border)]' : 'border-red-500'
                         }`}
                       />
+                      {analysis?.subnet && (
+                        <div className="text-[10px] font-mono text-slate-400">
+                          Net {analysis.subnet.networkAddress}/{analysis.subnet.cidr} · Range{' '}
+                          {analysis.subnet.firstUsableHost}–{analysis.subnet.lastUsableHost}
+                        </div>
+                      )}
+                      {analysis?.diagnostics
+                        .filter((d) => d.severity !== 'ok')
+                        .map((d) => (
+                          <div
+                            key={d.id}
+                            className={`text-[10px] leading-snug ${
+                              d.severity === 'error' ? 'text-red-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {lang === 'si' ? d.messageSi : d.messageEn}
+                          </div>
+                        ))}
                     </div>
                   )}
                 </div>
@@ -534,6 +561,60 @@ export const PropertiesSidebar: React.FC<PropertiesSidebarProps> = ({
             })}
           </div>
         </section>
+
+        {/* Cable & Connection Assistant */}
+        {devices.length > 1 && (
+          <section className="space-y-2.5 pt-4 border-t border-[var(--nl-border)]">
+            <h3 className="font-semibold text-slate-300 flex items-center gap-1.5">
+              <Cable className="w-3.5 h-3.5 text-sky-400" />
+              <span>Cable &amp; Connection Assistant</span>
+            </h3>
+            <select
+              value={cableTargetId}
+              onChange={(e) => setCableTargetId(e.target.value)}
+              className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-md text-xs"
+            >
+              <option value="">Select peer device to inspect link...</option>
+              {devices
+                .filter((d) => d.id !== device.id)
+                .map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.model})
+                  </option>
+                ))}
+            </select>
+            {cableTargetId &&
+              (() => {
+                const target = devices.find((d) => d.id === cableTargetId);
+                if (!target) return null;
+                const rec = recommendConnectionBetweenDevices(device, target, connections);
+                return (
+                  <div
+                    className={`p-3 rounded-lg border text-[11px] space-y-1.5 ${
+                      rec.compatible
+                        ? 'bg-emerald-500/10 border-emerald-500/30'
+                        : 'bg-red-500/10 border-red-500/30'
+                    }`}
+                  >
+                    <div className="font-semibold">
+                      {rec.compatible
+                        ? `Recommended: ${rec.cableLabel}`
+                        : rec.incompatibilityReason || 'Incompatible Devices'}
+                    </div>
+                    <p className="text-slate-300 leading-relaxed">
+                      {lang === 'si' ? rec.whySi : rec.whyEn}
+                    </p>
+                    {rec.compatiblePairs.length > 0 && (
+                      <div className="font-mono text-[10px] text-sky-400">
+                        Available Ports: {rec.compatiblePairs[0].sourceIf.name} ↔{' '}
+                        {rec.compatiblePairs[0].targetIf.name}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+          </section>
+        )}
 
         {/* Static Routes for Routers */}
         {isRouter && (

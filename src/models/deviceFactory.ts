@@ -168,13 +168,15 @@ export function createDefaultServerServices(): ServerServicesConfig {
     },
     http: {
       enabled: true,
+      httpsEnabled: true,
       port: 80,
+      httpsPort: 443,
       sites: [
         {
           id: generateId('site'),
           host: 'intranet.prasatek.local',
           title: 'PrasaTek Enterprise Intranet',
-          body: 'Welcome to the simulated enterprise web server hosted inside PrasaTek NetLab. HTTP requests are resolved via DNS and routed over simulated IPv4.',
+          body: 'Welcome to the simulated enterprise web server hosted inside PrasaTek NetLab. HTTP (TCP/80) and HTTPS (TCP/443) requests are resolved via DNS and routed over simulated IPv4.',
         },
       ],
     },
@@ -193,6 +195,43 @@ export function createDefaultServerServices(): ServerServicesConfig {
           name: 'switch-config-backup.cfg',
           sizeKb: 8,
           content: 'hostname Switch-1\nvlan 10\n name Engineering\nvlan 20\n name Operations',
+        },
+      ],
+    },
+    fileShare: {
+      enabled: true,
+      shares: [
+        {
+          id: generateId('share'),
+          name: 'Public',
+          permission: 'read-write',
+          files: [
+            {
+              id: generateId('file'),
+              name: 'welcome-readme.txt',
+              sizeKb: 4,
+              content: 'Welcome to the PrasaTek Shared Network Drive (SMB/445).',
+            },
+            {
+              id: generateId('file'),
+              name: 'ip-addressing-plan.csv',
+              sizeKb: 12,
+              content: 'Subnet,Gateway,Department\n192.168.10.0/24,192.168.10.1,LAN',
+            },
+          ],
+        },
+        {
+          id: generateId('share'),
+          name: 'IT-ReadOnly',
+          permission: 'read',
+          files: [
+            {
+              id: generateId('file'),
+              name: 'vlan-standard.txt',
+              sizeKb: 6,
+              content: 'VLAN 10: Staff | VLAN 20: Guest | VLAN 99: Management',
+            },
+          ],
         },
       ],
     },
@@ -322,6 +361,20 @@ export function createDevice(
 
   if (type === 'tablet' || type === 'smartphone' || type === 'laptop' || type === 'pc') {
     device.wirelessClient = {};
+    device.localFiles = [
+      {
+        id: generateId('lfile'),
+        name: 'lab-notes.txt',
+        sizeKb: 3,
+        content: `Local workstation file created on ${device.name}.`,
+      },
+      {
+        id: generateId('lfile'),
+        name: 'router-draft.cfg',
+        sizeKb: 5,
+        content: 'interface GigabitEthernet0/0\n ip address 192.168.1.1 255.255.255.0\n no shutdown',
+      },
+    ];
   }
 
   if (type === 'server') {

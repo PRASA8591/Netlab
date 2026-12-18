@@ -849,6 +849,202 @@ async function runLiveApiTests() {
 
 await runLiveApiTests();
 
+// 7. Advanced Upgrade Verification: HTTPS/FTP/SMB, IP/Cable Assistants, 14 Templates, Guided Setup & CCTV Lab
+import { NETWORK_TEMPLATES } from '../src/data/networkTemplates';
+import { CCTV_GUIDED_STEPS } from '../src/data/cctvGuidedSteps';
+import { analyzeInterfaceIpConfig, isValidIPv6 } from '../src/engine/ipAssistant';
+import { recommendConnectionBetweenDevices } from '../src/engine/cableAssistant';
+import { GUIDED_NETWORK_TRACKS } from '../src/engine/guidedSetupEngine';
+import {
+  simulateFileShareDownload,
+  simulateFileShareList,
+  simulateFileShareUpload,
+  simulateFtpConnect,
+  simulateFtpDownload,
+  simulateFtpUpload,
+  simulateHttpRequest,
+} from '../src/engine/simulationEngine';
+import { evaluateCctvSystem, validateCctvConnection } from '../src/engine/cctvEngine';
+import { CCTV_CATALOG, CCTV_TEMPLATES, createCctvDevice } from '../src/models/cctvCatalog';
+import { buildTopologySvgString, normalizeProject } from '../src/services/projectService';
+
+test('HTTP/HTTPS (:80/:443), FTP Upload/Download & SMB File Share with permissions work end-to-end', () => {
+  const webTpl = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-web-server')!;
+  const topo = webTpl.build();
+  const pc = topo.devices.find((d) => d.type === 'pc')!;
+  const srv = topo.devices.find((d) => d.type === 'server')!;
+
+  const httpRes = simulateHttpRequest(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections, 'http');
+  assert.equal(httpRes.success, true);
+  assert.equal(httpRes.protocol, 'http');
+  assert.equal(httpRes.statusCode, 200);
+
+  const httpsRes = simulateHttpRequest(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections, 'https');
+  assert.equal(httpsRes.success, true);
+  assert.equal(httpsRes.protocol, 'https');
+  assert.match(httpsRes.tlsInfo || '', /TLS/);
+
+  // Disable HTTPS on server -> HTTPS request must fail cleanly
+  srv.serverServices!.http.httpsEnabled = false;
+  const httpsDisabled = simulateHttpRequest(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections, 'https');
+  assert.equal(httpsDisabled.success, false);
+
+  // FTP Upload + Download
+  const ftpConn = simulateFtpConnect(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', topo.devices, topo.connections);
+  assert.equal(ftpConn.success, true);
+  const upRes = simulateFtpUpload(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', { name: 'backup.cfg', content: 'hostname Core-R1' }, topo.devices, topo.connections);
+  assert.equal(upRes.success, true);
+  assert.ok(srv.serverServices!.ftp.files.some((f) => f.name === 'backup.cfg'));
+  const dlRes = simulateFtpDownload(pc.id, srv.interfaces[0].ipAddress, 'netlab', 'netlab123', 'backup.cfg', topo.devices, topo.connections);
+  assert.equal(dlRes.success, true);
+  assert.equal(dlRes.file?.content, 'hostname Core-R1');
+
+  // SMB File Sharing permissions
+  const smbList = simulateFileShareList(pc.id, srv.interfaces[0].ipAddress, topo.devices, topo.connections);
+  assert.equal(smbList.success, true);
+  assert.ok(smbList.shares.some((s) => s.name === 'Public'));
+  assert.ok(smbList.shares.some((s) => s.name === 'IT-ReadOnly'));
+
+  // IT-ReadOnly blocks uploads while Public permits uploads
+  const roUpload = simulateFileShareUpload(pc.id, srv.interfaces[0].ipAddress, 'IT-ReadOnly', { name: 'test.txt', content: 'data' }, topo.devices, topo.connections);
+  assert.equal(roUpload.success, false);
+  const rwUpload = simulateFileShareUpload(pc.id, srv.interfaces[0].ipAddress, 'Public', { name: 'team-plan.txt', content: 'VLAN 10' }, topo.devices, topo.connections);
+  assert.equal(rwUpload.success, true);
+  const rwDownload = simulateFileShareDownload(pc.id, srv.interfaces[0].ipAddress, 'Public', 'team-plan.txt', rwUpload.updatedDevices, topo.connections);
+  assert.equal(rwDownload.success, true);
+  assert.equal(rwDownload.file?.content, 'VLAN 10');
+});
+
+test('IP Assistant validates IPv4/IPv6, duplicates, wrong gateway subnets & Cable Assistant recommends cables', () => {
+  assert.equal(isValidIPv6('2001:db8::10'), true);
+  assert.equal(isValidIPv6('fe80::1'), true);
+  assert.equal(isValidIPv6('2001:db8:::bad'), false);
+
+  const tpl = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-2-lans-router')!;
+  const topo = tpl.build();
+  const pc1 = topo.devices.find((d) => d.name === 'PC-LAN1')!;
+  const pc2 = topo.devices.find((d) => d.name === 'PC-LAN2')!;
+  const router = topo.devices.find((d) => d.type === 'router')!;
+
+  // Duplicate IP + wrong gateway subnet check
+  assert.ok(pc2);
+  pc1.interfaces[0].ipAddress = '192.168.20.10'; // duplicates PC-LAN2
+  pc1.defaultGateway = '10.99.99.1'; // wrong subnet
+  const diag = analyzeInterfaceIpConfig(pc1, pc1.interfaces[0], topo.devices, topo.connections);
+  assert.equal(diag.duplicateOwners.length >= 1, true);
+  assert.equal(diag.validGateway, true);
+  assert.equal(diag.gatewayInSubnet, false);
+  assert.ok(diag.diagnostics.length >= 2);
+
+  // Cable Assistant recommends proper medium between free devices
+  const sw = topo.devices.find((d) => d.type === 'switch-l2')!;
+  const rec = recommendConnectionBetweenDevices(sw, router, topo.connections);
+  assert.ok(rec.recommendedCable !== null);
+  assert.ok(rec.whyEn.length > 10);
+  assert.ok(rec.whySi.length > 5);
+});
+
+test('All 14 Network Templates build cleanly & Guided Setup Track validates real configurations', () => {
+  assert.equal(NETWORK_TEMPLATES.length, 14);
+  for (const tpl of NETWORK_TEMPLATES) {
+    const topo = tpl.build();
+    assert.ok(topo.devices.length >= 2, `Template ${tpl.id} has fewer than 2 devices`);
+    assert.ok(topo.connections.length >= 1, `Template ${tpl.id} has no connections`);
+  }
+
+  // Verify Inter-VLAN template passes end-to-end ping from VLAN 10 to VLAN 20
+  const interVlan = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-inter-vlan')!.build();
+  const pcV10 = interVlan.devices.find((d) => d.name === 'PC-VLAN10')!;
+  const pcV20 = interVlan.devices.find((d) => d.name === 'PC-VLAN20')!;
+  assert.equal(simulatePing(pcV10.id, pcV20.interfaces[0].ipAddress, interVlan.devices, interVlan.connections).success, true);
+
+  // Verify Guided Network Track (12 steps) validates complete 2-PC Switch LAN topology
+  const track = GUIDED_NETWORK_TRACKS[0];
+  assert.equal(track.steps.length, 12);
+  const lan2 = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-2pc-switch')!.build();
+  track.steps.forEach((step, idx) => {
+    assert.equal(step.validate(lan2).passed, true, `Expected step ${idx + 1} (${step.id}) to pass`);
+  });
+});
+
+test('CCTV Lab supports 15 devices, 4 modes, PoE budget limits, HDD format gate & 11-step Guided Install', () => {
+  assert.equal(CCTV_CATALOG.length, 15);
+  assert.equal(CCTV_TEMPLATES.length, 4);
+  assert.equal(parseAppRoute('/cctv').view, 'cctv');
+
+  // Verify all 4 CCTV modes evaluate online & recording
+  for (const tpl of CCTV_TEMPLATES) {
+    const cctvTopo = tpl.build();
+    const diag = evaluateCctvSystem(cctvTopo);
+    assert.ok(diag.totalCameras >= 2);
+    assert.equal(diag.onlineCount, diag.totalCameras, `Expected all cameras online in ${tpl.id}`);
+    assert.equal(diag.recordingCount, diag.totalCameras, `Expected all cameras recording in ${tpl.id}`);
+  }
+
+  // Test PoE Budget Exceeded + Unformatted HDD gate
+  const poeSw = createCctvDevice('poe-switch', 200, 200, []);
+  poeSw.switchConfig!.poeBudgetWatts = 30; // tight 30W budget
+  const ptz1 = createCctvDevice('ptz-camera', 50, 100, [poeSw]); // 24W
+  const ptz2 = createCctvDevice('ptz-camera', 50, 260, [poeSw, ptz1]); // 24W -> 48W exceeds 30W!
+  const nvr = createCctvDevice('nvr', 400, 200, [poeSw, ptz1, ptz2]);
+  const hdd = createCctvDevice('hdd-storage', 400, 360, [poeSw, ptz1, ptz2, nvr]);
+  hdd.storageConfig!.formatted = false; // unformatted
+  nvr.recorderConfig!.registeredCameraIds = [ptz1.id, ptz2.id];
+
+  // Reject incompatible cable (BNC on PoE switch)
+  const badLink = validateCctvConnection(ptz1, ptz1.ports[0], poeSw, poeSw.ports[0], 'bnc', []);
+  assert.equal(badLink.valid, false);
+
+  const poeTopo = {
+    systemMode: 'ip' as const,
+    devices: [poeSw, ptz1, ptz2, nvr, hdd],
+    connections: [
+      { id: 'c1', sourceDeviceId: ptz1.id, sourcePortId: ptz1.ports[0].id, targetDeviceId: poeSw.id, targetPortId: poeSw.ports[0].id, cableType: 'ethernet-poe' as const },
+      { id: 'c2', sourceDeviceId: ptz2.id, sourcePortId: ptz2.ports[0].id, targetDeviceId: poeSw.id, targetPortId: poeSw.ports[1].id, cableType: 'ethernet-poe' as const },
+      { id: 'c3', sourceDeviceId: poeSw.id, sourcePortId: poeSw.ports[6].id, targetDeviceId: nvr.id, targetPortId: nvr.ports[0].id, cableType: 'ethernet' as const },
+      { id: 'c4', sourceDeviceId: hdd.id, sourcePortId: hdd.ports[0].id, targetDeviceId: nvr.id, targetPortId: nvr.ports[6].id, cableType: 'sata-storage' as const },
+    ],
+  };
+
+  const overDiag = evaluateCctvSystem(poeTopo);
+  assert.equal(overDiag.switchPoeUsage[poeSw.id].overloaded, true);
+  assert.equal(overDiag.cameraDiagnostics[ptz1.id].online, true);
+  assert.equal(overDiag.cameraDiagnostics[ptz1.id].recording, false); // HDD unformatted!
+  assert.equal(overDiag.cameraDiagnostics[ptz2.id].online, false); // PoE exceeded!
+
+  // Format HDD -> ptz1 starts recording
+  hdd.storageConfig!.formatted = true;
+  const formattedDiag = evaluateCctvSystem(poeTopo);
+  assert.equal(formattedDiag.cameraDiagnostics[ptz1.id].recording, true);
+  assert.equal(formattedDiag.cameraDiagnostics[ptz2.id].recording, false);
+
+  // Add 12V local adapter to ptz2 -> ptz2 comes online & records too
+  ptz2.cameraConfig!.localPowerAdapter = true;
+  const fixedDiag = evaluateCctvSystem(poeTopo);
+  assert.equal(fixedDiag.onlineCount, 2);
+  assert.equal(fixedDiag.recordingCount, 2);
+
+  // Verify 11-step CCTV Guided Install passes on Mode 2 template
+  assert.equal(CCTV_GUIDED_STEPS.length, 11);
+  const ipCctv = CCTV_TEMPLATES.find((t) => t.id === 'ip')!.build();
+  const ipDiag = evaluateCctvSystem(ipCctv);
+  for (const step of CCTV_GUIDED_STEPS) {
+    assert.equal(step.validate(ipCctv, ipDiag, true).passed, true, `CCTV guided step ${step.stepNumber} failed`);
+  }
+
+  // Project normalization & SVG export keep legacy 'network' and new 'cctv' isolated
+  const legacyProj = normalizeProject(createNewProject('Legacy LAN', '', NETWORK_TEMPLATES[0].build(), 'local'));
+  assert.equal(legacyProj.projectType, 'network');
+  assert.match(buildTopologySvgString(legacyProj), /<svg/);
+
+  const cctvProj = normalizeProject(
+    createNewProject('Shop CCTV', '', { devices: [], connections: [], groups: [] }, 'local', undefined, undefined, 'cctv', ipCctv)
+  );
+  assert.equal(cctvProj.projectType, 'cctv');
+  assert.match(buildTopologySvgString(cctvProj), /CCTV Lab/);
+});
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+
 
 

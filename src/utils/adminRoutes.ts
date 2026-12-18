@@ -22,7 +22,7 @@ export const SUPER_ADMIN_ONLY_SECTIONS = new Set<AdminRouteSection>([
 ]);
 
 export function parseAppRoute(pathname: string): {
-  view: 'dashboard' | 'academy' | 'workspace' | 'admin';
+  view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin';
   adminSection: AdminRouteSection;
 } {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -36,6 +36,9 @@ export function parseAppRoute(pathname: string): {
   }
   if (clean === '/simulator') {
     return { view: 'workspace', adminSection: 'overview' };
+  }
+  if (clean === '/cctv') {
+    return { view: 'cctv', adminSection: 'overview' };
   }
   return { view: 'dashboard', adminSection: 'overview' };
 }

@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRightLeft,
+  Camera,
   Cloud,
   Copy,
   Download,
@@ -25,6 +26,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { UI_TRANSLATIONS } from '../i18n/translations';
+import { CCTV_TEMPLATES } from '../models/cctvCatalog';
 import { STARTER_TEMPLATES } from '../models/starterTopologies';
 import type { GuestMigrationItemStatus } from '../services/projectService';
 import type {
@@ -32,7 +34,7 @@ import type {
   LanguageCode,
   SystemSettingsRecord,
 } from '../types/academy';
-import type { NetLabProject } from '../types/network';
+import type { NetLabProject, ProjectType } from '../types/network';
 
 interface DashboardProps {
   user: User | null;
@@ -47,7 +49,12 @@ interface DashboardProps {
   systemSettings?: SystemSettingsRecord;
   onRetryCloudSync: () => void;
   onOpenAcademy: () => void;
-  onCreateProject: (name: string, description: string, templateId: string) => Promise<void>;
+  onCreateProject: (
+    name: string,
+    description: string,
+    templateId: string,
+    projectType?: ProjectType
+  ) => Promise<void>;
   onOpenProject: (project: NetLabProject) => void;
   onRenameProject: (project: NetLabProject, newName: string) => Promise<void>;
   onDuplicateProject: (project: NetLabProject) => Promise<void>;
@@ -87,11 +94,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const t = UI_TRANSLATIONS[lang].dashboard;
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectType, setNewProjectType] = useState<ProjectType>('network');
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('switch-lan');
   const [creating, setCreating] = useState(false);
 
+  const [typeFilter, setTypeFilter] = useState<'all' | ProjectType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'name' | 'devices'>('newest');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -109,9 +118,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setCreating(true);
     try {
       await onCreateProject(
-        newName.trim() || 'Untitled Network Lab',
+        newName.trim() ||
+          (newProjectType === 'cctv' ? 'Untitled CCTV Lab' : 'Untitled Network Lab'),
         newDesc.trim(),
-        selectedTemplate
+        selectedTemplate,
+        newProjectType
       );
       setNewName('');
       setNewDesc('');
@@ -159,24 +170,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
   };
 
+  const getDeviceCount = (p: NetLabProject) =>
+    p.projectType === 'cctv' && p.cctvTopology
+      ? p.cctvTopology.devices.length
+      : p.topology.devices.length;
+
+  const getLinkCount = (p: NetLabProject) =>
+    p.projectType === 'cctv' && p.cctvTopology
+      ? p.cctvTopology.connections.length
+      : p.topology.connections.length;
+
   const displayedProjects = useMemo(() => {
     const allProjects = user
       ? [...cloudProjects, ...sharedProjects, ...guestProjects]
       : guestProjects;
-    const filtered = allProjects.filter(
-      (p) =>
+    const filtered = allProjects.filter((p) => {
+      const pType: ProjectType = p.projectType === 'cctv' ? 'cctv' : 'network';
+      if (typeFilter !== 'all' && pType !== typeFilter) return false;
+      return (
         !searchQuery.trim() ||
         p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         p.description.toLowerCase().includes(searchQuery.toLowerCase())
-    );
+      );
+    });
     return filtered.sort((a, b) => {
       if (sortBy === 'name') return a.name.localeCompare(b.name);
       if (sortBy === 'devices') {
-        return (b.topology.devices.length || 0) - (a.topology.devices.length || 0);
+        return getDeviceCount(b) - getDeviceCount(a);
       }
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
-  }, [user, cloudProjects, sharedProjects, guestProjects, searchQuery, sortBy]);
+  }, [user, cloudProjects, sharedProjects, guestProjects, typeFilter, searchQuery, sortBy]);
 
   return (
     <main className="flex-1 overflow-y-auto bg-[var(--nl-bg-app)]">
@@ -220,7 +244,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setNewProjectOpen(true)}
+              onClick={() => {
+                setNewProjectType('cctv');
+                setSelectedTemplate('ip');
+                setNewProjectOpen(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Camera className="w-4 h-4" />
+              <span>{t.newCctvLab}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewProjectType('network');
+                setSelectedTemplate('switch-lan');
+                setNewProjectOpen(true);
+              }}
               className="flex items-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
@@ -474,11 +514,33 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* Saved Projects Table */}
         <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <h2 className="text-sm font-semibold">{t.savedProjects}</h2>
               <span className="text-xs text-[var(--nl-text-muted)] tabular-nums">
                 {displayedProjects.length}
               </span>
+              <div className="inline-flex items-center rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] p-0.5 text-xs">
+                {(['all', 'network', 'cctv'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setTypeFilter(tab)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      typeFilter === tab
+                        ? tab === 'cctv'
+                          ? 'bg-cyan-600 text-white'
+                          : 'bg-sky-600 text-white'
+                        : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]'
+                    }`}
+                  >
+                    {tab === 'all'
+                      ? t.filterAll
+                      : tab === 'network'
+                      ? t.filterNetwork
+                      : t.filterCctv}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <select
@@ -589,13 +651,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               </div>
                             ) : (
                               <div>
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenProject(proj)}
-                                  className="font-medium hover:text-sky-400 transition-colors text-left"
-                                >
-                                  {proj.name}
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenProject(proj)}
+                                    className="font-medium hover:text-sky-400 transition-colors text-left"
+                                  >
+                                    {proj.name}
+                                  </button>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                      proj.projectType === 'cctv'
+                                        ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/35'
+                                        : 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
+                                    }`}
+                                  >
+                                    {proj.projectType === 'cctv' ? 'CCTV Lab' : 'Network'}
+                                  </span>
+                                </div>
                                 {proj.description && (
                                   <p className="text-xs text-[var(--nl-text-muted)] truncate max-w-sm mt-0.5">
                                     {proj.description}
@@ -625,10 +698,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-4 text-xs text-right font-mono tabular-nums">
-                            {proj.topology.devices.length}
+                            {getDeviceCount(proj)}
                           </td>
                           <td className="py-3 px-4 text-xs text-right font-mono tabular-nums">
-                            {proj.topology.connections.length}
+                            {getLinkCount(proj)}
                           </td>
                           <td className="py-3 px-4 text-xs text-[var(--nl-text-muted)] tabular-nums whitespace-nowrap">
                             {formatDate(proj.updatedAt)}
@@ -724,7 +797,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         >
           <div className="w-full max-w-md bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--nl-border)]">
-              <h3 className="text-sm font-semibold">Create New Network Project</h3>
+              <h3 className="text-sm font-semibold">
+                {newProjectType === 'cctv' ? 'Create New CCTV Lab Project' : 'Create New Network Project'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setNewProjectOpen(false)}
@@ -736,6 +811,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <form onSubmit={handleCreateSubmit} className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-[var(--nl-text-muted)] mb-1.5">
+                  Project Type
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewProjectType('network');
+                      setSelectedTemplate('switch-lan');
+                    }}
+                    className={`py-2 px-3 rounded-lg border text-xs font-medium ${
+                      newProjectType === 'network'
+                        ? 'border-sky-500 bg-sky-500/15 text-sky-400'
+                        : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
+                    }`}
+                  >
+                    Network Simulator
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewProjectType('cctv');
+                      setSelectedTemplate('ip');
+                    }}
+                    className={`py-2 px-3 rounded-lg border text-xs font-medium ${
+                      newProjectType === 'cctv'
+                        ? 'border-cyan-500 bg-cyan-500/15 text-cyan-400'
+                        : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
+                    }`}
+                  >
+                    CCTV Lab
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--nl-text-muted)] mb-1.5">
                   Project Name
                 </label>
                 <input
@@ -743,7 +853,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g., Campus Core Routing Lab"
+                  placeholder={
+                    newProjectType === 'cctv'
+                      ? 'e.g., Warehouse 8-Cam PoE CCTV'
+                      : 'e.g., Campus Core Routing Lab'
+                  }
                   className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
                 />
               </div>
@@ -768,11 +882,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   onChange={(e) => setSelectedTemplate(e.target.value)}
                   className="w-full px-3 py-2 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-sm focus:outline-none focus:border-sky-500"
                 >
-                  {STARTER_TEMPLATES.map((tpl) => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {tpl.name}
-                    </option>
-                  ))}
+                  {newProjectType === 'cctv'
+                    ? CCTV_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {lang === 'si' ? tpl.name.si : tpl.name.en}
+                        </option>
+                      ))
+                    : STARTER_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </option>
+                      ))}
                 </select>
               </div>
               <div className="flex items-center justify-end gap-2 pt-2">

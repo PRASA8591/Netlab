@@ -68,7 +68,9 @@ service cloud.firestore {
       return data.ownerId == uid
         && (data.id == projectId || data.projectId == projectId)
         && isValidString(data.name, 1, 200)
-        && data.topology is map;
+        && data.topology is map
+        && (!('projectType' in data) || data.projectType in ['network', 'cctv'])
+        && (!('cctvTopology' in data) || data.cctvTopology is map);
     }
 
     // ===============================================================

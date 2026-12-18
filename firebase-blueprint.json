@@ -26,11 +26,13 @@
       "properties": {
         "projectId": { "type": "string" },
         "id": { "type": "string" },
+        "projectType": { "type": "string", "enum": ["network", "cctv"] },
         "migratedFromLocalId": { "type": "string" },
         "name": { "type": "string" },
         "description": { "type": "string" },
         "ownerId": { "type": "string" },
         "topology": { "type": "object" },
+        "cctvTopology": { "type": "object" },
         "devices": { "type": "array" },
         "connections": { "type": "array" },
         "simulationSettings": { "type": "object" },
