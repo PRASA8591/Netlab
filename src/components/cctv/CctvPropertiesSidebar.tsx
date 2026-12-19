@@ -8,6 +8,7 @@ import {
   Power,
   Trash2,
   Unplug,
+  X,
   Zap,
 } from 'lucide-react';
 import { isSameSubnet, isValidIPv4, isValidSubnetMask } from '../../engine/ipUtils';
@@ -30,6 +31,7 @@ interface CctvPropertiesSidebarProps {
   onDeleteDevice: (deviceId: string) => void;
   onDisconnectLink: (connectionId: string) => void;
   onOpenPreview: () => void;
+  onCloseDrawer?: () => void;
 }
 
 export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
@@ -42,15 +44,26 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
   onDeleteDevice,
   onDisconnectLink,
   onOpenPreview,
+  onCloseDrawer,
 }) => {
   if (!device) {
     const cams = topology.devices.filter((d) => d.category === 'cameras');
     return (
-      <aside className="w-80 shrink-0 bg-[var(--nl-bg-surface-2)] border-l border-[var(--nl-border)] flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--nl-border)]">
+      <aside className="w-80 max-w-[90vw] h-full shrink-0 bg-[var(--nl-bg-surface-2)] border-l border-[var(--nl-border)] flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--nl-border)] flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--nl-text-muted)]">
             {lang === 'si' ? 'CCTV පද්ධති තත්ත්වය' : 'CCTV System Overview'}
           </h3>
+          {onCloseDrawer && (
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              aria-label="Close CCTV Properties"
+              className="xl:hidden p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
           <div className="grid grid-cols-2 gap-2.5">
@@ -181,10 +194,10 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
   const allCameras = topology.devices.filter((d) => d.category === 'cameras');
 
   return (
-    <aside className="w-80 shrink-0 bg-[var(--nl-bg-surface-2)] border-l border-[var(--nl-border)] flex flex-col overflow-hidden">
+    <aside className="w-80 max-w-[90vw] h-full shrink-0 bg-[var(--nl-bg-surface-2)] border-l border-[var(--nl-border)] flex flex-col overflow-hidden">
       <div className="px-4 py-3 border-b border-[var(--nl-border)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] flex items-center justify-center text-sky-400 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
             <CctvDeviceIcon type={device.type} className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -196,30 +209,42 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
             </p>
           </div>
         </div>
-        {!readOnly && (
-          <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onUpdateDevice({ ...device, powerOn: !device.powerOn })}
+                title={device.powerOn ? 'Power Off' : 'Power On'}
+                className={`p-1.5 rounded-md border transition-colors ${
+                  device.powerOn
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400'
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteDevice(device.id)}
+                title="Delete Device"
+                className="p-1.5 rounded-md border border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:border-red-500/40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+          {onCloseDrawer && (
             <button
               type="button"
-              onClick={() => onUpdateDevice({ ...device, powerOn: !device.powerOn })}
-              title={device.powerOn ? 'Power Off' : 'Power On'}
-              className={`p-1.5 rounded-md border transition-colors ${
-                device.powerOn
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                  : 'border-red-500/40 bg-red-500/10 text-red-400'
-              }`}
+              onClick={onCloseDrawer}
+              aria-label="Close CCTV Properties"
+              className="xl:hidden p-1.5 rounded-md border border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]"
             >
-              <Power className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={() => onDeleteDevice(device.id)}
-              title="Delete Device"
-              className="p-1.5 rounded-md border border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:text-red-400 hover:border-red-500/40"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
@@ -518,7 +543,7 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
                   />
                 </div>
                 {(ipInvalid || duplicatePeers.length > 0 || subnetMismatchWithNvr) && (
-                  <div className="p-2 rounded-lg bg-red-500/10 border border-red-500/40 text-red-300 text-[11px] space-y-0.5">
+                  <div className="p-2 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/40 text-red-800 dark:text-red-300 text-[11px] space-y-0.5">
                     {ipInvalid && <div>Invalid IPv4 address or subnet mask.</div>}
                     {duplicatePeers.length > 0 && (
                       <div>
@@ -794,8 +819,8 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
             <div
               className={`p-2.5 rounded-lg border ${
                 monSig?.hasSignal
-                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
-                  : 'bg-amber-500/10 border-amber-500/40 text-amber-300'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-300'
+                  : 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-300'
               }`}
             >
               <div className="flex items-center gap-1.5 font-semibold">
@@ -896,7 +921,7 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
                   }
                   className={`w-full py-2 px-3 rounded-lg font-semibold text-xs transition-colors ${
                     device.storageConfig.formatted
-                      ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40'
+                      ? 'bg-emerald-50 dark:bg-emerald-600/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/40'
                       : 'bg-orange-600 hover:bg-orange-500 text-white'
                   }`}
                 >

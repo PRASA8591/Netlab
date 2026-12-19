@@ -744,10 +744,10 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                                   key={d.id}
                                   className={`px-3 py-2 rounded-md border flex items-start gap-2 text-[11px] ${
                                     d.severity === 'error'
-                                      ? 'bg-red-500/10 border-red-500/35 text-red-300'
+                                      ? 'bg-red-50 dark:bg-red-500/10 border-red-300 dark:border-red-500/35 text-red-800 dark:text-red-300'
                                       : d.severity === 'warning'
-                                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-300'
-                                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                      ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/35 text-amber-900 dark:text-amber-300'
+                                      : 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-300'
                                   }`}
                                 >
                                   {d.severity === 'error' ? (
@@ -1391,8 +1391,8 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                     onClick={() => onUpdateDevice({ ...device, powerOn: !device.powerOn })}
                     className={`w-full py-1.5 rounded font-medium ${
                       device.powerOn
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-red-500/20 text-red-300'
+                        ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-red-100 dark:bg-red-500/20 text-red-800 dark:text-red-300'
                     }`}
                   >
                     {device.powerOn ? 'Online (Powered On)' : 'Powered Off'}
@@ -1428,8 +1428,8 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                             }
                             className={`px-2 py-0.5 rounded text-[11px] ${
                               iface.adminUp
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-red-500/20 text-red-300'
+                                ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-red-100 dark:bg-red-500/20 text-red-800 dark:text-red-300'
                             }`}
                           >
                             {iface.adminUp ? 'Up' : 'Shutdown'}
@@ -1571,7 +1571,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                     }
                     className={`px-3 py-1 rounded font-medium ${
                       device.natConfig?.enabled
-                        ? 'bg-emerald-500/20 text-emerald-300'
+                        ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                         : 'bg-slate-800 text-slate-300'
                     }`}
                   >
@@ -1997,7 +1997,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       }
                       className={`px-3 py-1 rounded font-medium ${
                         device.serverServices.dhcp.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                           : 'bg-slate-800 text-slate-300'
                       }`}
                     >
@@ -2269,7 +2269,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                         }
                         className={`px-3 py-1 rounded ${
                           device.serverServices.http.enabled
-                            ? 'bg-emerald-500/20 text-emerald-300'
+                            ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                             : 'bg-slate-800 text-slate-300'
                         }`}
                       >
@@ -2291,7 +2291,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                         }
                         className={`px-3 py-1 rounded ${
                           device.serverServices.http.httpsEnabled !== false
-                            ? 'bg-sky-500/20 text-sky-300'
+                            ? 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-300'
                             : 'bg-slate-800 text-slate-300'
                         }`}
                       >
@@ -2413,7 +2413,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       }
                       className={`px-3 py-1 rounded ${
                         device.serverServices.ftp.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                           : 'bg-slate-800 text-slate-300'
                       }`}
                     >
@@ -2598,7 +2598,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       }}
                       className={`px-3 py-1 rounded ${
                         device.serverServices.fileShare?.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                           : 'bg-slate-800 text-slate-300'
                       }`}
                     >
@@ -2725,7 +2725,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                       }
                       className={`px-3 py-1 rounded ${
                         device.serverServices.email.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                           : 'bg-slate-800 text-slate-300'
                       }`}
                     >
@@ -2795,7 +2795,7 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                           },
                         })
                       }
-                      className="px-2.5 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-red-500 text-red-300 rounded"
+                      className="px-2.5 py-1 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] hover:border-red-500 text-red-700 dark:text-red-300 rounded"
                     >
                       Clear Queue
                     </button>
@@ -2894,8 +2894,8 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                   }
                   className={`px-3 py-1 rounded ${
                     device.wirelessConfig.enabled
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-red-500/20 text-red-300'
+                      ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-red-100 dark:bg-red-500/20 text-red-800 dark:text-red-300'
                   }`}
                 >
                   {device.wirelessConfig.enabled ? 'Radio Enabled' : 'Radio Disabled'}

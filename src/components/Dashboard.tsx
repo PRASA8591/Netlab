@@ -293,14 +293,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </section>
 
         {!isOnline && (
-          <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-950/40 border border-amber-700/60 text-xs text-amber-200">
-            <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+          <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-xs text-amber-900 dark:text-amber-200">
+            <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>{t.offlineBanner}</span>
           </div>
         )}
 
         {systemSettings?.maintenanceMode && (
-          <div className="flex items-start gap-2.5 p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-300">
+          <div className="flex items-start gap-2.5 p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 text-xs text-amber-900 dark:text-amber-300">
             <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div>
               <div className="font-semibold text-[var(--nl-text-primary)]">
@@ -373,7 +373,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
           </section>
         ) : guestProjects.length > 0 || migrationItems.length > 0 ? (
-          <section className="p-4 bg-[var(--nl-bg-surface)] border border-sky-800/50 rounded-xl space-y-3">
+          <section className="p-4 bg-[var(--nl-bg-surface)] border border-sky-300 dark:border-sky-800/50 rounded-xl space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 <ArrowRightLeft className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
@@ -465,7 +465,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         ) : null}
 
         {(actionError || cloudError) && (
-          <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-red-950/40 border border-red-800/60 text-xs text-red-200">
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800/60 text-xs text-red-800 dark:text-red-200">
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
               <span>{actionError || cloudError}</span>

@@ -13,26 +13,28 @@ import {
   Hand,
   Image as ImageIcon,
   Layers,
+  Lightbulb,
   Loader2,
   Maximize2,
   MousePointer,
+  PanelLeft,
+  PanelRight,
   Pause,
   Play,
   Redo2,
+  RotateCcw,
   Save,
   SkipBack,
   SkipForward,
   Square,
   Undo2,
-  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
-  CCTV_GUIDED_MODES,
-  CCTV_GUIDED_STEPS,
-  type CctvGuidedModeId,
-} from '../../data/cctvGuidedSteps';
+  CCTV_GUIDED_CATALOG,
+  type CctvGuidedTask,
+} from '../../data/cctvGuidedCatalog';
 import { evaluateCctvSystem } from '../../engine/cctvEngine';
 import {
   CCTV_CABLE_TYPES,
@@ -52,6 +54,7 @@ import type {
 import type { NetLabProject } from '../../types/network';
 import { CctvCanvas, type CctvTool } from './CctvCanvas';
 import { CctvDeviceSidebar } from './CctvDeviceSidebar';
+import { CctvGuidedTaskModal } from './CctvGuidedTaskModal';
 import { CctvPreviewModal } from './CctvPreviewModal';
 import { CctvPropertiesSidebar } from './CctvPropertiesSidebar';
 
@@ -110,12 +113,17 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
-  // Guided CCTV Installation Mode (7 selectable systems)
+  // Responsive drawer states for laptop/tablet/mobile viewports
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+
+  // 9-Category (A–I, 75 Tasks) Guided CCTV Mode
   const [guidedOn, setGuidedOn] = useState(false);
   const [guidedSelectorOpen, setGuidedSelectorOpen] = useState(false);
-  const [guidedModeId, setGuidedModeId] = useState<CctvGuidedModeId>('ip-cctv');
+  const [guidedTaskId, setGuidedTaskId] = useState<string>(CCTV_GUIDED_CATALOG[0].id);
   const [guidedPaused, setGuidedPaused] = useState(false);
   const [guidedIndex, setGuidedIndex] = useState(0);
+  const [showHint, setShowHint] = useState(false);
 
   useEffect(() => {
     setCctvTopology(project.cctvTopology || { systemMode: 'ip', devices: [], connections: [] });
@@ -177,6 +185,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
       devices: [...cctvTopology.devices, dev],
     });
     setSelectedDeviceId(dev.id);
+    setLeftDrawerOpen(false);
   };
 
   const handleUpdateDevice = (updated: CctvDevice) => {
@@ -210,7 +219,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
     const maxY = Math.max(...cctvTopology.devices.map((d) => d.y + 96));
     const spanW = Math.max(300, maxX - minX + 80);
     const spanH = Math.max(240, maxY - minY + 80);
-    const z = Math.min(1.15, Math.max(0.55, Math.min(820 / spanW, 500 / spanH)));
+    const z = Math.min(1.15, Math.max(0.45, Math.min(820 / spanW, 500 / spanH)));
     setZoom(Number(z.toFixed(2)));
     setPan({
       x: Math.round(40 - minX * z),
@@ -218,14 +227,15 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
     });
   }, [cctvTopology.devices]);
 
-  const activeGuidedMode =
-    CCTV_GUIDED_MODES.find((m) => m.id === guidedModeId) || CCTV_GUIDED_MODES[1];
-  const activeGuidedSteps = activeGuidedMode?.steps || CCTV_GUIDED_STEPS;
+  const activeGuidedTask: CctvGuidedTask =
+    CCTV_GUIDED_CATALOG.find((t) => t.id === guidedTaskId) || CCTV_GUIDED_CATALOG[0];
+  const activeGuidedSteps = activeGuidedTask.steps;
   const activeGuidedStep = activeGuidedSteps[guidedIndex] || activeGuidedSteps[0];
   const guidedValidation = useMemo(
     () => activeGuidedStep.validate(cctvTopology, diagnostics, hasOpenedPreview),
     [activeGuidedStep, cctvTopology, diagnostics, hasOpenedPreview]
   );
+  const guidedProgressPct = Math.round(((guidedIndex + 1) / activeGuidedSteps.length) * 100);
 
   const guidedTargetId = useMemo(() => {
     if (!guidedOn || guidedPaused) return null;
@@ -244,314 +254,363 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--nl-bg-app)]">
-      {/* Top CCTV Toolbar */}
-      <div className="h-12 shrink-0 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] px-3 flex items-center justify-between gap-2 overflow-x-auto">
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onBackToDashboard}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] text-xs font-medium hover:border-sky-500"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{lang === 'si' ? 'ව්‍යාපෘති' : 'Projects'}</span>
-          </button>
+    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--background)]">
+      {/* Adaptive 2-Row CCTV Toolbar — zero clipped controls on laptop, tablet, or mobile */}
+      <div className="shrink-0 bg-[var(--surface-secondary)] border-b border-[var(--border)]">
+        {/* Row 1: Navigation, Project, Prominent Guided Mode, Preview, Export, Save */}
+        <div className="px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/70">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0">
+            <button
+              type="button"
+              onClick={onBackToDashboard}
+              title="Back to Projects Dashboard"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-sky-500"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{lang === 'si' ? 'ව්‍යාපෘති' : 'Projects'}</span>
+            </button>
 
-          <div className="px-2 py-1 rounded-md bg-cyan-500/15 border border-cyan-500/35 text-cyan-400 text-[11px] font-semibold inline-flex items-center gap-1.5">
-            <Camera className="w-3.5 h-3.5" />
-            <span className="max-w-[160px] truncate">{project.name}</span>
+            {onExitToStartup && (
+              <button
+                type="button"
+                onClick={onExitToStartup}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-cyan-800 dark:text-cyan-300 hover:border-cyan-500"
+                title="Open CCTV Startup Screen (Sample / Blank / Saved)"
+              >
+                <span>Startup</span>
+              </button>
+            )}
+
+            <div className="px-2.5 py-1 rounded-md bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-300 dark:border-cyan-500/35 text-cyan-900 dark:text-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1.5 max-w-[190px]">
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{project.name}</span>
+            </div>
           </div>
 
-          {onExitToStartup && (
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            {/* Prominent CCTV Guided Mode button (9 Categories A–I · 75 Tasks) */}
             <button
               type="button"
-              onClick={onExitToStartup}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] text-xs font-medium hover:border-cyan-500 text-cyan-300"
-              title="Open CCTV Startup Screen (Sample / Blank / Saved)"
+              onClick={() => setGuidedSelectorOpen(true)}
+              title="Open 9-Category CCTV Guided Mode (75 Tasks)"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                guidedOn
+                  ? 'bg-amber-100 dark:bg-amber-500/20 border-amber-500 text-amber-950 dark:text-amber-300'
+                  : 'bg-[var(--surface)] border-amber-400/70 dark:border-amber-500/50 text-amber-900 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10'
+              }`}
             >
-              <span>Startup</span>
+              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {guidedOn
+                  ? `GUIDED (${guidedIndex + 1}/${activeGuidedSteps.length})`
+                  : 'CCTV GUIDED MODE'}
+              </span>
             </button>
-          )}
 
-          {/* System Mode Picker */}
-          <select
-            disabled={readOnly}
-            value={cctvTopology.systemMode}
-            onChange={(e) =>
-              commitTopology({
-                ...cctvTopology,
-                systemMode: e.target.value as CctvSystemMode,
-              })
-            }
-            aria-label="CCTV System Mode"
-            className="px-2 py-1 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs font-medium"
-          >
-            <option value="analog">Mode 1: Analog (BNC + DVR)</option>
-            <option value="ip">Mode 2: IP (PoE Switch + NVR)</option>
-            <option value="direct-poe">Mode 3: Direct PoE NVR</option>
-            <option value="hybrid">Mode 4: Hybrid DVR</option>
-          </select>
-
-          {/* Starter Templates Picker */}
-          <div className="relative">
             <button
               type="button"
-              onClick={() => setTemplateMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] text-xs font-medium hover:border-sky-500"
+              onClick={() => {
+                setPreviewOpen(true);
+                setHasOpenedPreview(true);
+              }}
+              title="Open Live Simulated Camera Preview Grid (1/4/9/16)"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-semibold"
             >
-              <Layers className="w-3.5 h-3.5 text-sky-400" />
-              <span>{lang === 'si' ? 'CCTV සැකිලි' : 'Starter Modes'}</span>
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xs:inline sm:inline">Preview</span>
+              <span className="font-mono text-[11px]">
+                ({diagnostics.onlineCount}/{diagnostics.totalCameras})
+              </span>
             </button>
-            {templateMenuOpen && (
-              <div className="absolute left-0 top-10 z-50 w-80 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl p-2 space-y-1.5">
-                {CCTV_TEMPLATES.map((tpl) => (
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setExportOpen((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-sky-500"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export</span>
+              </button>
+              {exportOpen && (
+                <div className="absolute right-0 top-10 z-50 w-44 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-2xl p-1.5 text-xs space-y-1">
                   <button
-                    key={tpl.id}
                     type="button"
                     onClick={() => {
-                      commitTopology(tpl.build());
-                      setTemplateMenuOpen(false);
-                      setTimeout(() => handleFitToScreen(), 40);
+                      onExportProject(currentProjectSnapshot);
+                      setExportOpen(false);
                     }}
-                    className="w-full text-left p-2.5 rounded-lg hover:bg-sky-500/10 border border-transparent hover:border-sky-500/40"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left text-[var(--text-primary)]"
                   >
-                    <div className="text-xs font-semibold text-[var(--nl-text-primary)]">
-                      {lang === 'si' ? tpl.name.si : tpl.name.en}
-                    </div>
-                    <div className="text-[11px] text-[var(--nl-text-muted)] mt-0.5 leading-snug">
-                      {lang === 'si' ? tpl.description.si : tpl.description.en}
-                    </div>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export JSON</span>
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 7-Mode Guided CCTV Install Selector */}
-          <button
-            type="button"
-            onClick={() => setGuidedSelectorOpen(true)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-              guidedOn
-                ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
-                : 'border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:border-amber-500/50'
-            }`}
-          >
-            <GraduationCap className="w-3.5 h-3.5" />
-            <span>
-              {guidedOn
-                ? `GUIDED INSTALL (${guidedIndex + 1}/${activeGuidedSteps.length})`
-                : 'GUIDED INSTALL'}
-            </span>
-          </button>
-        </div>
-
-        {/* Center Tools */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTool('select')}
-            className={`p-1.5 rounded-lg border text-xs ${
-              activeTool === 'select'
-                ? 'bg-sky-600 text-white border-sky-500'
-                : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
-            }`}
-            title="Select / Move"
-          >
-            <MousePointer className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('pan')}
-            className={`p-1.5 rounded-lg border text-xs ${
-              activeTool === 'pan'
-                ? 'bg-sky-600 text-white border-sky-500'
-                : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
-            }`}
-            title="Pan Canvas"
-          >
-            <Hand className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('connect')}
-            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs ${
-              activeTool === 'connect'
-                ? 'bg-emerald-600 text-white border-emerald-500'
-                : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
-            }`}
-            title="Connect CCTV Cable"
-          >
-            <Cable className="w-3.5 h-3.5" />
-            <span>Connect</span>
-          </button>
-
-          <select
-            value={activeCableType}
-            onChange={(e) => {
-              setActiveCableType(e.target.value as CctvCableType);
-              setActiveTool('connect');
-            }}
-            aria-label="CCTV Cable Type"
-            className="px-2 py-1 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs"
-          >
-            {CCTV_CABLE_TYPES.map((c) => (
-              <option key={c.id} value={c.id}>
-                {lang === 'si' ? c.label.si : c.label.en}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            disabled={undoStack.length === 0}
-            onClick={handleUndo}
-            title="Undo"
-            className="p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)] disabled:opacity-35"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={redoStack.length === 0}
-            onClick={handleRedo}
-            title="Redo"
-            className="p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)] disabled:opacity-35"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
-            title="Zoom Out"
-            className="p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)]"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleFitToScreen}
-            title="Fit to Screen"
-            className="p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)]"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))))}
-            title="Zoom In"
-            className="p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)]"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setGridSnap((g) => !g)}
-            title="Toggle Grid Snap"
-            className={`p-1.5 rounded-lg border ${
-              gridSnap
-                ? 'border-sky-500/50 text-sky-400'
-                : 'border-[var(--nl-border)] text-[var(--nl-text-muted)]'
-            }`}
-          >
-            <Grid className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Right Actions: Camera Preview, Export, Save */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewOpen(true);
-              setHasOpenedPreview(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Camera Preview ({diagnostics.onlineCount}/{diagnostics.totalCameras})</span>
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setExportOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] text-xs font-medium"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export</span>
-            </button>
-            {exportOpen && (
-              <div className="absolute right-0 top-10 z-50 w-44 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl p-1.5 text-xs space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportProject(currentProjectSnapshot);
-                    setExportOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export JSON</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportSvg(currentProjectSnapshot);
-                    setExportOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Export SVG</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportPng(currentProjectSnapshot);
-                    setExportOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Export PNG</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {!readOnly && (
-            <button
-              type="button"
-              disabled={saveStatus === 'saving'}
-              onClick={() => onSaveProject(currentProjectSnapshot)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold"
-            >
-              {saveStatus === 'saving' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : saveStatus === 'saved' ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportSvg(currentProjectSnapshot);
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left text-[var(--text-primary)]"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Export SVG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportPng(currentProjectSnapshot);
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/10 text-left text-[var(--text-primary)]"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Export PNG</span>
+                  </button>
+                </div>
               )}
-              <span>{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
+            </div>
+
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={saveStatus === 'saving'}
+                onClick={() => onSaveProject(currentProjectSnapshot)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold"
+              >
+                {saveStatus === 'saving' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : saveStatus === 'saved' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Drawers (responsive), System Mode, Starter Templates, Canvas Tools, Cable Picker, Undo/Redo, Zoom */}
+        <div className="px-2.5 sm:px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setLeftDrawerOpen((v) => !v);
+                setRightDrawerOpen(false);
+              }}
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)]"
+            >
+              <PanelLeft className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>Devices</span>
             </button>
-          )}
+
+            <select
+              disabled={readOnly}
+              value={cctvTopology.systemMode}
+              onChange={(e) =>
+                commitTopology({
+                  ...cctvTopology,
+                  systemMode: e.target.value as CctvSystemMode,
+                })
+              }
+              aria-label="CCTV System Mode"
+              className="px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs font-medium text-[var(--text-primary)]"
+            >
+              <option value="analog">Mode: Analog (BNC + DVR)</option>
+              <option value="ip">Mode: IP (PoE Sw + NVR)</option>
+              <option value="direct-poe">Mode: Direct PoE NVR</option>
+              <option value="hybrid">Mode: Hybrid XVR</option>
+            </select>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setTemplateMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-sky-500"
+              >
+                <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>{lang === 'si' ? 'සැකිලි' : 'Starters'}</span>
+              </button>
+              {templateMenuOpen && (
+                <div className="absolute left-0 top-9 z-50 w-72 sm:w-80 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-2xl p-2 space-y-1.5">
+                  {CCTV_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        commitTopology(tpl.build());
+                        setTemplateMenuOpen(false);
+                        setTimeout(() => handleFitToScreen(), 40);
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg hover:bg-sky-500/10 border border-transparent hover:border-sky-500/40"
+                    >
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">
+                        {lang === 'si' ? tpl.name.si : tpl.name.en}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                        {lang === 'si' ? tpl.description.si : tpl.description.en}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="inline-flex items-center p-0.5 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              <button
+                type="button"
+                onClick={() => setActiveTool('select')}
+                className={`p-1.5 rounded-md text-xs ${
+                  activeTool === 'select'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Select / Move Tool"
+                aria-label="Select Tool"
+              >
+                <MousePointer className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool('pan')}
+                className={`p-1.5 rounded-md text-xs ${
+                  activeTool === 'pan'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Pan Canvas"
+                aria-label="Pan Tool"
+              >
+                <Hand className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool('connect')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium ${
+                  activeTool === 'connect'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Connect CCTV Cable"
+              >
+                <Cable className="w-3.5 h-3.5" />
+                <span>Connect</span>
+              </button>
+            </div>
+
+            <select
+              value={activeCableType}
+              onChange={(e) => {
+                setActiveCableType(e.target.value as CctvCableType);
+                setActiveTool('connect');
+              }}
+              aria-label="CCTV Cable Type"
+              className="px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text-primary)]"
+            >
+              {CCTV_CABLE_TYPES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {lang === 'si' ? c.label.si : c.label.en}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--border)]">
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+                title="Undo"
+                aria-label="Undo"
+                className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)] disabled:opacity-35"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                onClick={handleRedo}
+                title="Redo"
+                aria-label="Redo"
+                className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)] disabled:opacity-35"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
+                title="Zoom Out"
+                aria-label="Zoom Out"
+                className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="hidden sm:inline text-[11px] font-mono text-[var(--text-muted)] w-10 text-center tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))))}
+                title="Zoom In"
+                aria-label="Zoom In"
+                className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleFitToScreen}
+                title="Fit to Screen"
+                aria-label="Fit to Screen"
+                className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGridSnap((g) => !g)}
+                title="Toggle Grid Snap"
+                aria-label="Toggle Grid Snap"
+                className={`p-1.5 rounded-md ${
+                  gridSnap
+                    ? 'bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-400'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--surface)]'
+                }`}
+              >
+                <Grid className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRightDrawerOpen((v) => !v);
+                setLeftDrawerOpen(false);
+              }}
+              className="xl:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)]"
+            >
+              <PanelRight className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>Inspector</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Validation / Save Feedback Banner */}
       {(bannerError || saveError) && (
-        <div className="px-4 py-2 bg-red-950/60 border-b border-red-800/60 text-xs text-red-200 flex items-center justify-between gap-2">
+        <div className="px-4 py-2 bg-red-50 dark:bg-red-950/60 border-b border-red-300 dark:border-red-800/60 text-xs text-red-800 dark:text-red-200 flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
             <span>{bannerError || saveError}</span>
           </span>
           {bannerError && (
             <button
               type="button"
               onClick={() => setBannerError(null)}
-              className="text-red-300 hover:text-white underline text-[11px]"
+              className="text-red-700 dark:text-red-300 hover:underline text-[11px] font-medium"
             >
               Dismiss
             </button>
@@ -559,116 +618,181 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Guided CCTV Installation Mode Bar */}
+      {/* Enhanced CCTV Guided Mode Bar with Progress, Hint, Restart, Skip, Pause & Preview */}
       {guidedOn && (
-        <div className="px-4 py-2.5 bg-[var(--nl-bg-surface)] border-b border-amber-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[11px] font-semibold">
-                {lang === 'si' ? activeGuidedMode.name.si : activeGuidedMode.name.en}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] font-mono font-semibold">
-                Step {activeGuidedStep.stepNumber} / {activeGuidedSteps.length}
-              </span>
-              <span className="text-xs font-semibold text-[var(--nl-text-primary)]">
-                {lang === 'si' ? activeGuidedStep.title.si : activeGuidedStep.title.en}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
-                  guidedValidation.passed
-                    ? 'bg-emerald-500/15 text-emerald-400'
-                    : 'bg-sky-500/15 text-sky-300'
-                }`}
-              >
-                {guidedValidation.passed && <CheckCircle2 className="w-3 h-3" />}
-                <span>
-                  {lang === 'si'
-                    ? guidedValidation.statusText.si
-                    : guidedValidation.statusText.en}
+        <div className="px-3.5 py-2.5 bg-[var(--surface)] border-b border-amber-400/70 dark:border-amber-500/40 space-y-2">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded bg-cyan-100 dark:bg-cyan-500/15 text-cyan-900 dark:text-cyan-300 text-[11px] font-semibold">
+                  {lang === 'si' ? activeGuidedTask.name.si : activeGuidedTask.name.en}
                 </span>
-              </span>
+                <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-950 dark:text-amber-300 text-[11px] font-mono font-semibold">
+                  Step {activeGuidedStep.stepNumber}/{activeGuidedSteps.length}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
+                    guidedValidation.passed
+                      ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-400'
+                      : 'bg-sky-100 dark:bg-sky-500/15 text-sky-900 dark:text-sky-300'
+                  }`}
+                >
+                  {guidedValidation.passed && <CheckCircle2 className="w-3 h-3" />}
+                  <span>
+                    {lang === 'si'
+                      ? guidedValidation.statusText.si
+                      : guidedValidation.statusText.en}
+                  </span>
+                </span>
+              </div>
+              {!guidedPaused && (
+                <>
+                  <p className="text-xs text-[var(--text-primary)] font-medium">
+                    {lang === 'si' ? activeGuidedStep.title.si : activeGuidedStep.title.en} —{' '}
+                    <span className="font-normal text-[var(--text-secondary)]">
+                      {lang === 'si'
+                        ? activeGuidedStep.instruction.si
+                        : activeGuidedStep.instruction.en}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-amber-900 dark:text-amber-300/90">
+                    <strong>WHY:</strong>{' '}
+                    {lang === 'si' ? activeGuidedStep.why.si : activeGuidedStep.why.en}
+                  </p>
+                  {showHint && (
+                    <div className="p-2 rounded-lg bg-sky-50 dark:bg-sky-950/35 border border-sky-300 dark:border-sky-800/60 text-[11px] text-sky-900 dark:text-sky-200">
+                      <strong>Hint:</strong>{' '}
+                      {activeGuidedStep.hint
+                        ? lang === 'si'
+                          ? activeGuidedStep.hint.si
+                          : activeGuidedStep.hint.en
+                        : activeGuidedTask.troubleshootingTip.en}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-            <p className="text-xs text-[var(--nl-text-secondary)]">
-              {lang === 'si' ? activeGuidedStep.instruction.si : activeGuidedStep.instruction.en}
-            </p>
-            <p className="text-[11px] text-amber-300/90">
-              <strong>WHY:</strong>{' '}
-              {lang === 'si' ? activeGuidedStep.why.si : activeGuidedStep.why.en}
-            </p>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-            {activeGuidedStep.targetCategory === 'preview' && (
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              {activeGuidedStep.targetCategory === 'preview' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewOpen(true);
+                    setHasOpenedPreview(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-medium"
+                >
+                  Open Preview
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowHint((h) => !h)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border)] text-[11px] font-medium text-[var(--text-primary)] hover:border-sky-500"
+                title="Show troubleshooting hint"
+              >
+                <Lightbulb className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Hint</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuidedSelectorOpen(true)}
+                className="px-2 py-1 rounded-lg border border-[var(--border)] hover:border-amber-500 text-[11px] font-medium text-[var(--text-primary)]"
+              >
+                Switch
+              </button>
               <button
                 type="button"
                 onClick={() => {
-                  setPreviewOpen(true);
-                  setHasOpenedPreview(true);
+                  setGuidedIndex(0);
+                  setGuidedPaused(false);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium"
+                className="p-1.5 rounded-lg border border-[var(--border)] text-[var(--text-secondary)]"
+                title="Restart task"
               >
-                Open Preview
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setGuidedSelectorOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] hover:border-amber-500/50 text-xs"
-            >
-              {lang === 'si' ? 'වෙනත් ක්‍රමයක්' : 'Switch Mode'}
-            </button>
-            <button
-              type="button"
-              disabled={guidedIndex === 0}
-              onClick={() => setGuidedIndex((i) => Math.max(0, i - 1))}
-              className="p-1.5 rounded-lg border border-[var(--nl-border)] disabled:opacity-40"
-              title="Previous Step"
-            >
-              <SkipBack className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuidedPaused((p) => !p)}
-              className="p-1.5 rounded-lg border border-[var(--nl-border)]"
-              title={guidedPaused ? 'Resume Guidance' : 'Pause Guidance'}
-            >
-              {guidedPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              disabled={guidedIndex >= activeGuidedSteps.length - 1}
-              onClick={() => setGuidedIndex((i) => Math.min(activeGuidedSteps.length - 1, i + 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium"
-            >
-              <span>Next</span>
-              <SkipForward className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuidedOn(false)}
-              className="p-1.5 rounded-lg border border-[var(--nl-border)] text-red-400"
-              title="Stop Guided Mode"
-            >
-              <Square className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                disabled={guidedIndex === 0}
+                onClick={() => setGuidedIndex((i) => Math.max(0, i - 1))}
+                className="p-1.5 rounded-lg border border-[var(--border)] text-[var(--text-secondary)] disabled:opacity-40"
+                title="Previous Step"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuidedPaused((p) => !p)}
+                className="p-1.5 rounded-lg border border-[var(--border)] text-[var(--text-secondary)]"
+                title={guidedPaused ? 'Resume Guidance' : 'Pause Guidance'}
+              >
+                {guidedPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                disabled={guidedIndex >= activeGuidedSteps.length - 1}
+                onClick={() =>
+                  setGuidedIndex((i) => Math.min(activeGuidedSteps.length - 1, i + 1))
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium"
+              >
+                <span>{guidedValidation.passed ? 'Next' : 'Skip'}</span>
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuidedOn(false)}
+                className="p-1.5 rounded-lg border border-[var(--border)] text-red-600 dark:text-red-400"
+                title="Stop Guided Mode"
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="w-full h-1.5 rounded-full bg-[var(--background)] overflow-hidden">
+            <div
+              className="h-full bg-amber-500 transition-all duration-300"
+              style={{ width: `${guidedProgressPct}%` }}
+            />
           </div>
         </div>
       )}
 
-      {/* Main 3-Pane CCTV Workbench */}
-      <div className="flex-1 flex overflow-hidden">
-        <CctvDeviceSidebar
-          lang={lang}
-          highlightedCategory={
-            guidedOn &&
-            !guidedPaused &&
-            activeGuidedStep.targetCategory &&
-            activeGuidedStep.targetCategory !== 'preview'
-              ? activeGuidedStep.targetCategory
-              : undefined
-          }
-          onAddDevice={(type) => handleAddDevice(type)}
-        />
+      {/* Main 3-Pane Responsive CCTV Workbench */}
+      <div className="relative flex-1 flex overflow-hidden">
+        {(leftDrawerOpen || rightDrawerOpen) && (
+          <div
+            className="xl:hidden fixed inset-0 z-20 bg-black/45"
+            onClick={() => {
+              setLeftDrawerOpen(false);
+              setRightDrawerOpen(false);
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        <div
+          className={`${
+            leftDrawerOpen ? 'flex absolute inset-y-0 left-0 z-30 shadow-2xl' : 'hidden'
+          } lg:flex lg:static min-h-0`}
+        >
+          <CctvDeviceSidebar
+            lang={lang}
+            highlightedCategory={
+              guidedOn &&
+              !guidedPaused &&
+              activeGuidedStep.targetCategory &&
+              activeGuidedStep.targetCategory !== 'preview'
+                ? activeGuidedStep.targetCategory
+                : undefined
+            }
+            onAddDevice={(type) => handleAddDevice(type)}
+            onCloseDrawer={() => setLeftDrawerOpen(false)}
+          />
+        </div>
 
         <CctvCanvas
           devices={cctvTopology.devices}
@@ -774,25 +898,32 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
           onSwitchToConnect={() => setActiveTool('connect')}
         />
 
-        <CctvPropertiesSidebar
-          lang={lang}
-          device={selectedDevice}
-          topology={cctvTopology}
-          diagnostics={diagnostics}
-          readOnly={readOnly}
-          onUpdateDevice={handleUpdateDevice}
-          onDeleteDevice={handleDeleteDevice}
-          onDisconnectLink={(connId) => {
-            commitTopology({
-              ...cctvTopology,
-              connections: cctvTopology.connections.filter((c) => c.id !== connId),
-            });
-          }}
-          onOpenPreview={() => {
-            setPreviewOpen(true);
-            setHasOpenedPreview(true);
-          }}
-        />
+        <div
+          className={`${
+            rightDrawerOpen ? 'flex absolute inset-y-0 right-0 z-30 shadow-2xl' : 'hidden'
+          } xl:flex xl:static min-h-0`}
+        >
+          <CctvPropertiesSidebar
+            lang={lang}
+            device={selectedDevice}
+            topology={cctvTopology}
+            diagnostics={diagnostics}
+            readOnly={readOnly}
+            onUpdateDevice={handleUpdateDevice}
+            onDeleteDevice={handleDeleteDevice}
+            onDisconnectLink={(connId) => {
+              commitTopology({
+                ...cctvTopology,
+                connections: cctvTopology.connections.filter((c) => c.id !== connId),
+              });
+            }}
+            onOpenPreview={() => {
+              setPreviewOpen(true);
+              setHasOpenedPreview(true);
+            }}
+            onCloseDrawer={() => setRightDrawerOpen(false)}
+          />
+        </div>
       </div>
 
       <CctvPreviewModal
@@ -803,85 +934,26 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
           cctvTopology.devices.find((d) => d.type === 'cctv-monitor')?.monitorConfig?.layout || 4
         }
         onClose={() => setPreviewOpen(false)}
-        onSelectCamera={(camId) => setSelectedDeviceId(camId)}
+        onSelectCamera={(camId) => {
+          setSelectedDeviceId(camId);
+          setRightDrawerOpen(true);
+        }}
       />
 
-      {/* 7-Mode CCTV Guided Install Selector Modal */}
-      {guidedSelectorOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Select CCTV Guided Install System"
-        >
-          <div className="w-full max-w-3xl max-h-[88vh] bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-xs">
-            <div className="px-5 py-4 border-b border-[var(--nl-border)] flex items-center justify-between gap-3 bg-[var(--nl-bg-surface-2)]">
-              <div className="flex items-center gap-2.5">
-                <GraduationCap className="w-5 h-5 text-amber-400 shrink-0" />
-                <div>
-                  <h2 className="text-sm sm:text-base font-bold text-[var(--nl-text-primary)]">
-                    {lang === 'si'
-                      ? 'ඔබ ගොඩනඟන්නේ කුමන CCTV පද්ධතියද?'
-                      : 'Which CCTV system do you want to build?'}
-                  </h2>
-                  <p className="text-[11px] text-[var(--nl-text-muted)]">
-                    {lang === 'si'
-                      ? 'පද්ධති 7න් එකක් තෝරන්න — ඔබේ දැනට පවතින Canvas සැලැස්ම ආරක්ෂිතයි.'
-                      : 'Choose one of 7 CCTV installation guides. Starting Guided Install never overwrites your canvas.'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGuidedSelectorOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
-                aria-label="Close CCTV Guided Selector"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-3">
-              {CCTV_GUIDED_MODES.map((mode) => {
-                const isSelected = guidedModeId === mode.id && guidedOn;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => {
-                      setGuidedModeId(mode.id);
-                      setGuidedIndex(0);
-                      setGuidedPaused(false);
-                      setGuidedOn(true);
-                      setGuidedSelectorOpen(false);
-                    }}
-                    className={`text-left p-3.5 rounded-xl border transition-colors space-y-1.5 ${
-                      isSelected
-                        ? 'bg-amber-500/15 border-amber-500'
-                        : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] hover:border-amber-500/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-xs text-[var(--nl-text-primary)]">
-                        {lang === 'si' ? mode.name.si : mode.name.en}
-                      </span>
-                      <span className="text-[10px] font-mono text-amber-300 shrink-0">
-                        {mode.steps.length} steps
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[var(--nl-text-muted)] leading-relaxed">
-                      {lang === 'si' ? mode.summary.si : mode.summary.en}
-                    </p>
-                    <div className="text-[10px] font-mono text-cyan-400 pt-1">
-                      {lang === 'si' ? mode.recommendedDevices.si : mode.recommendedDevices.en}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      <CctvGuidedTaskModal
+        isOpen={guidedSelectorOpen}
+        lang={lang}
+        activeTaskId={guidedOn ? guidedTaskId : undefined}
+        onClose={() => setGuidedSelectorOpen(false)}
+        onStartTask={(task) => {
+          setGuidedTaskId(task.id);
+          setGuidedIndex(0);
+          setGuidedPaused(false);
+          setShowHint(false);
+          setGuidedOn(true);
+          setGuidedSelectorOpen(false);
+        }}
+      />
     </div>
   );
 };

@@ -12,6 +12,7 @@ import {
 import type { BilingualText } from '../types/academy';
 import type { DeviceType, NetworkDevice, TopologyState } from '../types/network';
 import type { DesktopAppId } from '../components/modals/DeviceConfigModal';
+import { NETWORK_GUIDED_TASKS_EXTRA } from './guidedTasks/networkTasksExtra';
 
 export interface GuidedStepValidationResult {
   passed: boolean;
@@ -1570,6 +1571,7 @@ export const GUIDED_NETWORK_TRACKS: GuidedTrack[] = [
   TRACK_MULTI_SUBNET_ROUTER,
   TRACK_TROUBLESHOOT_IP,
   TRACK_BRANCH_ENTERPRISE,
+  ...NETWORK_GUIDED_TASKS_EXTRA,
 ];
 
 export function getGuidedTracksByCategory(categoryId: GuidedCategoryId): GuidedTrack[] {

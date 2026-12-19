@@ -1042,7 +1042,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
                     onDeleteDevice(contextDevice.id);
                     setContextMenu(null);
                   }}
-                  className="w-full text-left px-3 py-1.5 text-red-400 hover:bg-red-950/50 border-t border-[var(--nl-border)] mt-1 pt-1.5"
+                  className="w-full text-left px-3 py-1.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 border-t border-[var(--nl-border)] mt-1 pt-1.5"
                 >
                   Delete Device
                 </button>

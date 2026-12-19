@@ -439,10 +439,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </nav>
 
         <div className="hidden lg:block p-3 border-t border-[var(--nl-border)] space-y-2 text-[11px]">
-          <div className="flex items-center justify-between text-[var(--nl-text-muted)]">
+          <div className="flex items-center justify-between text-[var(--nl-text-muted)] gap-2">
             <span>Admin SDK</span>
-            <span className={health.adminSdkConfigured ? 'text-emerald-400 font-mono' : 'text-amber-400 font-mono'}>
-              {health.adminSdkConfigured ? 'Connected' : 'Read-Only Fallback'}
+            <span
+              className={`font-mono font-medium truncate ${
+                !healthLoaded
+                  ? 'text-[var(--nl-text-muted)]'
+                  : health.adminSdkConfigured
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : health.diagnosticCode === 'missing-env'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-red-700 dark:text-red-400'
+              }`}
+            >
+              {!healthLoaded
+                ? 'Checking...'
+                : health.adminSdkConfigured
+                ? 'Connected'
+                : health.diagnosticCode === 'missing-env'
+                ? 'Not Configured'
+                : health.diagnosticCode === 'firestore-unreachable'
+                ? 'Firestore Error'
+                : health.diagnosticCode === 'auth-verification-failed'
+                ? 'Auth Probe Error'
+                : 'Init Failed'}
             </span>
           </div>
           <button
@@ -482,42 +502,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {healthLoaded && !health.adminSdkConfigured && (
-            <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-700/50 text-xs text-amber-200 flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-semibold">Firebase Admin SDK Server Credentials Not Mounted</div>
-                <p className="mt-0.5 text-amber-200/85">
-                  Firestore course, lesson, quiz, and announcement management works directly via
-                  Firebase Custom Claims. To enable server-side user listing, account enable/disable,
-                  deletion, Custom Claim role assignment, and server quiz grading, configure{' '}
-                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</code> in Vercel Environment
-                  Variables (or{' '}
-                  <code className="font-mono">FIREBASE_SERVICE_ACCOUNT_PATH</code> locally) and redeploy.
-                  {health.diagnosticMessage ? ` Status: ${health.diagnosticMessage}` : ''}
-                </p>
+          {healthLoaded && health.adminSdkConfigured && (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-700/60 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="font-semibold">Admin SDK Connected</span>
+                <span className="text-emerald-800/85 dark:text-emerald-200/80 font-mono text-[11px]">
+                  · {health.projectId} · Auth OK · Firestore OK
+                  {health.environment ? ` · ${health.environment}` : ''}
+                </span>
               </div>
+              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                {usersSource === 'admin-sdk' ? 'Live Server Mode' : 'Verified'}
+              </span>
             </div>
           )}
 
+          {healthLoaded && !health.adminSdkConfigured && (() => {
+            const isMissing = health.diagnosticCode === 'missing-env';
+            const isFsFail = health.diagnosticCode === 'firestore-unreachable';
+            const isAuthFail = health.diagnosticCode === 'auth-verification-failed';
+            const title = isMissing
+              ? 'Admin SDK Not Configured'
+              : isFsFail
+              ? 'Firestore Connection Failed'
+              : isAuthFail
+              ? 'Authentication Verification Failed'
+              : 'Admin SDK Initialization Failed';
+            const detailTone = isMissing
+              ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/50 text-amber-950 dark:text-amber-200'
+              : 'bg-red-50 dark:bg-red-950/35 border-red-300 dark:border-red-800/60 text-red-950 dark:text-red-200';
+            const iconTone = isMissing
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-red-600 dark:text-red-400';
+
+            return (
+              <div className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${detailTone}`}>
+                <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${iconTone}`} />
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold flex flex-wrap items-center gap-2">
+                    <span>{title}</span>
+                    {health.diagnosticCode && (
+                      <span className="font-mono text-[10px] opacity-80">
+                        [{health.diagnosticCode}]
+                      </span>
+                    )}
+                    {health.environment && (
+                      <span className="font-mono text-[10px] opacity-80">
+                        env: {health.environment}
+                      </span>
+                    )}
+                  </div>
+                  <p className="leading-relaxed opacity-90">
+                    {health.diagnosticMessage ||
+                      'Check FIREBASE_SERVICE_ACCOUNT_JSON in your server environment variables and redeploy.'}
+                  </p>
+                  <p className="text-[11px] opacity-80">
+                    Course, lesson, quiz, and announcement management still work directly via Firebase Custom Claims.
+                    {isMissing
+                      ? ' Configure FIREBASE_SERVICE_ACCOUNT_JSON for Production in Vercel Environment Variables and redeploy.'
+                      : ' Verify the JSON structure, private_key \\n formatting, project_id (netlab-7c157), and IAM permissions.'}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
           {telemetryWarning &&
             ['overview', 'users', 'roles', 'students', 'reports'].includes(activeSection) && (
-              <div className="p-3.5 rounded-xl bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/50 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>{telemetryWarning}</span>
               </div>
             )}
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-950/40 border border-red-800/60 text-xs text-red-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800/60 text-xs text-red-900 dark:text-red-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {notice && (
-            <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-700/60 text-xs text-emerald-200 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/60 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <span>{notice}</span>
             </div>
           )}
@@ -1266,7 +1334,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Provision initial Super Admin Firebase Custom Claims securely from your terminal
                   using a local Firebase Service Account key (never committed to Git):
                 </p>
-                <pre className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px] overflow-x-auto text-sky-300">
+                <pre className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px] overflow-x-auto text-sky-800 dark:text-sky-300">
                   FIREBASE_SERVICE_ACCOUNT_PATH=./serviceAccountKey.json node
                   scripts/create-super-admin.js --email your-admin@domain.com
                 </pre>

@@ -66,7 +66,7 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg"
+            className="p-1.5 text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] rounded-lg"
             aria-label="Close templates"
           >
             <X className="w-4 h-4" />
@@ -92,7 +92,7 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
               className={`px-3 py-1 rounded-md font-medium whitespace-nowrap ${
                 categoryFilter === c.id
                   ? 'bg-sky-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-[var(--nl-text-secondary)] hover:text-[var(--nl-text-primary)]'
               }`}
             >
               {c.label}
@@ -120,7 +120,7 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
                 <div className="text-xs font-semibold">
                   {lang === 'si' ? t.title.si : t.title.en}
                 </div>
-                <p className="text-[11px] text-slate-400 line-clamp-2 mt-1">
+                <p className="text-[11px] text-[var(--nl-text-muted)] line-clamp-2 mt-1">
                   {lang === 'si' ? t.description.si : t.description.en}
                 </p>
               </button>
@@ -133,29 +133,29 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
               <h3 className="text-base font-semibold text-[var(--nl-text-primary)]">
                 {lang === 'si' ? activeTemplate.title.si : activeTemplate.title.en}
               </h3>
-              <p className="text-slate-400 mt-1 leading-relaxed">
+              <p className="text-[var(--nl-text-secondary)] mt-1 leading-relaxed">
                 {lang === 'si' ? activeTemplate.description.si : activeTemplate.description.en}
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
-                <div className="text-[11px] font-semibold text-sky-400 mb-1">
+                <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 mb-1">
                   Required Devices
                 </div>
-                <div className="text-slate-300">{activeTemplate.devicesSummary}</div>
+                <div className="text-[var(--nl-text-primary)]">{activeTemplate.devicesSummary}</div>
               </div>
               <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg">
-                <div className="text-[11px] font-semibold text-emerald-400 mb-1">
+                <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
                   Required Cables &amp; Ports
                 </div>
-                <div className="text-slate-300">{activeTemplate.cablesSummary}</div>
+                <div className="text-[var(--nl-text-primary)]">{activeTemplate.cablesSummary}</div>
               </div>
             </div>
 
             <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-300">IP Addressing Plan</div>
-              <ul className="space-y-1 font-mono text-[11px] text-sky-300">
+              <div className="text-[11px] font-semibold text-[var(--nl-text-primary)]">IP Addressing Plan</div>
+              <ul className="space-y-1 font-mono text-[11px] text-sky-800 dark:text-sky-300">
                 {activeTemplate.ipPlan.map((line, i) => (
                   <li key={i}>• {line}</li>
                 ))}
@@ -163,15 +163,15 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
             </div>
 
             <div className="p-3 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-300">
+              <div className="text-[11px] font-semibold text-[var(--nl-text-primary)]">
                 {lang === 'si' ? 'පරීක්ෂා කිරීමේ පියවර' : 'Verification & Test Steps'}
               </div>
-              <ol className="space-y-1 text-slate-300 list-decimal list-inside">
+              <ol className="space-y-1 text-[var(--nl-text-secondary)] list-decimal list-inside">
                 {activeTemplate.testSteps.map((s, i) => (
                   <li key={i}>{lang === 'si' ? s.si : s.en}</li>
                 ))}
               </ol>
-              <div className="pt-1.5 flex items-start gap-1.5 text-emerald-400 text-[11px]">
+              <div className="pt-1.5 flex items-start gap-1.5 text-emerald-700 dark:text-emerald-400 text-[11px]">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
                   {lang === 'si'
@@ -182,8 +182,8 @@ export const NetworkTemplatesModal: React.FC<NetworkTemplatesModalProps> = ({
             </div>
 
             {confirmOverwrite ? (
-              <div className="p-4 bg-amber-500/10 border border-amber-500/40 rounded-lg space-y-3">
-                <div className="flex items-start gap-2 text-amber-300">
+              <div className="p-4 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-lg space-y-3">
+                <div className="flex items-start gap-2 text-amber-900 dark:text-amber-300">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-semibold">

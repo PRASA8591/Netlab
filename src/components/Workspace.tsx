@@ -1211,7 +1211,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             </button>
           </div>
 
-          <div className="hidden xl:flex items-center gap-0.5 pl-1 border-l border-[var(--nl-border)]">
+          <div className="hidden sm:flex items-center gap-0.5 pl-1 border-l border-[var(--nl-border)]">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}
@@ -1278,7 +1278,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
               guidedOn
                 ? 'bg-emerald-600 border-emerald-500 text-white'
-                : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] text-sky-400 hover:border-sky-500'
+                : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] text-sky-700 dark:text-sky-400 hover:border-sky-500'
             }`}
           >
             <Compass className="w-3.5 h-3.5" />
@@ -1305,7 +1305,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   handleDeleteConnection(selectedConnectionId);
                 }
               }}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-300 bg-red-950/40 hover:bg-red-900/50 border border-red-800/50 rounded-lg transition-colors whitespace-nowrap"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-800 dark:text-red-300 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 border border-red-300 dark:border-red-800/50 rounded-lg transition-colors whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Delete</span>
@@ -1387,7 +1387,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   type="button"
                   onClick={() => (onRetrySave || onSaveProject)(currentProjectSnapshot)}
                   title={saveError || tw.saveFailed}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-red-950/60 border border-red-700/60 text-red-300 hover:bg-red-900/60 rounded-lg whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700/60 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 rounded-lg whitespace-nowrap"
                 >
                   <AlertCircle className="w-3.5 h-3.5" />
                   <span>{tw.retry}</span>
@@ -1523,9 +1523,19 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       {/* Main 3-Column IDE Body */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        {(mobileLeftOpen || mobileRightOpen) && (
+          <div
+            className="lg:hidden fixed inset-0 z-20 bg-black/45"
+            onClick={() => {
+              setMobileLeftOpen(false);
+              setMobileRightOpen(false);
+            }}
+            aria-hidden="true"
+          />
+        )}
         <div
           className={`${
-            mobileLeftOpen ? 'flex absolute inset-y-0 left-0 z-30 shadow-2xl' : 'hidden'
+            mobileLeftOpen ? 'flex absolute inset-y-0 left-0 z-30 shadow-2xl max-w-[85vw]' : 'hidden'
           } lg:flex lg:static min-h-0`}
         >
           <DeviceLibrarySidebar onQuickAddDevice={handleQuickAddDevice} />

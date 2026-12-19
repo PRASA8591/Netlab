@@ -337,7 +337,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
         <div
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-slate-900/95 border border-sky-500/50 text-xs text-sky-200 shadow-lg flex items-center gap-2.5"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[92%] px-3.5 py-1.5 rounded-lg bg-[var(--nl-bg-surface)]/95 border border-sky-500/50 text-xs text-sky-900 dark:text-sky-200 shadow-lg flex items-center gap-2.5 flex-wrap"
         >
           <Cable className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>
@@ -354,7 +354,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                 setPendingConnectSrc(null);
                 setPortPicker(null);
               }}
-              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-amber-300 font-medium"
+              className="px-2 py-0.5 rounded bg-amber-100 dark:bg-slate-800 hover:bg-amber-200 dark:hover:bg-slate-700 text-[11px] text-amber-900 dark:text-amber-300 font-medium"
             >
               Cancel (Esc)
             </button>
@@ -545,11 +545,11 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
               }}
               className={`pointer-events-auto absolute rounded-xl border p-2 flex flex-col justify-between transition-shadow ${
                 isConnectSource
-                  ? 'border-emerald-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(16,185,129,0.5)]'
+                  ? 'border-emerald-500 bg-emerald-50/95 dark:bg-slate-900/95 shadow-[0_0_0_2px_rgba(16,185,129,0.5)]'
                   : hasCompatiblePort
-                  ? 'border-cyan-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(34,211,238,0.45)]'
+                  ? 'border-cyan-500 bg-cyan-50/95 dark:bg-slate-900/95 shadow-[0_0_0_2px_rgba(34,211,238,0.45)]'
                   : isSelected
-                  ? 'border-sky-400 bg-slate-900/95 shadow-[0_0_0_2px_rgba(56,189,248,0.35)]'
+                  ? 'border-sky-500 bg-sky-50/95 dark:bg-slate-900/95 shadow-[0_0_0_2px_rgba(56,189,248,0.35)]'
                   : 'border-[var(--nl-border)] bg-[var(--nl-bg-surface)]/95 hover:border-sky-500/60 shadow-md'
               } ${!dev.powerOn ? 'opacity-55' : ''}`}
             >
@@ -558,7 +558,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
               )}
 
               <div className="flex items-start justify-between gap-1.5">
-                <div className="w-8 h-8 rounded-lg bg-slate-950/70 border border-[var(--nl-border)] flex items-center justify-center text-sky-400 shrink-0">
+                <div className="w-8 h-8 rounded-lg bg-[var(--nl-bg-app)] dark:bg-slate-950/70 border border-[var(--nl-border)] flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
                   <CctvDeviceIcon type={dev.type} className="w-4 h-4" />
                 </div>
 
@@ -570,7 +570,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                         ? 'bg-red-500/20 text-red-400 border border-red-500/50'
                         : camDiag.online
                         ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40'
                     }`}
                   >
                     {camDiag.recording ? '● REC' : camDiag.online ? 'ONLINE' : 'OFFLINE'}
@@ -579,8 +579,8 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
                       poe.overloaded
-                        ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-                        : 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
+                        ? 'bg-red-100 dark:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-300 dark:border-red-500/40'
+                        : 'bg-cyan-100 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-300 border border-cyan-300 dark:border-cyan-500/40'
                     }`}
                   >
                     {poe.usedWatts}/{poe.budgetWatts}W
@@ -589,8 +589,8 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
                       monSig.hasSignal
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-amber-500/20 text-amber-300'
+                        ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400'
+                        : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
                     }`}
                   >
                     {monSig.hasSignal ? 'HDMI OK' : 'NO SIG'}
@@ -599,8 +599,8 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
                       dev.storageConfig.formatted
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-orange-500/20 text-orange-300'
+                        ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400'
+                        : 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300'
                     }`}
                   >
                     {dev.storageConfig.capacityTb}TB {dev.storageConfig.formatted ? 'OK' : 'RAW'}
@@ -635,7 +635,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                       if (renameDraft.trim()) onRenameDevice(dev.id, renameDraft.trim());
                       setRenamingId(null);
                     }}
-                    className="w-full px-1 py-0.5 bg-slate-950 border border-sky-400 rounded text-[11px] font-semibold text-white focus:outline-none"
+                    className="w-full px-1 py-0.5 bg-[var(--nl-bg-app)] border border-sky-500 rounded text-[11px] font-semibold text-[var(--nl-text-primary)] focus:outline-none"
                   />
                 ) : (
                   <div className="text-[11px] font-semibold text-[var(--nl-text-primary)] truncate">
@@ -671,7 +671,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
             <button
               type="button"
               onClick={() => setPortPicker(null)}
-              className="text-slate-400 hover:text-white px-1"
+              className="text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] px-1"
               aria-label="Close port selector"
             >
               ×
@@ -706,7 +706,7 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
                 }}
                 className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
                   compatWithPending
-                    ? 'hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    ? 'hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-400/50 dark:border-emerald-500/30'
                     : 'hover:bg-sky-500/15 disabled:opacity-45'
                 }`}
               >

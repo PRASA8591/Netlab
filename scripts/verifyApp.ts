@@ -549,6 +549,8 @@ async function runLiveApiTests() {
     getContext: () => null,
     getDiagnostics: () => ({
       configured: false,
+      credentialsConfigured: false,
+      credentialSource: 'none',
       code: 'missing-env',
       message: 'FIREBASE_SERVICE_ACCOUNT_JSON is not set.',
       projectId: 'netlab-7c157',
@@ -580,6 +582,25 @@ async function runLiveApiTests() {
     assert.equal(unconfUsers.status, 503);
     const unconfBody = (await unconfUsers.json()) as { code: string };
     assert.equal(unconfBody.code, 'admin-sdk-unconfigured');
+
+    const adminHealthRes = await fetch(`${base}/api/admin/health`);
+    assert.equal(adminHealthRes.status, 200);
+    const adminHealthText = await adminHealthRes.text();
+    const adminHealthJson = JSON.parse(adminHealthText) as {
+      status: string;
+      adminSdkInitialized: boolean;
+      credentialsConfigured: boolean;
+      diagnosticCode: string;
+      authVerificationAvailable: boolean;
+      firestoreAvailable: boolean;
+    };
+    assert.equal(adminHealthJson.status, 'unconfigured');
+    assert.equal(adminHealthJson.adminSdkInitialized, false);
+    assert.equal(adminHealthJson.credentialsConfigured, false);
+    assert.equal(adminHealthJson.diagnosticCode, 'missing-env');
+    assert.equal(adminHealthJson.authVerificationAvailable, false);
+    assert.equal(adminHealthJson.firestoreAvailable, false);
+    assert.equal(/PRIVATE KEY|client_email|@.*\.iam\.gserviceaccount/i.test(adminHealthText), false);
   } finally {
     unconfServer.close();
   }
@@ -731,9 +752,12 @@ async function runLiveApiTests() {
         auth: mockAuth as unknown as FirebaseAdminContext['auth'],
         db: mockDb as unknown as FirebaseAdminContext['db'],
         projectId: 'netlab-7c157',
+        credentialSource: 'inline-json',
       }) satisfies FirebaseAdminContext,
     getDiagnostics: () => ({
       configured: true,
+      credentialsConfigured: true,
+      credentialSource: 'inline-json',
       code: 'ready',
       message: 'Ready',
       projectId: 'netlab-7c157',
@@ -844,10 +868,26 @@ async function runLiveApiTests() {
     assert.equal(gradeJson.attempt.serverVerified, true);
     assert.equal(gradeJson.perQuestion.q1.correct, true);
 
-    passedCount += 3;
+    const confHealthRes = await fetch(`${base}/api/admin/health`);
+    assert.equal(confHealthRes.status, 200);
+    const confHealthText = await confHealthRes.text();
+    const confHealthJson = JSON.parse(confHealthText) as {
+      status: string;
+      adminSdkInitialized: boolean;
+      authVerificationAvailable: boolean;
+      firestoreAvailable: boolean;
+    };
+    assert.equal(confHealthJson.status, 'ok');
+    assert.equal(confHealthJson.adminSdkInitialized, true);
+    assert.equal(confHealthJson.authVerificationAvailable, true);
+    assert.equal(confHealthJson.firestoreAvailable, true);
+    assert.equal(/PRIVATE KEY|client_email|@.*\.iam\.gserviceaccount|master@prasatek/i.test(confHealthText), false);
+
+    passedCount += 4;
     console.log('PASS: Unconfigured Admin SDK returns clean 503 + diagnostic health');
     console.log('PASS: Admin vs Super Admin vs Student RBAC & role management HTTP endpoints enforced');
     console.log('PASS: Server-side /api/quiz/grade returns verified ServerQuizGradeResponse');
+    console.log('PASS: /api/admin/health probes Auth + Firestore with zero secret/email leakage');
   } finally {
     confServer.close();
   }
@@ -1063,7 +1103,7 @@ test('CCTV Lab supports 15 devices, 4 modes, PoE budget limits, HDD format gate 
 // 8. Categories A-H Guided Mode, Printer Wireless/Queue, Firewall ACL Rule Order & 7-Mode CCTV Guided Install
 test('Guided Mode Categories A-H populate cleanly, evaluate required devices & validate real Printer/Firewall/Troubleshooting labs', () => {
   assert.equal(GUIDED_CATEGORIES.length, 8);
-  assert.equal(GUIDED_NETWORK_TRACKS.length, 12);
+  assert.equal(GUIDED_NETWORK_TRACKS.length, 69);
   for (const cat of GUIDED_CATEGORIES) {
     assert.ok(
       getGuidedTracksByCategory(cat.id).length >= 1,
@@ -1212,7 +1252,153 @@ test('Blank CCTV projects start empty, cable validation enforces port rules & al
   assert.equal(occupiedLink.valid, false);
 });
 
+// 9. Upgrade v2.5 Automated Tests: Flexible Admin JSON Parser, 75 CCTV Tasks (A-I) & 69 Network Tasks (A-H)
+import {
+  CCTV_GUIDED_CATALOG,
+  CCTV_GUIDED_CATEGORIES,
+  getCctvTasksByCategory,
+} from '../src/data/cctvGuidedCatalog';
+import { sanitizeDiagnosticMessage } from '../src/server/firebaseAdmin';
+
+test('Flexible service account JSON parser handles BOM, double-JSON, raw newlines, Base64 & sanitizes secrets', () => {
+  const baseSa = {
+    type: 'service_account',
+    project_id: EXPECTED_FIREBASE_PROJECT_ID,
+    client_email: 'firebase-adminsdk@netlab-7c157.iam.gserviceaccount.com',
+    private_key: '-----BEGIN PRIVATE KEY-----\\nSYNTHETIC_PEM_BODY\\n-----END PRIVATE KEY-----\\n',
+  };
+  const jsonStr = JSON.stringify(baseSa);
+
+  // 1. UTF-8 BOM + outer quotes
+  const bomRes = parseAndValidateServiceAccountJson(`\uFEFF"${jsonStr.replace(/"/g, '\\"')}"`);
+  assert.equal(bomRes.ok, true);
+
+  // 2. Double-JSON stringified (common Vercel paste quirk)
+  const doubleJsonRes = parseAndValidateServiceAccountJson(JSON.stringify(jsonStr));
+  assert.equal(doubleJsonRes.ok, true);
+
+  // 3. Base64-encoded JSON
+  const b64Res = parseAndValidateServiceAccountJson(Buffer.from(jsonStr, 'utf8').toString('base64'));
+  assert.equal(b64Res.ok, true);
+
+  // 4. Raw unescaped newlines inside private_key value
+  const rawNewlineJson = `{\n  "type": "service_account",\n  "project_id": "${EXPECTED_FIREBASE_PROJECT_ID}",\n  "client_email": "firebase-adminsdk@netlab-7c157.iam.gserviceaccount.com",\n  "private_key": "-----BEGIN PRIVATE KEY-----\nSYNTHETIC_PEM_BODY\n-----END PRIVATE KEY-----\n"\n}`;
+  const rawNlRes = parseAndValidateServiceAccountJson(rawNewlineJson);
+  assert.equal(rawNlRes.ok, true);
+
+  // 5. Malformed PEM rejected cleanly
+  const badPemRes = parseAndValidateServiceAccountJson(
+    JSON.stringify({ ...baseSa, private_key: 'not-a-pem-key' })
+  );
+  assert.equal(badPemRes.ok, false);
+  if (!badPemRes.ok) assert.equal(badPemRes.code, 'invalid-private-key');
+
+  // 6. Sanitizer strips private keys and service account emails
+  const sanitized = sanitizeDiagnosticMessage(
+    'Failed for firebase-adminsdk@netlab-7c157.iam.gserviceaccount.com with -----BEGIN PRIVATE KEY----- SECRET -----END PRIVATE KEY-----'
+  );
+  assert.equal(sanitized.includes('SECRET'), false);
+  assert.equal(sanitized.includes('firebase-adminsdk@'), false);
+});
+
+test('CCTV Guided Mode Catalog has 9 categories (A-I) and 75 distinct simulator-validated tasks', () => {
+  assert.equal(CCTV_GUIDED_CATEGORIES.length, 9);
+  assert.equal(CCTV_GUIDED_CATALOG.length, 75);
+
+  const expectedCounts: Record<string, number> = {
+    A: 8,
+    B: 8,
+    C: 8,
+    D: 8,
+    E: 8,
+    F: 8,
+    G: 12,
+    H: 8,
+    I: 7,
+  };
+  for (const [catId, expected] of Object.entries(expectedCounts)) {
+    const tasks = getCctvTasksByCategory(catId as 'A');
+    assert.equal(tasks.length, expected, `CCTV Category ${catId} expected ${expected} tasks, got ${tasks.length}`);
+  }
+
+  const seenIds = new Set<string>();
+  const emptyTopo = { systemMode: 'ip' as const, devices: [], connections: [] };
+  const emptyDiag = evaluateCctvSystem(emptyTopo);
+  const ipTopo = CCTV_TEMPLATES.find((t) => t.id === 'ip')!.build();
+  const ipDiag = evaluateCctvSystem(ipTopo);
+
+  for (const task of CCTV_GUIDED_CATALOG) {
+    assert.ok(!seenIds.has(task.id), `Duplicate CCTV task ID: ${task.id}`);
+    seenIds.add(task.id);
+    assert.ok(task.name.en.length > 3 && task.name.si.length > 2, `Missing bilingual name on ${task.id}`);
+    assert.ok(task.estimatedMinutes > 0, `Invalid time on ${task.id}`);
+    assert.ok(task.steps.length >= 1, `No steps on ${task.id}`);
+    // Ensure every validator executes cleanly without throwing on empty & populated topologies
+    for (const step of task.steps) {
+      const r1 = step.validate(emptyTopo, emptyDiag, false);
+      const r2 = step.validate(ipTopo, ipDiag, true);
+      assert.equal(typeof r1.passed, 'boolean');
+      assert.equal(typeof r2.passed, 'boolean');
+    }
+  }
+});
+
+test('Network Guided Mode has 8 categories (A-H), 69 distinct tasks & preserves all 12 original IDs', () => {
+  assert.equal(GUIDED_CATEGORIES.length, 8);
+  assert.equal(GUIDED_NETWORK_TRACKS.length, 69);
+
+  const expectedCounts: Record<string, number> = {
+    A: 10,
+    B: 7,
+    C: 6,
+    D: 8,
+    E: 7,
+    F: 9,
+    G: 12,
+    H: 10,
+  };
+  for (const [catId, expected] of Object.entries(expectedCounts)) {
+    const tracks = getGuidedTracksByCategory(catId as 'A');
+    assert.equal(tracks.length, expected, `Network Category ${catId} expected ${expected} tasks, got ${tracks.length}`);
+  }
+
+  const originalIds = [
+    'beginner-lan',
+    'two-switches-uplink',
+    'wired-network-printer',
+    'wireless-network-printer',
+    'smb-file-sharing',
+    'ftp-file-transfer',
+    'dhcp-server-config',
+    'dns-http-web-server',
+    'firewall-icmp-acl',
+    'two-subnets-single-router',
+    'troubleshoot-duplicate-ip-subnet',
+    'advanced-enterprise-branch',
+  ];
+  const allIds = new Set(GUIDED_NETWORK_TRACKS.map((t) => t.id));
+  assert.equal(allIds.size, 69, 'Expected 69 unique Network Guided task IDs');
+  for (const origId of originalIds) {
+    assert.ok(allIds.has(origId), `Original Network Guided track missing: ${origId}`);
+  }
+
+  // Ensure every validator executes cleanly without throwing on empty & sample LAN topologies
+  const emptyNet = { devices: [], connections: [], groups: [] };
+  const sampleNet = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-2pc-switch')!.build();
+  for (const track of GUIDED_NETWORK_TRACKS) {
+    assert.ok(track.name.en.length > 3 && track.name.si.length > 2, `Missing bilingual name on ${track.id}`);
+    assert.ok(track.steps.length >= 1, `No steps on ${track.id}`);
+    for (const step of track.steps) {
+      const r1 = step.validate(emptyNet);
+      const r2 = step.validate(sampleNet);
+      assert.equal(typeof r1.passed, 'boolean');
+      assert.equal(typeof r2.passed, 'boolean');
+    }
+  }
+});
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+
 
 
 

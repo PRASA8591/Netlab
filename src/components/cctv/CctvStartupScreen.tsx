@@ -111,7 +111,7 @@ export const CctvStartupScreen: React.FC<CctvStartupScreenProps> = ({
               <button
                 type="button"
                 onClick={() => onResumeProject(lastCctvProject)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600/20 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-600/30 text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600/15 border border-cyan-600/40 dark:border-cyan-500/40 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-600/25 text-xs font-semibold"
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>Resume "{lastCctvProject.name}"</span>
@@ -128,9 +128,9 @@ export const CctvStartupScreen: React.FC<CctvStartupScreenProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-red-950/50 border border-red-700/60 text-xs text-red-200 flex items-center justify-between">
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-xs text-red-800 dark:text-red-200 flex items-center justify-between">
             <span>{errorMsg}</span>
-            <button type="button" onClick={() => setErrorMsg(null)} className="text-red-300 hover:text-white">
+            <button type="button" onClick={() => setErrorMsg(null)} className="text-red-700 dark:text-red-300 hover:text-red-950 dark:hover:text-white">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -242,8 +242,8 @@ export const CctvStartupScreen: React.FC<CctvStartupScreenProps> = ({
                   </select>
                 </div>
 
-                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300">
-                  Opens an empty canvas cleanly. You can turn on 7-Mode <strong>GUIDED INSTALL</strong> inside the workspace whenever needed.
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-300 dark:border-emerald-500/25 text-[11px] text-emerald-900 dark:text-emerald-300">
+                  Opens an empty canvas cleanly. You can turn on 9-category <strong>CCTV GUIDED MODE</strong> inside the workspace whenever needed.
                 </div>
               </div>
             </div>
@@ -338,7 +338,7 @@ export const CctvStartupScreen: React.FC<CctvStartupScreenProps> = ({
                                     }
                                     setRenamingId(null);
                                   }}
-                                  className="p-1 text-emerald-400 hover:text-emerald-300"
+                                  className="p-1 text-emerald-700 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-emerald-300"
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                 </button>
@@ -365,7 +365,7 @@ export const CctvStartupScreen: React.FC<CctvStartupScreenProps> = ({
 
                         {isDeleting ? (
                           <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--nl-border)] text-[11px]">
-                            <span className="text-red-300">Delete permanently?</span>
+                            <span className="text-red-700 dark:text-red-300 font-medium">Delete permanently?</span>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"

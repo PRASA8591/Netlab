@@ -545,12 +545,12 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
   return (
     <div className="space-y-5">
       {errorMsg && (
-        <div className="p-3 rounded-lg border border-red-800/60 bg-red-950/40 text-xs text-red-200">
+        <div className="p-3 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 text-xs text-red-800 dark:text-red-200">
           {errorMsg}
         </div>
       )}
       {successMsg && (
-        <div className="p-3 rounded-lg border border-emerald-700/60 bg-emerald-950/40 text-xs text-emerald-200 flex items-center gap-2">
+        <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{successMsg}</span>
         </div>
@@ -1706,7 +1706,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
           </div>
 
           {!isSuperAdmin && (
-            <div className="p-3 rounded-lg border border-amber-700/50 bg-amber-950/30 text-xs text-amber-200">
+            <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200">
               Read-only view: publishing or editing platform-wide announcements requires the Super
               Admin claim.
             </div>

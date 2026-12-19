@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
 import { CCTV_CATALOG, CCTV_CATEGORIES } from '../../models/cctvCatalog';
 import type { LanguageCode } from '../../types/academy';
 import type { CctvCategory, CctvDeviceType } from '../../types/cctv';
@@ -9,12 +9,14 @@ interface CctvDeviceSidebarProps {
   lang: LanguageCode;
   highlightedCategory?: CctvCategory;
   onAddDevice: (type: CctvDeviceType) => void;
+  onCloseDrawer?: () => void;
 }
 
 export const CctvDeviceSidebar: React.FC<CctvDeviceSidebarProps> = ({
   lang,
   highlightedCategory,
   onAddDevice,
+  onCloseDrawer,
 }) => {
   const [openCategories, setOpenCategories] = useState<Record<CctvCategory, boolean>>({
     cameras: true,
@@ -29,14 +31,26 @@ export const CctvDeviceSidebar: React.FC<CctvDeviceSidebarProps> = ({
   };
 
   return (
-    <aside className="w-60 shrink-0 bg-[var(--nl-bg-surface-2)] border-r border-[var(--nl-border)] flex flex-col overflow-hidden">
-      <div className="px-3.5 py-2.5 border-b border-[var(--nl-border)]">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--nl-text-muted)]">
-          {lang === 'si' ? 'CCTV උපාංග පුස්තකාලය' : 'CCTV Device Library'}
-        </h2>
-        <p className="text-[11px] text-[var(--nl-text-muted)] mt-0.5">
-          {lang === 'si' ? 'ඇදගෙන යන්න හෝ ක්ලික් කරන්න' : 'Drag to canvas or click to add'}
-        </p>
+    <aside className="w-64 lg:w-60 max-w-[85vw] h-full shrink-0 bg-[var(--nl-bg-surface-2)] border-r border-[var(--nl-border)] flex flex-col overflow-hidden">
+      <div className="px-3.5 py-2.5 border-b border-[var(--nl-border)] flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--nl-text-muted)]">
+            {lang === 'si' ? 'CCTV උපාංග පුස්තකාලය' : 'CCTV Device Library'}
+          </h2>
+          <p className="text-[11px] text-[var(--nl-text-muted)] mt-0.5">
+            {lang === 'si' ? 'ඇදගෙන යන්න හෝ ක්ලික් කරන්න' : 'Drag to canvas or click to add'}
+          </p>
+        </div>
+        {onCloseDrawer && (
+          <button
+            type="button"
+            onClick={onCloseDrawer}
+            aria-label="Close CCTV Device Library"
+            className="lg:hidden p-1.5 rounded-lg border border-[var(--nl-border)] text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-2">

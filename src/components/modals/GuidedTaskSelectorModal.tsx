@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Compass,
   Cpu,
   ListChecks,
@@ -8,7 +9,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  X,
 } from 'lucide-react';
 import {
   checkRequiredDevicesStatus,
@@ -19,6 +19,7 @@ import {
 } from '../../engine/guidedSetupEngine';
 import type { LanguageCode } from '../../types/academy';
 import type { DeviceType, TopologyState } from '../../types/network';
+import { ResponsiveModal } from '../common/ResponsiveModal';
 
 interface GuidedTaskSelectorModalProps {
   isOpen: boolean;
@@ -40,6 +41,9 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
   onPlaceRequiredDevice,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<GuidedCategoryId>('A');
+  const [difficultyFilter, setDifficultyFilter] = useState<
+    'all' | 'Beginner' | 'Intermediate' | 'Advanced'
+  >('all');
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     activeTrackId || GUIDED_NETWORK_TRACKS[0].id
   );
@@ -48,19 +52,19 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
 
   const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) {
-      return GUIDED_NETWORK_TRACKS.filter(
-        (t) => (t.categoryId || 'A') === selectedCategory
-      );
-    }
-    return GUIDED_NETWORK_TRACKS.filter(
-      (t) =>
+    return GUIDED_NETWORK_TRACKS.filter((t) => {
+      if (!q && (t.categoryId || 'A') !== selectedCategory) return false;
+      if (difficultyFilter !== 'all' && (t.difficulty || 'Beginner') !== difficultyFilter)
+        return false;
+      if (!q) return true;
+      return (
         t.name.en.toLowerCase().includes(q) ||
         t.name.si.toLowerCase().includes(q) ||
         t.summary.en.toLowerCase().includes(q) ||
         (t.categoryId || '').toLowerCase() === q
-    );
-  }, [selectedCategory, search]);
+      );
+    });
+  }, [selectedCategory, difficultyFilter, search]);
 
   const selectedTrack: GuidedTrack = useMemo(
     () =>
@@ -75,61 +79,64 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
     [selectedTrack, topology]
   );
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Select Guided Network Setup Task"
+    <ResponsiveModal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidthClass="max-w-5xl"
+      title={
+        lang === 'si'
+          ? `ජාල මඟපෙන්වන ක්‍රමය (කාණ්ඩ A–H · කාර්යයන් ${GUIDED_NETWORK_TRACKS.length})`
+          : `Network Guided Mode (Categories A–H · ${GUIDED_NETWORK_TRACKS.length} Tasks)`
+      }
+      subtitle={
+        lang === 'si'
+          ? 'වර්ගය (A–H) සහ කාර්යය තෝරන්න — ඔබේ දැනට පවතින Canvas ව්‍යුහය මැකී නොයයි.'
+          : 'Choose a category (A–H) and guided task. Starting Guided Mode preserves your existing canvas.'
+      }
+      icon={<Compass className="w-5 h-5 text-sky-600 dark:text-sky-400" />}
     >
-      <div className="w-full max-w-5xl max-h-[90vh] bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-xs">
-        {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-[var(--nl-border)] flex flex-wrap items-center justify-between gap-3 bg-[var(--nl-bg-surface-2)]">
-          <div className="flex items-center gap-2.5">
-            <Compass className="w-5 h-5 text-sky-400 shrink-0" />
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-[var(--nl-text-primary)]">
-                {lang === 'si'
-                  ? 'ඔබ සැකසීමට හෝ පරීක්ෂා කිරීමට කැමති ජාලය කුමක්ද?'
-                  : 'What do you want to configure, test, or troubleshoot?'}
-              </h2>
-              <p className="text-[11px] text-[var(--nl-text-muted)]">
-                {lang === 'si'
-                  ? 'වර්ගය (A–H) සහ කාර්යය තෝරන්න — ඔබේ දැනට පවතින Canvas ව්‍යුහය මැකී නොයයි.'
-                  : 'Choose a category (A–H) and guided task. Starting Guided Mode preserves your existing canvas.'}
-              </p>
-            </div>
+      <div className="flex flex-col h-full min-h-[60dvh] text-xs">
+        {/* Search & Difficulty Filters */}
+        <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--surface-secondary)] flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex-1 min-w-[180px] max-w-sm">
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                lang === 'si'
+                  ? 'කාර්යයන් සොයන්න...'
+                  : `Search ${GUIDED_NETWORK_TRACKS.length} guided tasks...`
+              }
+              className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text-primary)]"
+            />
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={lang === 'si' ? 'කාර්යයන් සොයන්න...' : 'Search guided tasks...'}
-                className="pl-8 pr-3 py-1.5 w-48 sm:w-56 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs focus:outline-none focus:border-sky-500"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Guided Task Selector"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60"
-            >
-              <X className="w-4 h-4" />
-            </button>
+          <div className="flex items-center gap-1 flex-wrap">
+            {(['all', 'Beginner', 'Intermediate', 'Advanced'] as const).map((level) => (
+              <button
+                key={level}
+                type="button"
+                onClick={() => setDifficultyFilter(level)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  difficultyFilter === level
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : 'bg-[var(--background)] border-[var(--border)] text-[var(--text-secondary)] hover:border-sky-500'
+                }`}
+              >
+                {level === 'all' ? 'All Levels' : level}
+              </button>
+            ))}
           </div>
         </div>
 
         {/* Body: Categories A-H + Task List + Detail Briefing */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           {/* Categories Sidebar (A–H) */}
-          <div className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[var(--nl-border)] p-3 overflow-y-auto space-y-1 bg-[var(--nl-bg-app)]/50">
-            <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--nl-text-muted)] px-2 pb-1">
+          <div className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[var(--border)] p-2.5 overflow-y-auto space-y-1 bg-[var(--surface-secondary)]/50 max-h-48 lg:max-h-none">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-muted)] px-2 pb-1">
               {lang === 'si' ? 'වර්ග (A–H)' : 'Categories (A–H)'}
             </div>
             {GUIDED_CATEGORIES.map((cat) => {
@@ -150,14 +157,14 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
                     if (first) setSelectedTrackId(first.id);
                     setShowRequiredPreview(false);
                   }}
-                  className={`w-full text-left px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 ${
+                  className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 ${
                     active
-                      ? 'bg-sky-600/15 border-sky-500/60 text-sky-300 font-semibold'
-                      : 'border-transparent text-[var(--nl-text-secondary)] hover:bg-[var(--nl-bg-surface)]'
+                      ? 'bg-sky-50 dark:bg-sky-600/15 border-sky-400 dark:border-sky-500/60 text-sky-900 dark:text-sky-300 font-semibold'
+                      : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface)]'
                   }`}
                 >
                   <span className="truncate">{lang === 'si' ? cat.label.si : cat.label.en}</span>
-                  <span className="text-[10px] font-mono text-[var(--nl-text-muted)] shrink-0">
+                  <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
                     {count}
                   </span>
                 </button>
@@ -166,17 +173,10 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
           </div>
 
           {/* Tasks Column */}
-          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[var(--nl-border)] p-3 overflow-y-auto space-y-2">
-            <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--nl-text-muted)] px-1">
-              {search.trim()
-                ? `Matching Tasks (${filteredTracks.length})`
-                : lang === 'si'
-                ? 'ලබාගත හැකි පුහුණු කාර්යයන්'
-                : 'Select Guided Task'}
-            </div>
+          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[var(--border)] p-2.5 overflow-y-auto space-y-1.5 max-h-60 lg:max-h-none">
             {filteredTracks.length === 0 ? (
-              <div className="p-4 text-center text-[var(--nl-text-muted)] border border-dashed border-[var(--nl-border)] rounded-xl">
-                No tasks match "{search}".
+              <div className="p-4 text-center text-[var(--text-muted)] border border-dashed border-[var(--border)] rounded-xl">
+                No tasks match your current filters.
               </div>
             ) : (
               filteredTracks.map((tpl) => {
@@ -189,26 +189,28 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
                       setSelectedTrackId(tpl.id);
                       setShowRequiredPreview(false);
                     }}
-                    className={`w-full text-left p-3 rounded-xl border transition-colors space-y-1.5 ${
+                    className={`w-full text-left p-2.5 rounded-xl border transition-colors space-y-1 ${
                       isSelected
-                        ? 'bg-sky-600/15 border-sky-500 text-[var(--nl-text-primary)]'
-                        : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] hover:border-sky-500/40'
+                        ? 'bg-sky-50 dark:bg-sky-600/15 border-sky-500 text-[var(--text-primary)]'
+                        : 'bg-[var(--background)] border-[var(--border)] hover:border-sky-500/40'
                     }`}
                   >
-                    <div className="font-semibold text-xs text-[var(--nl-text-primary)]">
+                    <div className="font-semibold text-xs text-[var(--text-primary)]">
                       {lang === 'si' ? tpl.name.si : tpl.name.en}
                     </div>
-                    <p className="text-[11px] text-[var(--nl-text-muted)] line-clamp-2 leading-relaxed">
+                    <p className="text-[11px] text-[var(--text-muted)] line-clamp-2 leading-relaxed">
                       {lang === 'si' ? tpl.summary.si : tpl.summary.en}
                     </p>
-                    <div className="flex items-center gap-3 text-[10px] font-mono text-sky-400">
+                    <div className="flex items-center gap-2 text-[10px] font-mono text-sky-700 dark:text-sky-400">
                       <span>{tpl.difficulty || 'Beginner'}</span>
                       <span>·</span>
                       <span>{tpl.steps.length} steps</span>
                       {tpl.estimatedMinutes && (
                         <>
                           <span>·</span>
-                          <span>~{tpl.estimatedMinutes} min</span>
+                          <span className="inline-flex items-center gap-0.5">
+                            <Clock className="w-2.5 h-2.5" />~{tpl.estimatedMinutes}m
+                          </span>
                         </>
                       )}
                     </div>
@@ -219,34 +221,35 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
           </div>
 
           {/* Right: Selected Task Briefing & Required Devices */}
-          <div className="lg:col-span-5 p-4 overflow-y-auto flex flex-col justify-between gap-4 bg-[var(--nl-bg-app)]/30">
+          <div className="lg:col-span-5 p-4 overflow-y-auto flex flex-col justify-between gap-4 bg-[var(--background)]/40">
             <div className="space-y-3">
               <div>
-                <div className="text-[11px] font-mono text-sky-400 font-semibold">
-                  Category {selectedTrack.categoryId || 'A'} · {selectedTrack.difficulty || 'Beginner'} ·{' '}
-                  {selectedTrack.steps.length} Interactive Steps
+                <div className="text-[11px] font-mono text-sky-700 dark:text-sky-400 font-semibold">
+                  Category {selectedTrack.categoryId || 'A'} ·{' '}
+                  {selectedTrack.difficulty || 'Beginner'} · {selectedTrack.steps.length}{' '}
+                  Interactive Steps
                 </div>
-                <h3 className="text-sm font-bold text-[var(--nl-text-primary)] mt-1">
+                <h3 className="text-sm font-bold text-[var(--text-primary)] mt-1">
                   {lang === 'si' ? selectedTrack.name.si : selectedTrack.name.en}
                 </h3>
-                <p className="text-xs text-[var(--nl-text-secondary)] mt-1 leading-relaxed">
+                <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
                   {lang === 'si' ? selectedTrack.summary.si : selectedTrack.summary.en}
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[var(--nl-text-primary)] flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-sky-400" />
+              <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Cpu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                     <span>{lang === 'si' ? 'අවශ්‍ය උපාංග' : 'Required Devices'}</span>
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--nl-text-muted)]">
-                    {deviceStatus.filter((s) => s.satisfied).length} / {deviceStatus.length} ready on canvas
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                    {deviceStatus.filter((s) => s.satisfied).length} / {deviceStatus.length} ready
                   </span>
                 </div>
 
                 {deviceStatus.length === 0 ? (
-                  <div className="text-[11px] text-[var(--nl-text-muted)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">
                     Uses devices listed inside Step 1 instructions.
                   </div>
                 ) : (
@@ -254,21 +257,21 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
                     {deviceStatus.map(({ spec, placed, satisfied }) => (
                       <div
                         key={`${spec.type}-${spec.label.en}`}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium text-[var(--nl-text-primary)] flex items-center gap-1.5">
+                          <div className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
                             {satisfied ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                             ) : (
-                              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                              <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
                             )}
                             <span className="truncate">
                               {spec.count}× {lang === 'si' ? spec.label.si : spec.label.en}
                             </span>
                           </div>
                           {spec.suggestedIp && showRequiredPreview && (
-                            <div className="text-[10px] font-mono text-sky-400 pl-5">
+                            <div className="text-[10px] font-mono text-sky-700 dark:text-sky-400 pl-5">
                               Suggested IP: {spec.suggestedIp}
                             </div>
                           )}
@@ -277,7 +280,9 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
                         <div className="flex items-center gap-2 shrink-0">
                           <span
                             className={`text-[10px] font-mono ${
-                              satisfied ? 'text-emerald-400' : 'text-amber-300'
+                              satisfied
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-800 dark:text-amber-300'
                             }`}
                           >
                             {placed}/{spec.count}
@@ -286,7 +291,7 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
                             <button
                               type="button"
                               onClick={() => onPlaceRequiredDevice(spec.type)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-300 hover:bg-sky-600/40 text-[10px] font-semibold"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-600/25 border border-sky-300 dark:border-sky-500/40 text-sky-900 dark:text-sky-300 hover:bg-sky-100 text-[10px] font-semibold"
                             >
                               <Plus className="w-3 h-3" />
                               <span>Place</span>
@@ -300,49 +305,57 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
               </div>
 
               {selectedTrack.requiredCables && (
-                <div className="p-2.5 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-1">
-                  <div className="font-semibold text-[var(--nl-text-primary)]">
+                <div className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] space-y-1">
+                  <div className="font-semibold text-[var(--text-primary)]">
                     {lang === 'si' ? 'අවශ්‍ය කේබල්' : 'Required Cables'}
                   </div>
-                  <div className="text-[11px] text-[var(--nl-text-muted)]">
-                    {lang === 'si' ? selectedTrack.requiredCables.si : selectedTrack.requiredCables.en}
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'si'
+                      ? selectedTrack.requiredCables.si
+                      : selectedTrack.requiredCables.en}
                   </div>
                 </div>
               )}
 
               {selectedTrack.requiredConfig && (
-                <div className="p-2.5 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-1">
-                  <div className="font-semibold text-[var(--nl-text-primary)]">
+                <div className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] space-y-1">
+                  <div className="font-semibold text-[var(--text-primary)]">
                     {lang === 'si' ? 'වින්‍යාස සාරාංශය' : 'Required Configuration'}
                   </div>
-                  <div className="text-[11px] text-[var(--nl-text-muted)]">
-                    {lang === 'si' ? selectedTrack.requiredConfig.si : selectedTrack.requiredConfig.en}
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'si'
+                      ? selectedTrack.requiredConfig.si
+                      : selectedTrack.requiredConfig.en}
                   </div>
                 </div>
               )}
 
               {selectedTrack.expectedResult && (
-                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1">
-                  <div className="font-semibold text-emerald-300 flex items-center gap-1">
+                <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-300 dark:border-emerald-500/30 space-y-1">
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-300 flex items-center gap-1">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{lang === 'si' ? 'අපේක්ෂිත ප්‍රතිඵලය' : 'Expected Verification Result'}</span>
+                    <span>
+                      {lang === 'si' ? 'අපේක්ෂිත ප්‍රතිඵලය' : 'Expected Verification Result'}
+                    </span>
                   </div>
-                  <div className="text-[11px] text-emerald-200/90">
-                    {lang === 'si' ? selectedTrack.expectedResult.si : selectedTrack.expectedResult.en}
+                  <div className="text-[11px] text-emerald-800 dark:text-emerald-200">
+                    {lang === 'si'
+                      ? selectedTrack.expectedResult.si
+                      : selectedTrack.expectedResult.en}
                   </div>
                 </div>
               )}
             </div>
 
             {/* Footer Action Buttons */}
-            <div className="pt-3 border-t border-[var(--nl-border)] flex flex-wrap items-center justify-end gap-2">
+            <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowRequiredPreview((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
                   showRequiredPreview
-                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
-                    : 'bg-[var(--nl-bg-surface)] border-[var(--nl-border)] text-[var(--nl-text-primary)] hover:border-sky-500'
+                    ? 'bg-amber-100 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/60 text-amber-950 dark:text-amber-300'
+                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text-primary)] hover:border-sky-500'
                 }`}
               >
                 <ListChecks className="w-3.5 h-3.5" />
@@ -365,6 +378,6 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
           </div>
         </div>
       </div>
-    </div>
+    </ResponsiveModal>
   );
 };

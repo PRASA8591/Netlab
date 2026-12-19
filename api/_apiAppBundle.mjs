@@ -16,6 +16,80 @@ import {
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 var EXPECTED_FIREBASE_PROJECT_ID = "netlab-7c157";
+function sanitizeDiagnosticMessage(rawMessage) {
+  return String(rawMessage || "").replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted-key]").replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com/g, "[redacted-service-account]").replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted-api-key]").slice(0, 240);
+}
+function normalizePrivateKey(rawKey) {
+  let key = String(rawKey || "").trim();
+  for (let i = 0; i < 3; i += 1) {
+    if (key.includes("\\n")) {
+      key = key.replace(/\\n/g, "\n");
+    }
+  }
+  key = key.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return key;
+}
+function parseFlexibleJson(rawInput) {
+  let candidate = String(rawInput || "").replace(/^\uFEFF/, "").trim();
+  if (!candidate) {
+    return { ok: false, reason: "Empty value." };
+  }
+  const unwrapQuotes = (s) => {
+    let out = s.trim();
+    if ((out.startsWith("'") && out.endsWith("'") || out.startsWith('"') && out.endsWith('"') || out.startsWith("\u201C") && out.endsWith("\u201D")) && out.length >= 2) {
+      out = out.slice(1, -1).trim();
+    }
+    return out;
+  };
+  candidate = unwrapQuotes(candidate);
+  const tryParse = (str) => {
+    try {
+      let parsed2 = JSON.parse(str);
+      if (typeof parsed2 === "string") {
+        const inner = parsed2.trim();
+        if (inner.startsWith("{") && inner.endsWith("}")) {
+          parsed2 = JSON.parse(inner);
+        }
+      }
+      return parsed2;
+    } catch {
+      return void 0;
+    }
+  };
+  let parsed = tryParse(candidate);
+  if (parsed !== void 0) return { ok: true, value: parsed };
+  if (candidate.startsWith("{") && /[\r\n]/.test(candidate)) {
+    const fixedNewlines = candidate.replace(/\r\n/g, "\\n").replace(/\r/g, "\\n").replace(/\n/g, "\\n");
+    parsed = tryParse(fixedNewlines);
+    if (parsed !== void 0) return { ok: true, value: parsed };
+    const keyFixed = candidate.replace(
+      /("private_key"\s*:\s*")([\s\S]*?)(")/,
+      (_m, p1, body, p3) => `${p1}${body.replace(/\r\n/g, "\\n").replace(/\r/g, "\\n").replace(/\n/g, "\\n")}${p3}`
+    );
+    parsed = tryParse(keyFixed);
+    if (parsed !== void 0) return { ok: true, value: parsed };
+  }
+  if (candidate.includes('\\"type\\"') || candidate.includes('\\"project_id\\"')) {
+    const unescaped = candidate.replace(/\\"/g, '"').replace(/\\\\n/g, "\\n");
+    parsed = tryParse(unescaped);
+    if (parsed !== void 0) return { ok: true, value: parsed };
+  }
+  if (!candidate.startsWith("{") && /^[A-Za-z0-9+/=\s_-]+$/.test(candidate) && candidate.length > 60) {
+    try {
+      const normalizedB64 = candidate.replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+      const decoded = Buffer.from(normalizedB64, "base64").toString("utf8").replace(/^\uFEFF/, "").trim();
+      if (decoded.startsWith("{")) {
+        parsed = tryParse(decoded);
+        if (parsed !== void 0) return { ok: true, value: parsed };
+      }
+    } catch {
+    }
+  }
+  return {
+    ok: false,
+    reason: "FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed as valid JSON (or Base64-encoded JSON). Check quotes and private_key newline escaping."
+  };
+}
 function parseAndValidateServiceAccountJson(rawInput) {
   const trimmed = String(rawInput || "").trim();
   if (!trimmed) {
@@ -25,41 +99,54 @@ function parseAndValidateServiceAccountJson(rawInput) {
       message: "FIREBASE_SERVICE_ACCOUNT_JSON is empty or not set."
     };
   }
-  let candidate = trimmed;
-  if ((candidate.startsWith("'") && candidate.endsWith("'") || candidate.startsWith('"') && candidate.endsWith('"')) && candidate.length >= 2) {
-    const inner = candidate.slice(1, -1).trim();
-    if (inner.startsWith("{") && inner.endsWith("}")) {
-      candidate = inner;
-    }
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
+  const parsedResult = parseFlexibleJson(trimmed);
+  if (!parsedResult.ok) {
     return {
       ok: false,
       code: "invalid-json",
-      message: "FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON."
+      message: parsedResult.reason
     };
   }
+  const parsed = parsedResult.value;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return {
       ok: false,
       code: "invalid-service-account",
-      message: "Service account JSON must be an object."
+      message: "Service account JSON must be a JSON object."
     };
   }
   const obj = parsed;
   const type = typeof obj.type === "string" ? obj.type.trim() : "";
-  const projectId = typeof obj.project_id === "string" ? obj.project_id.trim() : "";
-  const clientEmail = typeof obj.client_email === "string" ? obj.client_email.trim() : "";
-  const rawPrivateKey = typeof obj.private_key === "string" ? obj.private_key : "";
-  const privateKey = rawPrivateKey.includes("\\n") ? rawPrivateKey.replace(/\\n/g, "\n") : rawPrivateKey;
-  if (type !== "service_account" || !projectId || !clientEmail || !clientEmail.includes("@") || !privateKey.includes("BEGIN PRIVATE KEY")) {
+  const projectId = typeof obj.project_id === "string" ? obj.project_id.trim() : typeof obj.projectId === "string" ? obj.projectId.trim() : "";
+  const clientEmail = typeof obj.client_email === "string" ? obj.client_email.trim() : typeof obj.clientEmail === "string" ? obj.clientEmail.trim() : "";
+  const rawPrivateKey = typeof obj.private_key === "string" ? obj.private_key : typeof obj.privateKey === "string" ? obj.privateKey : "";
+  const privateKey = normalizePrivateKey(rawPrivateKey);
+  if (type && type !== "service_account") {
     return {
       ok: false,
       code: "invalid-service-account",
-      message: "Service account JSON is missing required fields (type, project_id, client_email, or private_key)."
+      message: `Unexpected credential type "${sanitizeDiagnosticMessage(type)}" (expected "service_account").`
+    };
+  }
+  if (!projectId || !clientEmail || !clientEmail.includes("@") || !privateKey) {
+    return {
+      ok: false,
+      code: "invalid-service-account",
+      message: "Service account JSON is missing required fields (project_id, client_email, or private_key)."
+    };
+  }
+  if (!privateKey.includes("BEGIN PRIVATE KEY") && !privateKey.includes("BEGIN RSA PRIVATE KEY")) {
+    return {
+      ok: false,
+      code: "invalid-private-key",
+      message: "Service account private_key is malformed (missing PEM BEGIN/END PRIVATE KEY header). Ensure \\n escapes are preserved."
+    };
+  }
+  if (!privateKey.includes("END PRIVATE KEY") && !privateKey.includes("END RSA PRIVATE KEY")) {
+    return {
+      ok: false,
+      code: "invalid-private-key",
+      message: "Service account private_key appears truncated (missing PEM END PRIVATE KEY footer)."
     };
   }
   if (projectId !== EXPECTED_FIREBASE_PROJECT_ID) {
@@ -83,6 +170,23 @@ function parseAndValidateServiceAccountJson(rawInput) {
     }
   };
 }
+function getEnvCredentialSignature() {
+  const inlineJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || "";
+  if (inlineJson) {
+    return {
+      source: "inline-json",
+      signature: `inline:${inlineJson.length}:${inlineJson.slice(0, 12)}:${inlineJson.slice(-12)}`
+    };
+  }
+  const filePath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH?.trim() || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || "";
+  if (filePath) {
+    return {
+      source: "file-path",
+      signature: `file:${filePath}`
+    };
+  }
+  return { source: "none", signature: "none" };
+}
 function loadServiceAccountFromEnv() {
   const inlineJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   if (inlineJson) {
@@ -90,7 +194,7 @@ function loadServiceAccountFromEnv() {
     if (!result.ok) {
       console.error(`[PrasaTek Admin SDK] Configuration error (${result.code}): ${result.message}`);
     }
-    return result;
+    return { result, source: "inline-json" };
   }
   const candidatePath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH?.trim() || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (candidatePath) {
@@ -98,7 +202,10 @@ function loadServiceAccountFromEnv() {
     if (!fs.existsSync(resolved)) {
       const msg = "Configured service account file path does not exist on server.";
       console.error(`[PrasaTek Admin SDK] ${msg}`);
-      return { ok: false, code: "missing-env", message: msg };
+      return {
+        result: { ok: false, code: "missing-env", message: msg },
+        source: "file-path"
+      };
     }
     try {
       const raw = fs.readFileSync(resolved, "utf8");
@@ -108,30 +215,41 @@ function loadServiceAccountFromEnv() {
           `[PrasaTek Admin SDK] Service account file validation error (${result.code}): ${result.message}`
         );
       }
-      return result;
+      return { result, source: "file-path" };
     } catch {
       const msg = "Failed to read server service account file.";
       console.error(`[PrasaTek Admin SDK] ${msg}`);
-      return { ok: false, code: "invalid-json", message: msg };
+      return {
+        result: { ok: false, code: "invalid-json", message: msg },
+        source: "file-path"
+      };
     }
   }
   return {
-    ok: false,
-    code: "missing-env",
-    message: "Server environment variable FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_SERVICE_ACCOUNT_PATH) is not set."
+    result: {
+      ok: false,
+      code: "missing-env",
+      message: "Server environment variable FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_SERVICE_ACCOUNT_PATH) is not set in this deployment environment."
+    },
+    source: "none"
   };
 }
-var cachedContext;
+var cachedContext = null;
+var lastAttemptSignature = "";
 var cachedDiagnostic = {
   configured: false,
+  credentialsConfigured: false,
+  credentialSource: "none",
   code: "missing-env",
   message: "Firebase Admin SDK has not been initialized yet.",
   projectId: EXPECTED_FIREBASE_PROJECT_ID
 };
 function getFirebaseAdminContext() {
-  if (cachedContext !== void 0) {
+  const { source, signature } = getEnvCredentialSignature();
+  if (cachedContext && signature === lastAttemptSignature) {
     return cachedContext;
   }
+  lastAttemptSignature = signature;
   try {
     if (getApps().length > 0) {
       const existingApp = getApp();
@@ -139,6 +257,8 @@ function getFirebaseAdminContext() {
       if (existingProjectId !== EXPECTED_FIREBASE_PROJECT_ID) {
         cachedDiagnostic = {
           configured: false,
+          credentialsConfigured: source !== "none",
+          credentialSource: source,
           code: "project-id-mismatch",
           message: `Existing Firebase Admin app targets "${existingProjectId}" instead of "${EXPECTED_FIREBASE_PROJECT_ID}".`,
           projectId: EXPECTED_FIREBASE_PROJECT_ID
@@ -150,20 +270,25 @@ function getFirebaseAdminContext() {
         app: existingApp,
         auth: getAuth(existingApp),
         db: getFirestore(existingApp),
-        projectId: existingProjectId
+        projectId: existingProjectId,
+        credentialSource: source
       };
       cachedDiagnostic = {
         configured: true,
+        credentialsConfigured: source !== "none",
+        credentialSource: source,
         code: "ready",
         message: "Firebase Admin SDK initialized (singleton reused).",
         projectId: existingProjectId
       };
       return cachedContext;
     }
-    const validation = loadServiceAccountFromEnv();
+    const { result: validation, source: loadedSource } = loadServiceAccountFromEnv();
     if (!validation.ok) {
       cachedDiagnostic = {
         configured: false,
+        credentialsConfigured: loadedSource !== "none",
+        credentialSource: loadedSource,
         code: validation.code,
         message: validation.message,
         projectId: EXPECTED_FIREBASE_PROJECT_ID
@@ -180,22 +305,29 @@ function getFirebaseAdminContext() {
       app: adminApp,
       auth: getAuth(adminApp),
       db: getFirestore(adminApp),
-      projectId: EXPECTED_FIREBASE_PROJECT_ID
+      projectId: EXPECTED_FIREBASE_PROJECT_ID,
+      credentialSource: loadedSource
     };
     cachedDiagnostic = {
       configured: true,
+      credentialsConfigured: true,
+      credentialSource: loadedSource,
       code: "ready",
       message: "Firebase Admin SDK initialized cleanly.",
       projectId: EXPECTED_FIREBASE_PROJECT_ID
     };
     return cachedContext;
   } catch (err) {
-    const safeMsg = err instanceof Error ? err.message : "Firebase Admin SDK initialization failed.";
+    const safeMsg = sanitizeDiagnosticMessage(
+      err instanceof Error ? err.message : "Firebase Admin SDK initialization failed."
+    );
     console.error("[PrasaTek Admin SDK] Initialization failed:", safeMsg);
     cachedDiagnostic = {
       configured: false,
+      credentialsConfigured: source !== "none",
+      credentialSource: source,
       code: "init-failed",
-      message: "Firebase Admin SDK failed to initialize with server credentials.",
+      message: `Firebase Admin SDK failed to initialize: ${safeMsg}`,
       projectId: EXPECTED_FIREBASE_PROJECT_ID
     };
     cachedContext = null;
@@ -205,6 +337,93 @@ function getFirebaseAdminContext() {
 function getAdminSdkDiagnostics() {
   getFirebaseAdminContext();
   return cachedDiagnostic;
+}
+async function probeAdminSdkHealth(ctx, diag, runtimeLabel) {
+  const environment = process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown";
+  const nodeVersion = process.version;
+  if (!ctx) {
+    return {
+      status: diag.code === "missing-env" ? "unconfigured" : "init-failed",
+      ok: true,
+      service: "PrasaTek NetLab Admin & Assessment API",
+      adminSdkInitialized: false,
+      adminSdkConfigured: false,
+      credentialsConfigured: diag.credentialsConfigured,
+      credentialSource: diag.credentialSource,
+      authVerificationAvailable: false,
+      firestoreAvailable: false,
+      diagnosticCode: diag.code,
+      diagnosticMessage: diag.message,
+      projectId: diag.projectId || EXPECTED_FIREBASE_PROJECT_ID,
+      environment,
+      runtime: runtimeLabel,
+      nodeVersion
+    };
+  }
+  let authOk = false;
+  let firestoreOk = false;
+  let authErr = "";
+  let fsErr = "";
+  const withTimeout = async (promise, ms, label) => {
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} probe timed out after ${ms}ms`)), ms);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  await Promise.all([
+    withTimeout(ctx.auth.listUsers(1), 5e3, "Auth").then(() => {
+      authOk = true;
+    }).catch((err) => {
+      authErr = sanitizeDiagnosticMessage(err instanceof Error ? err.message : "Auth check failed.");
+    }),
+    withTimeout(ctx.db.collection("system").doc("settings").get(), 5e3, "Firestore").then(() => {
+      firestoreOk = true;
+    }).catch((err) => {
+      fsErr = sanitizeDiagnosticMessage(
+        err instanceof Error ? err.message : "Firestore check failed."
+      );
+    })
+  ]);
+  let code = "ready";
+  let status = "ok";
+  let message = "Firebase Admin SDK connected and verified with Auth & Firestore.";
+  if (!authOk && !firestoreOk) {
+    code = "auth-verification-failed";
+    status = "degraded";
+    message = `Admin SDK initialized, but Auth (${authErr}) and Firestore (${fsErr}) probes failed.`;
+  } else if (!authOk) {
+    code = "auth-verification-failed";
+    status = "degraded";
+    message = `Admin SDK initialized, but Auth probe failed: ${authErr}`;
+  } else if (!firestoreOk) {
+    code = "firestore-unreachable";
+    status = "degraded";
+    message = `Admin SDK initialized, but Firestore probe failed: ${fsErr}`;
+  }
+  return {
+    status,
+    ok: true,
+    service: "PrasaTek NetLab Admin & Assessment API",
+    adminSdkInitialized: true,
+    adminSdkConfigured: authOk && firestoreOk,
+    credentialsConfigured: true,
+    credentialSource: ctx.credentialSource || diag.credentialSource,
+    authVerificationAvailable: authOk,
+    firestoreAvailable: firestoreOk,
+    diagnosticCode: code,
+    diagnosticMessage: message,
+    projectId: ctx.projectId || EXPECTED_FIREBASE_PROJECT_ID,
+    environment,
+    runtime: runtimeLabel,
+    nodeVersion
+  };
 }
 
 // src/server/apiApp.ts
@@ -306,13 +525,51 @@ function createApiApp(customDeps) {
     const diag = deps.getDiagnostics();
     res.json({
       ok: true,
+      status: diag.configured ? "ok" : diag.code === "missing-env" ? "unconfigured" : "init-failed",
       service: "PrasaTek NetLab Admin & Assessment API",
+      adminSdkInitialized: diag.configured,
       adminSdkConfigured: diag.configured,
+      credentialsConfigured: diag.credentialsConfigured ?? diag.configured,
+      credentialSource: diag.credentialSource ?? (diag.configured ? "inline-json" : "none"),
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
       projectId: diag.projectId || EXPECTED_FIREBASE_PROJECT_ID,
-      runtime: deps.runtimeLabel
+      environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
+      runtime: deps.runtimeLabel,
+      nodeVersion: process.version
     });
+  });
+  app.get("/api/admin/health", async (_req, res) => {
+    try {
+      const ctx = deps.getContext();
+      const diag = deps.getDiagnostics();
+      const report = await probeAdminSdkHealth(
+        ctx,
+        diag,
+        deps.runtimeLabel || (process.env.VERCEL ? "vercel-serverless" : "node-express")
+      );
+      res.status(200).json(report);
+    } catch (err) {
+      res.status(200).json({
+        status: "init-failed",
+        ok: true,
+        service: "PrasaTek NetLab Admin & Assessment API",
+        adminSdkInitialized: false,
+        adminSdkConfigured: false,
+        credentialsConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()),
+        credentialSource: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ? "inline-json" : "none",
+        authVerificationAvailable: false,
+        firestoreAvailable: false,
+        diagnosticCode: "init-failed",
+        diagnosticMessage: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Admin health probe failed."
+        ),
+        projectId: EXPECTED_FIREBASE_PROJECT_ID,
+        environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
+        runtime: deps.runtimeLabel || "node-express",
+        nodeVersion: process.version
+      });
+    }
   });
   app.post("/api/quiz/grade", verifyAuth, async (req, res) => {
     const ctx = deps.getContext();

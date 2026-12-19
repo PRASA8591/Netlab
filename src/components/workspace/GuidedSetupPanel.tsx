@@ -67,7 +67,7 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
             {lang === 'si' ? `පියවර ${stepIndex + 1} / ${total}` : `Step ${stepIndex + 1} / ${total}`}
           </span>
           {paused && (
-            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] font-medium">
+            <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[11px] font-medium">
               {lang === 'si' ? 'නතර කර ඇත' : 'Paused'}
             </span>
           )}
@@ -78,7 +78,7 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
             <button
               type="button"
               onClick={() => onOpenTargetModal(step)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/30 rounded-md font-medium"
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 dark:bg-sky-600/20 border border-sky-300 dark:border-sky-500/40 text-sky-900 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-600/30 rounded-md font-medium"
             >
               <Sliders className="w-3 h-3" />
               <span>{lang === 'si' ? `${targetDevice.name} සකසන්න` : `Configure ${targetDevice.name}`}</span>
@@ -133,16 +133,20 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
                 ? lang === 'si'
                   ? 'අවසන් කරන්න'
                   : 'Finish'
+                : validation.passed
+                ? lang === 'si'
+                  ? 'ඊළඟ'
+                  : 'Next'
                 : lang === 'si'
-                ? 'ඊළඟ'
-                : 'Next'}
+                ? 'මඟහරින්න'
+                : 'Skip'}
             </span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onStop}
-            className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-950/50 border border-red-800/50 text-red-300 hover:bg-red-900/50 rounded-md"
+            className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800/50 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-md"
             title="Stop Guided Mode"
           >
             <Square className="w-3 h-3" />
@@ -172,8 +176,8 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
             <div
               className={`inline-flex items-center gap-1.5 mt-1 px-2.5 py-1 rounded border text-[11px] ${
                 validation.passed
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                  : 'bg-amber-500/10 border-amber-500/35 text-amber-300'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-400'
+                  : 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/35 text-amber-900 dark:text-amber-300'
               }`}
             >
               {validation.passed ? (
@@ -192,9 +196,9 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
           </div>
 
           <div className="p-2.5 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] flex items-start gap-2">
-            <Lightbulb className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <Lightbulb className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="text-[11px] leading-relaxed">
-              <span className="font-semibold text-amber-300 block">
+              <span className="font-semibold text-amber-900 dark:text-amber-300 block">
                 {lang === 'si' ? 'මෙය අවශ්‍ය ඇයි? (WHY)' : 'Why this step matters:'}
               </span>
               <span className="text-[var(--nl-text-muted)]">

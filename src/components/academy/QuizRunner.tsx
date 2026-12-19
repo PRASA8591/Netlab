@@ -225,7 +225,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       )}
 
       {gradeError && (
-        <div className="p-3 rounded-lg border border-red-800/60 bg-red-950/40 text-xs text-red-200 flex items-start gap-2">
+        <div className="p-3 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
           <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
           <span>{gradeError}</span>
         </div>

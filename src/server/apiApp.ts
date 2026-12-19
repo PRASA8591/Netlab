@@ -5,6 +5,8 @@ import {
   EXPECTED_FIREBASE_PROJECT_ID,
   getAdminSdkDiagnostics,
   getFirebaseAdminContext,
+  probeAdminSdkHealth,
+  sanitizeDiagnosticMessage,
   type AdminSdkDiagnostics,
   type FirebaseAdminContext,
 } from './firebaseAdmin';
@@ -154,13 +156,53 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     const diag = deps.getDiagnostics();
     res.json({
       ok: true,
+      status: diag.configured ? 'ok' : diag.code === 'missing-env' ? 'unconfigured' : 'init-failed',
       service: 'PrasaTek NetLab Admin & Assessment API',
+      adminSdkInitialized: diag.configured,
       adminSdkConfigured: diag.configured,
+      credentialsConfigured: diag.credentialsConfigured ?? diag.configured,
+      credentialSource: diag.credentialSource ?? (diag.configured ? 'inline-json' : 'none'),
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
       projectId: diag.projectId || EXPECTED_FIREBASE_PROJECT_ID,
+      environment: process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown',
       runtime: deps.runtimeLabel,
+      nodeVersion: process.version,
     });
+  });
+
+  // Live deep diagnostic probe verifying real Auth & Firestore IAM connectivity (zero secrets exposed)
+  app.get('/api/admin/health', async (_req, res) => {
+    try {
+      const ctx = deps.getContext();
+      const diag = deps.getDiagnostics();
+      const report = await probeAdminSdkHealth(
+        ctx,
+        diag,
+        deps.runtimeLabel || (process.env.VERCEL ? 'vercel-serverless' : 'node-express')
+      );
+      res.status(200).json(report);
+    } catch (err) {
+      res.status(200).json({
+        status: 'init-failed',
+        ok: true,
+        service: 'PrasaTek NetLab Admin & Assessment API',
+        adminSdkInitialized: false,
+        adminSdkConfigured: false,
+        credentialsConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()),
+        credentialSource: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ? 'inline-json' : 'none',
+        authVerificationAvailable: false,
+        firestoreAvailable: false,
+        diagnosticCode: 'init-failed',
+        diagnosticMessage: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Admin health probe failed.'
+        ),
+        projectId: EXPECTED_FIREBASE_PROJECT_ID,
+        environment: process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown',
+        runtime: deps.runtimeLabel || 'node-express',
+        nodeVersion: process.version,
+      });
+    }
   });
 
   // ---------- Server-Side Quiz Grading (Protects Answer Keys) ----------

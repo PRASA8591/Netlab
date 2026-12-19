@@ -41,10 +41,18 @@ import {
 
 export interface AdminServerHealth {
   ok: boolean;
+  status?: 'ok' | 'unconfigured' | 'init-failed' | 'degraded';
+  adminSdkInitialized?: boolean;
   adminSdkConfigured: boolean;
+  credentialsConfigured?: boolean;
+  credentialSource?: string;
+  authVerificationAvailable?: boolean;
+  firestoreAvailable?: boolean;
   diagnosticCode?: string;
   diagnosticMessage?: string;
+  environment?: string;
   runtime?: string;
+  nodeVersion?: string;
   projectId: string;
 }
 
@@ -68,37 +76,72 @@ async function authHeaders(user: User, forceRefresh = false): Promise<Record<str
 }
 
 export async function getAdminServerHealth(): Promise<AdminServerHealth> {
-  try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
+  const endpoints = ['/api/admin/health', '/api/health'];
+  let lastError: AdminServerHealth = {
+    ok: false,
+    status: 'unconfigured',
+    adminSdkInitialized: false,
+    adminSdkConfigured: false,
+    credentialsConfigured: false,
+    authVerificationAvailable: false,
+    firestoreAvailable: false,
+    diagnosticCode: 'api-unreachable',
+    diagnosticMessage: 'Unable to reach /api/admin/health or /api/health.',
+    projectId: 'netlab-7c157',
+  };
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        lastError = {
+          ok: false,
+          status: 'init-failed',
+          adminSdkInitialized: false,
+          adminSdkConfigured: false,
+          diagnosticCode: res.ok ? 'api-non-json' : `http-${res.status}`,
+          diagnosticMessage: `Backend ${endpoint} returned HTTP ${res.status} (${contentType || 'no content-type'}).`,
+          projectId: 'netlab-7c157',
+        };
+        continue;
+      }
+      const data = (await res.json()) as Partial<AdminServerHealth>;
       return {
-        ok: false,
-        adminSdkConfigured: false,
-        diagnosticCode: res.ok ? 'api-non-json' : `http-${res.status}`,
-        diagnosticMessage: `Backend /api/health returned HTTP ${res.status} (${contentType || 'no content-type'}).`,
-        projectId: 'netlab-7c157',
+        ok: Boolean(data.ok),
+        status: data.status,
+        adminSdkInitialized:
+          typeof data.adminSdkInitialized === 'boolean'
+            ? data.adminSdkInitialized
+            : Boolean(data.adminSdkConfigured),
+        adminSdkConfigured: Boolean(data.adminSdkConfigured),
+        credentialsConfigured:
+          typeof data.credentialsConfigured === 'boolean'
+            ? data.credentialsConfigured
+            : Boolean(data.adminSdkConfigured),
+        credentialSource:
+          typeof data.credentialSource === 'string' ? data.credentialSource : undefined,
+        authVerificationAvailable:
+          typeof data.authVerificationAvailable === 'boolean'
+            ? data.authVerificationAvailable
+            : Boolean(data.adminSdkConfigured),
+        firestoreAvailable:
+          typeof data.firestoreAvailable === 'boolean'
+            ? data.firestoreAvailable
+            : Boolean(data.adminSdkConfigured),
+        diagnosticCode: typeof data.diagnosticCode === 'string' ? data.diagnosticCode : undefined,
+        diagnosticMessage:
+          typeof data.diagnosticMessage === 'string' ? data.diagnosticMessage : undefined,
+        environment: typeof data.environment === 'string' ? data.environment : undefined,
+        runtime: typeof data.runtime === 'string' ? data.runtime : undefined,
+        nodeVersion: typeof data.nodeVersion === 'string' ? data.nodeVersion : undefined,
+        projectId: String(data.projectId || 'netlab-7c157'),
       };
+    } catch {
+      // Try fallback endpoint
     }
-    const data = (await res.json()) as Partial<AdminServerHealth>;
-    return {
-      ok: Boolean(data.ok),
-      adminSdkConfigured: Boolean(data.adminSdkConfigured),
-      diagnosticCode: typeof data.diagnosticCode === 'string' ? data.diagnosticCode : undefined,
-      diagnosticMessage:
-        typeof data.diagnosticMessage === 'string' ? data.diagnosticMessage : undefined,
-      runtime: typeof data.runtime === 'string' ? data.runtime : undefined,
-      projectId: String(data.projectId || 'netlab-7c157'),
-    };
-  } catch {
-    return {
-      ok: false,
-      adminSdkConfigured: false,
-      diagnosticCode: 'api-unreachable',
-      diagnosticMessage: 'Unable to reach /api/health.',
-      projectId: 'netlab-7c157',
-    };
   }
+  return lastError;
 }
 
 export async function recordAdminAudit(
