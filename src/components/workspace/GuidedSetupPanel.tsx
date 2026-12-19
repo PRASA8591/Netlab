@@ -10,6 +10,9 @@ import {
   Sliders,
   Square,
   AlertTriangle,
+  ClipboardList,
+  FileText,
+  Wrench,
 } from 'lucide-react';
 import type { GuidedStep, GuidedTrack } from '../../engine/guidedSetupEngine';
 import type { LanguageCode } from '../../types/academy';
@@ -29,6 +32,9 @@ interface GuidedSetupPanelProps {
   onSwitchTask?: () => void;
   onRestart?: () => void;
   onOpenTargetModal?: (step: GuidedStep) => void;
+  onOpenChecklist?: () => void;
+  onOpenTroubleshoot?: () => void;
+  onOpenReport?: () => void;
 }
 
 export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
@@ -45,13 +51,18 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
   onSwitchTask,
   onRestart,
   onOpenTargetModal,
+  onOpenChecklist,
+  onOpenTroubleshoot,
+  onOpenReport,
 }) => {
   const step = track.steps[stepIndex];
   if (!step) return null;
 
   const total = track.steps.length;
+  const completedCount = track.steps.filter((s) => s.validate(topology).passed).length;
+  const remainingCount = Math.max(0, total - completedCount);
   const validation = step.validate(topology);
-  const progressPct = Math.round(((stepIndex + 1) / total) * 100);
+  const progressPct = Math.round((completedCount / total) * 100);
   const targetDevice = step.findTargetDevice ? step.findTargetDevice(topology) : undefined;
 
   return (
@@ -63,8 +74,11 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
           <span className="font-semibold text-[var(--nl-text-primary)] truncate">
             {lang === 'si' ? track.name.si : track.name.en}
           </span>
-          <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 font-mono text-[11px] font-semibold">
+          <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-400 font-mono text-[11px] font-semibold">
             {lang === 'si' ? `පියවර ${stepIndex + 1} / ${total}` : `Step ${stepIndex + 1} / ${total}`}
+          </span>
+          <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-mono text-[10px]">
+            {completedCount} done · {remainingCount} left ({progressPct}%)
           </span>
           {paused && (
             <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 text-[11px] font-medium">
@@ -82,6 +96,39 @@ export const GuidedSetupPanel: React.FC<GuidedSetupPanelProps> = ({
             >
               <Sliders className="w-3 h-3" />
               <span>{lang === 'si' ? `${targetDevice.name} සකසන්න` : `Configure ${targetDevice.name}`}</span>
+            </button>
+          )}
+          {onOpenChecklist && (
+            <button
+              type="button"
+              onClick={onOpenChecklist}
+              className="inline-flex items-center gap-1 px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-emerald-500 rounded-md"
+              title="Equipment & Shopping Checklist"
+            >
+              <ClipboardList className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Checklist</span>
+            </button>
+          )}
+          {onOpenTroubleshoot && (
+            <button
+              type="button"
+              onClick={onOpenTroubleshoot}
+              className="inline-flex items-center gap-1 px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-amber-500 rounded-md"
+              title="Open Live Troubleshooter"
+            >
+              <Wrench className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              <span className="hidden sm:inline">Diagnose</span>
+            </button>
+          )}
+          {onOpenReport && (
+            <button
+              type="button"
+              onClick={onOpenReport}
+              className="inline-flex items-center gap-1 px-2 py-1 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 rounded-md"
+              title="Generate Installation Report"
+            >
+              <FileText className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+              <span className="hidden sm:inline">Report</span>
             </button>
           )}
           {onSwitchTask && (

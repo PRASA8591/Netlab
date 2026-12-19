@@ -10,8 +10,10 @@ import type {
   CctvTopologyState,
 } from '../types/cctv';
 
+import { CCTV_GUIDED_CATALOG_PRO } from './cctvGuidedPro';
+
 export type CctvGuidedCategoryId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I';
-export type CctvDifficulty = 'Beginner' | 'Intermediate' | 'Advanced';
+export type CctvDifficulty = 'Beginner' | 'Intermediate' | 'Advanced' | 'Professional';
 
 export interface CctvGuidedCategorySpec {
   id: CctvGuidedCategoryId;
@@ -1676,6 +1678,7 @@ export const CCTV_GUIDED_CATALOG: CctvGuidedTask[] = [
       sPreview('i7-6'),
     ]
   ),
+  ...CCTV_GUIDED_CATALOG_PRO,
 ];
 
 export function getCctvTasksByCategory(categoryId: CctvGuidedCategoryId): CctvGuidedTask[] {

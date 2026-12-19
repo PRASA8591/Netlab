@@ -13,6 +13,7 @@ import type { BilingualText } from '../types/academy';
 import type { DeviceType, NetworkDevice, TopologyState } from '../types/network';
 import type { DesktopAppId } from '../components/modals/DeviceConfigModal';
 import { NETWORK_GUIDED_TASKS_EXTRA } from './guidedTasks/networkTasksExtra';
+import { NETWORK_GUIDED_TASKS_PRO } from './guidedTasks/networkTasksPro';
 
 export interface GuidedStepValidationResult {
   passed: boolean;
@@ -52,7 +53,7 @@ export interface GuidedRequiredDeviceSpec {
 export interface GuidedTrack {
   id: string;
   categoryId?: GuidedCategoryId;
-  difficulty?: 'Beginner' | 'Intermediate' | 'Advanced';
+  difficulty?: 'Beginner' | 'Intermediate' | 'Advanced' | 'Professional';
   estimatedMinutes?: number;
   name: BilingualText;
   summary: BilingualText;
@@ -1572,6 +1573,7 @@ export const GUIDED_NETWORK_TRACKS: GuidedTrack[] = [
   TRACK_TROUBLESHOOT_IP,
   TRACK_BRANCH_ENTERPRISE,
   ...NETWORK_GUIDED_TASKS_EXTRA,
+  ...NETWORK_GUIDED_TASKS_PRO,
 ];
 
 export function getGuidedTracksByCategory(categoryId: GuidedCategoryId): GuidedTrack[] {

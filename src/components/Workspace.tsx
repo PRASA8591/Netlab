@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   FilePlus2,
+  FileText,
   FlaskConical,
   Grid,
   Hand,
@@ -66,9 +67,13 @@ import type {
   WorkspaceTool,
 } from '../types/network';
 import { useWorkspaceHistory } from '../workspace/useWorkspaceHistory';
+import { buildNetworkEquipmentChecklist } from '../engine/equipmentChecklist';
 import { DeviceConfigModal, type DesktopAppId } from './modals/DeviceConfigModal';
+import { DiagnosticReportModal } from './modals/DiagnosticReportModal';
+import { EquipmentChecklistModal } from './modals/EquipmentChecklistModal';
 import { GuidedTaskSelectorModal } from './modals/GuidedTaskSelectorModal';
 import { NetworkTemplatesModal } from './modals/NetworkTemplatesModal';
+import { TroubleshootModal } from './modals/TroubleshootModal';
 import { ConsoleBottomPanel } from './workspace/ConsoleBottomPanel';
 import { DeviceLibrarySidebar } from './workspace/DeviceLibrarySidebar';
 import { GuidedSetupPanel } from './workspace/GuidedSetupPanel';
@@ -164,6 +169,41 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [guidedPaused, setGuidedPaused] = useState(false);
   const [guidedStepIndex, setGuidedStepIndex] = useState(0);
   const [guidedBlockedMsg, setGuidedBlockedMsg] = useState<string | null>(null);
+  const [troubleshootOpen, setTroubleshootOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+
+  // Restore saved Guided Mode progress per project
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`prasatek_netlab_guided_net_${project.id}`);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { trackId?: string; stepIndex?: number; active?: boolean };
+      if (saved.trackId && GUIDED_NETWORK_TRACKS.some((t) => t.id === saved.trackId)) {
+        setGuidedTrackId(saved.trackId);
+        setGuidedStepIndex(Math.max(0, saved.stepIndex || 0));
+        if (saved.active) setGuidedOn(true);
+      }
+    } catch {
+      // Ignore storage read issues
+    }
+  }, [project.id]);
+
+  // Persist Guided Mode progress per project
+  useEffect(() => {
+    try {
+      if (guidedOn) {
+        localStorage.setItem(
+          `prasatek_netlab_guided_net_${project.id}`,
+          JSON.stringify({ trackId: guidedTrackId, stepIndex: guidedStepIndex, active: true })
+        );
+      } else {
+        localStorage.removeItem(`prasatek_netlab_guided_net_${project.id}`);
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [project.id, guidedOn, guidedTrackId, guidedStepIndex]);
 
   // Simulation playback state
   const [simMode, setSimMode] = useState<SimulationMode>(
@@ -1287,6 +1327,26 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
           <button
             type="button"
+            onClick={() => setTroubleshootOpen(true)}
+            title="Live 10-Layer Network Troubleshooting Engine"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-amber-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Wrench className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <span className="hidden lg:inline">Troubleshoot</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            title="Generate Network Installation & Diagnostic Report"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            <span className="hidden xl:inline">Report</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTemplatesModalOpen(true)}
             title="Load 14 Guided Network Templates"
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
@@ -1518,6 +1578,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             setGuidedBlockedMsg(null);
           }}
           onOpenTargetModal={openGuidedTargetModal}
+          onOpenChecklist={() => setChecklistOpen(true)}
+          onOpenTroubleshoot={() => setTroubleshootOpen(true)}
+          onOpenReport={() => setReportOpen(true)}
         />
       )}
 
@@ -1713,6 +1776,39 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         onPlaceRequiredDevice={(type) => {
           handleQuickAddDevice(type);
         }}
+      />
+
+      {/* Live 10-Layer Network Troubleshooting Engine */}
+      <TroubleshootModal
+        isOpen={troubleshootOpen}
+        mode="network"
+        lang={lang}
+        networkTopology={topology}
+        onClose={() => setTroubleshootOpen(false)}
+        onInspectDevice={(devId) => {
+          setSelectedDeviceIds([devId]);
+          setConfigModalDeviceId(devId);
+        }}
+      />
+
+      {/* Equipment & Shopping Checklist */}
+      <EquipmentChecklistModal
+        isOpen={checklistOpen}
+        bundle={buildNetworkEquipmentChecklist(guidedTrack)}
+        lang={lang}
+        onClose={() => setChecklistOpen(false)}
+      />
+
+      {/* Installation & Diagnostic Report */}
+      <DiagnosticReportModal
+        isOpen={reportOpen}
+        mode="network"
+        project={project}
+        lang={lang}
+        networkTopology={topology}
+        activeTaskTitle={guidedOn ? guidedTrack.name.en : undefined}
+        activeTaskProgress={guidedOn ? `Step ${guidedStepIndex + 1}/${guidedTrack.steps.length}` : undefined}
+        onClose={() => setReportOpen(false)}
       />
 
       {/* Save As Modal */}

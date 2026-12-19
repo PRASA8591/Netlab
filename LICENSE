@@ -1,21 +1,58 @@
-MIT License
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
 
-Copyright (c) 2026 PrasaTek System Solutions
+Copyright (c) 2026 PrasaTek System Solutions. All Rights Reserved.
+Product: PrasaTek NetLab (https://netlab.prasatek.lk)
+Repository: https://github.com/PRASA8591/Netlab
+Contact: punsaraprasanna@gmail.com
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. OWNERSHIP
+This software and all original associated materials—including but not limited
+to source code, simulation and troubleshooting engines, guided learning task
+libraries, bilingual (English and Sinhala) Academy curriculum content, UI/UX
+designs, SVG diagrams, graphics, visual layouts, brand marks, the official
+PrasaTek NetLab logo, and documentation (collectively, the "Software")—are the
+exclusive proprietary property of PrasaTek System Solutions and are protected
+by applicable copyright and intellectual property laws.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. LICENSE RESTRICTIONS
+No license or right is granted to any person or entity to use, copy, clone,
+reproduce, modify, merge, publish, distribute, sublicense, sell, rent, lease,
+mirror, reverse-engineer for competitive redistribution, or create derivative
+works of the Software, in whole or in part, for personal, educational,
+institutional, or commercial redistribution or hosting without prior explicit
+written permission from PrasaTek System Solutions.
 
+Unauthorized copying, modification, public hosting, rebranding, or commercial
+reuse of the Software or its brand assets is strictly prohibited.
+
+3. PERMITTED VIEWING / AUTHORIZED USE
+Authorized end users may access and interact with the hosted PrasaTek NetLab
+platform strictly through official PrasaTek System Solutions channels in
+accordance with applicable platform terms. Repositories shared publicly or
+privately for review, evaluation, or collaboration do not imply an open-source
+license grant.
+
+4. THIRD-PARTY OPEN-SOURCE SOFTWARE
+PrasaTek NetLab incorporates third-party open-source packages and libraries
+(including, without limitation, React, TypeScript, Vite, Tailwind CSS, Express,
+Lucide React, Firebase Web SDK, Firebase Admin SDK, esbuild, and tsx), as well
+as Google Fonts (Noto Sans Sinhala, Plus Jakarta Sans, DM Sans, JetBrains Mono).
+All third-party libraries remain the property of their respective authors and
+copyright holders and continue to be governed by their original open-source
+licenses and copyright notices. Nothing in this proprietary license restricts,
+modifies, or replaces any rights granted under those third-party licenses.
+
+5. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. SIMULATION OUTPUTS,
+DIAGNOSTIC REPORTS, EQUIPMENT CHECKLISTS, AND CCTV FEED PREVIEWS ARE
+EDUCATIONAL SIMULATIONS AND DO NOT REPLACE CERTIFIED PHYSICAL FIELD TESTING
+OR PROFESSIONAL ELECTRICAL/NETWORK ENGINEERING SIGN-OFF. IN NO EVENT SHALL
+PRASATEK SYSTEM SOLUTIONS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
+ARISING FROM THE USE OF OR INABILITY TO USE THE SOFTWARE.
+
+6. LICENSING & PERMISSIONS
+For commercial licensing, educational institution partnerships, white-label
+agreements, or written permission inquiries, please contact:
+PrasaTek System Solutions — punsaraprasanna@gmail.com

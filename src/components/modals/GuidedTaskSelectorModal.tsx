@@ -42,7 +42,7 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<GuidedCategoryId>('A');
   const [difficultyFilter, setDifficultyFilter] = useState<
-    'all' | 'Beginner' | 'Intermediate' | 'Advanced'
+    'all' | 'Beginner' | 'Intermediate' | 'Advanced' | 'Professional'
   >('all');
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     activeTrackId || GUIDED_NETWORK_TRACKS[0].id
@@ -115,7 +115,7 @@ export const GuidedTaskSelectorModal: React.FC<GuidedTaskSelectorModalProps> = (
           </div>
 
           <div className="flex items-center gap-1 flex-wrap">
-            {(['all', 'Beginner', 'Intermediate', 'Advanced'] as const).map((level) => (
+            {(['all', 'Beginner', 'Intermediate', 'Advanced', 'Professional'] as const).map((level) => (
               <button
                 key={level}
                 type="button"

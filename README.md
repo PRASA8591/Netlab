@@ -3,70 +3,82 @@
 
   # PrasaTek NetLab
 
-  **Advanced Online Network Simulator & Bilingual Networking Learning Platform**
+  **Advanced Online Network & CCTV Simulator, Live Troubleshooter & Bilingual Learning Platform**
 
   *Developed by **PrasaTek System Solutions***
 
-  [![Built with React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
+  [![Website](https://img.shields.io/badge/Website-netlab.prasatek.lk-0EA5E9)](https://netlab.prasatek.lk)
+  [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
   [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
   [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
   [![Firebase](https://img.shields.io/badge/Firebase-13.5-FFCA28?logo=firebase&logoColor=black)](https://firebase.google.com/)
+  [![License](https://img.shields.io/badge/License-Proprietary_All_Rights_Reserved-DC2626)](LICENSE)
 </div>
 
 ---
 
 ## 1. Project Title
-**PrasaTek NetLab** — Browser-Based Network Simulation Workspace & Bilingual Networking Academy.
+**PrasaTek NetLab** — Browser-Based Network & CCTV Simulation Workspace, Universal Live Guided Assistant, Troubleshooting Engine & Bilingual Networking Academy.
 
 ## 2. PrasaTek Branding
 - **Product Name**: PrasaTek NetLab
 - **Developer / Organization**: PrasaTek System Solutions
-- **Official Logo**: Preserved at `public/assets/aistudio/logo_fafb7d08.png` across the navigation header, dashboard, authentication dialogs, and course completion certificates.
-- **Themes**: Professional Dark & Light engineering themes (`src/index.css`).
+- **Production Website**: [https://netlab.prasatek.lk](https://netlab.prasatek.lk)
+- **Repository**: [https://github.com/PRASA8591/Netlab](https://github.com/PRASA8591/Netlab)
+- **Firebase Project ID**: `netlab-7c157`
+- **Hosting**: Vercel (Static SPA + Node Serverless `/api/*`)
+- **Official Logo**: `public/assets/aistudio/logo_fafb7d08.png`
+- **Themes**: WCAG-AA-aware Dark & Light engineering themes (`src/index.css`)
 
 ## 3. Project Description
-**PrasaTek NetLab** combines an interactive, Packet-Tracer-style browser network simulator with a structured **10-Level, 90-Lesson Bilingual Networking Academy** in **Sinhala (`සිංහල`)** and **English**. Students, educators, and network engineers can design multi-layer topologies, execute Cisco IOS-inspired CLI commands, trace real simulated packets, calculate VLSM/subnets, and earn verified **PrasaTek NetLab course completion certificates**—without installing desktop software.
+**PrasaTek NetLab** transforms networking and CCTV education into an interactive, browser-based lab environment comparable in workflow to Packet Tracer. Students, technicians, and instructors can design multi-layer IP networks and analog/IP/PoE/hybrid CCTV topologies, follow **440 live-validated guided installation tasks** (212 Network + 228 CCTV), run **live multi-layer troubleshooting audits**, generate **equipment checklists and diagnostic reports**, execute Cisco IOS-inspired CLI commands, study a **10-Level, 90-Lesson bilingual Academy** in **English and Sinhala (`සිංහල`)**, and earn verified **PrasaTek NetLab Academy** completion certificates—with zero desktop software installation.
 
 ## 4. Project Overview
-PrasaTek NetLab runs completely in modern web browsers as a React Single-Page Application backed by **Firebase Authentication** and **Cloud Firestore** (`netlab-7c157`). Users can explore immediately in **Guest Mode** (with local browser persistence and JSON export/import) or sign in to synchronize projects, learning progress, quiz attempts, personal notes, bookmarks, and certificates across devices.
+The platform runs in modern browsers as a React 19 + TypeScript Single-Page Application backed by **Firebase Authentication**, **Cloud Firestore** (`netlab-7c157`), and an **Express + Firebase Admin SDK** server API (`/api/*`). Immediate exploration is available in **Guest Mode** (`localStorage` persistence + JSON/SVG/PNG export & import), while signed-in users synchronize network and CCTV projects, Academy progress, quiz attempts, notes, bookmarks, and certificates across devices.
 
 ---
 
 ## 5. Main Features
 
 ### Implemented Features (Verified in Codebase)
-- Interactive drag-and-drop **Network Simulator** (`/` / `/simulator`) with zoom, pan, fit-to-screen, grid snap, multi-selection, right-click context menu, inline rename, duplicate, copy/paste, undo/redo, and device grouping.
-- **14 Pre-Wired Network Learning Templates** (`src/data/networkTemplates.ts`) and interactive **Guided Mode (`GUIDED MODE`)** across **8 Categories (`A–H`, 12 tracks)** (`guidedSetupEngine.ts`, `GuidedTaskSelectorModal.tsx`) featuring real topology validation, required-device canvas checklists (**Show Required Devices First**), step-by-step EN/SI instructions, WHY tips, Pause/Resume/Previous/Next/Switch/Restart controls, and pulsing target highlights.
-- Upgraded **Network Printer** (`PT-NPRN-800` wired + `wlan0` WiFi discovery, printer queue & paper tray refill controls) and **Firewall / Router Security ACLs** (priority `Move Up`/`Move Down` ordering, inbound/outbound interface filters, masks, and an interactive **ACL Rule Order Tester** backed by `evaluateAcls()`).
-- Real **IP Assistant** (IPv4/IPv6 validation, subnet/mask/CIDR calculation, usable IP range, duplicate IP detection, gateway subnet mismatch warnings) and **Cable & Connection Assistant** recommending media & available ports with bilingual WHY explanations.
-- Real IPv4 L1/L2/L3 packet forwarding & application engine (`Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP :80`, `HTTPS :443 TLS`, `FTP Upload/Download`, `SMB File Sharing` with Read/Read-Write permissions, `SMTP/POP3`, `Print`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, `ACLs`).
-- Dedicated **CCTV Simulation & Learning Lab (`/cctv`)** starting with an explicit **3-Option CCTV Startup Screen** (Sample Project, Blank Project, Saved Projects), 15-device hardware library, 4 system architectures, PoE wattage budget enforcement, HDD SATA format gating, interactive port-picker cabling with compatible-target highlights, **7-Mode Guided CCTV Installation**, and interactive **CCTV Camera Preview Wall (`1 / 4 / 9 / 16`)** with real offline/recording diagnostics.
-- Cisco IOS-inspired interactive device CLI (`Router`, `L2 Switch`, `L3 Switch`, `Firewall`, `PC/Server` terminal).
-- Real-time & Step-by-Step simulation playback controls with speed adjustment (`simulationSettings`).
-- **PrasaTek NetLab Academy**: 10 progressive levels (90 full bilingual lessons in English & Sinhala) with SVG architecture diagrams, quizzes, interactive simulator labs, bookmarks, notes, achievements, and PrasaTek certificates.
-- 10-in-1 **Network Engineering Toolbox** (`Subnet`, `VLSM`, `IP Planner`, `Binary/Hex Converter`, `Protocol Reference`, `Bilingual Glossary`, `DHCP Scope`, `MAC Lookup`, `Topology Analyzer`, `Platform Docs`).
-- Guest Mode (`localStorage`), Cloud Firestore project storage separating `network` vs `cctv` projects (`projectType`), project sharing (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration with per-project progress and retry support.
+- **Interactive Network Simulator** (`/` / `/simulator`) with drag-and-drop canvas, zoom, pan, fit-to-screen, grid snap, multi-selection, right-click context menu, inline rename, duplicate, copy/paste, undo/redo (`useWorkspaceHistory`), and device grouping.
+- **212 Live-Validated Network Guided Tasks (`A–H`)** across `Beginner`, `Intermediate`, `Advanced`, and `Professional` tiers (`guidedSetupEngine.ts`, `networkTasksExtra.ts`, `networkTasksPro.ts`), with real topology validation, required-device canvas checklists, non-destructive placement guidance, EN/SI instructions, and per-project progress save & resume.
+- **14 Pre-Wired Network Learning Templates** (`src/data/networkTemplates.ts`).
+- **Live 10-Layer Network Troubleshooting Engine** (`src/engine/networkTroubleshooter.ts`) plus an **8-step device-pair Fix Guide** evaluating power, links, IPv4/mask syntax, duplicates, subnets, gateways, VLANs, STP, ACLs, and end-to-end ping.
+- **Dedicated CCTV Simulation & Learning Lab (`/cctv`)** with a 3-option startup screen (Sample, Blank, Saved), **15 CCTV hardware devices**, 4 system architectures (`analog`, `ip`, `direct-poe`, `hybrid`), PoE wattage budget enforcement, HDD SATA format gating, and port-compatibility cabling checks.
+- **228 Live-Validated CCTV Guided Tasks (`A–I`)** across `Beginner`, `Intermediate`, `Advanced`, and `Professional` tiers (`cctvGuidedCatalog.ts`, `cctvGuidedPro.ts`) with real simulator state validation and per-project progress save & resume.
+- **Live 6-Point CCTV Troubleshooting Engine** (`src/engine/cctvTroubleshooter.ts`) auditing system-wide PoE, HDD, monitor, and router alerts plus per-camera pipelines (Physical, Power/PoE, IP/Subnet, Reachability, DVR/NVR Registration, Storage/Recording).
+- **CCTV Live Video Preview Wall** (`1 / 4 / 9 / 16` grid) with **Fullscreen toggle**, **Diagnostic Overlay toggle** (IP, PWR, REC on each camera tile), and explicit **`Simulated CCTV Feed · Not Real Camera Video`** labelling.
+- **Equipment & Shopping Checklist** (`src/engine/equipmentChecklist.ts`, `EquipmentChecklistModal.tsx`) calculating hardware lists, cable length guidance (`≤100m` Cat6, RG59/RG6 coaxial), and live **PoE wattage headroom (`+25%`)**.
+- **Installation & Diagnostic Reports** (`DiagnosticReportModal.tsx`) exportable as **Markdown (`.md`)**, **JSON (`.json`)**, and **Print / Save as PDF** (`window.print()`).
+- **Real Packet Forwarding & Services Engine**: `Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP :80`, `HTTPS :443 TLS`, `FTP Upload/Download`, `SMB File Sharing` (Read / Read-Write permissions), `SMTP/POP3`, `Network Print Queue`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, and priority-ordered **Firewall / Router ACLs**.
+- **IP & Cable Assistants**: IPv4/IPv6 syntax validation, CIDR/subnet/usable range, duplicate IP detection, gateway subnet mismatch warnings, and cable/port recommendation with bilingual WHY explanations.
+- **Cisco IOS-Inspired CLI**: Interactive command consoles for Router, L2 Switch, L3 Switch, Firewall, and PC/Server hosts.
+- **PrasaTek NetLab Academy**: 10 progressive levels, **90 complete bilingual lessons** (EN/SI), SVG diagrams, 6-type quiz runner, real simulator labs, bookmarks, notes, streaks, achievements, and SVG completion certificates.
+- **10-in-1 Network Engineering Toolbox**: Subnet Calculator, VLSM Planner, IP Planner, Binary/Hex Converter, Protocol Reference, Bilingual Glossary, DHCP Scope Calculator, MAC Lookup, Topology Analyzer, and Platform Docs.
+- **Admin & Super Admin Console (`/admin/*`)**: Custom Claim RBAC, course/lesson/quiz management, student analytics, certificate verification, announcements, immutable audit logs, server-side quiz grading, and 5-state Admin SDK health diagnostics (`/api/admin/health`).
+- **Persistence & Sharing**: Guest Mode (`localStorage`), Cloud Firestore separation of `network` vs `cctv` projects (`projectType`), shared projects (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration.
 
 ### Planned Features (Roadmap)
-- Full OSPFv3 / dual-stack IPv6 dynamic routing table exchange across multi-hop WAN topologies.
+- Dual-stack IPv6 dynamic routing table exchange (OSPFv3) across multi-hop WAN topologies.
 - BGP multi-AS routing and site-to-site IPsec VPN tunnel visualization.
 - Automated Playwright end-to-end browser UI test suite against Firebase Local Emulator Suite.
 
 ### Experimental Features
-- Live collaborative shared topology editing via Firestore `onSnapshot` subscriptions on `/sharedProjects/{projectId}` (currently available for authenticated collaborators when sharing mode is set to `edit`).
+- Live collaborative topology sync via Firestore `onSnapshot` subscriptions on `/sharedProjects/{projectId}` when sharing mode is set to `edit`.
 
 ---
 
 ## 6. Network Simulator & CCTV Lab Features
-- Interactive HTML5/SVG canvas supporting drag-and-drop placement, Fit to Screen, box selection, right-click device/canvas context menu, inline device rename, power toggle, and connection inspection.
-- 6 physical/wireless network cable media types: **Copper Straight-Through**, **Copper Crossover**, **Fiber Optic**, **Serial DCE/DTE**, **Console (RS-232)**, and **802.11 Wireless Link**.
-- 5 dedicated CCTV cable media types in `/cctv`: **BNC Coaxial**, **Cat6 Ethernet (PoE)**, **Cat6 Ethernet (Data)**, **HDMI / VGA**, and **SATA Storage Link**.
-- Live link status indicators, animated packet hops, console simulation event log, and undo/redo history stack (`useWorkspaceHistory`).
-- Auto-save drafts in `localStorage` (`prasatek_netlab_autosave_v1_*`) plus debounced cloud sync with accurate **Saving / Saved / Save Failed (Retry)** indicators.
+- **Network Canvas**: HTML5/SVG workspace supporting drag-and-drop placement, Fit to Screen, multi-select box, right-click context menu, inline rename, power toggle, live link-state LEDs, animated packet hops, console event log, and undo/redo history.
+- **6 Network Cable Types**: Copper Straight-Through, Copper Crossover, Fiber Optic, Serial DCE/DTE, Console (RS-232), and 802.11 Wireless Link.
+- **5 CCTV Cable Types**: BNC Coaxial, Cat6 Ethernet (PoE), Cat6 Ethernet (Data), HDMI / VGA, and SATA Storage Link.
+- **Universal Live Guided Assistant**: Non-destructive live validation in both simulators (never deletes or replaces existing user canvas devices), supporting Pause / Resume / Back / Next / Skip / Restart / Exit and live `done / remaining (%)` progress badges saved per project in `localStorage` (`prasatek_netlab_guided_net_${projectId}` and `prasatek_netlab_guided_cctv_${projectId}`).
+- **Auto-Save & Sync**: Local drafts (`prasatek_netlab_autosave_v1_*`) plus debounced Firestore sync with accurate **Saving / Saved / Save Failed (Retry)** indicators.
 
 ## 7. Device Library
-PrasaTek NetLab includes **22 configurable network & end devices** across 3 categories (`src/models/deviceCatalog.ts`) plus **15 dedicated CCTV devices** across 5 categories (`src/models/cctvCatalog.ts`):
+PrasaTek NetLab includes **22 configurable network & end devices** (`src/models/deviceCatalog.ts`) and **15 dedicated CCTV devices** (`src/models/cctvCatalog.ts`):
 
 | Category | Devices Implemented |
 | --- | --- |
@@ -75,23 +87,68 @@ PrasaTek NetLab includes **22 configurable network & end devices** across 3 cate
 | **Network Infrastructure (4)** | WAN Cloud (`PT-CLD-WAN`), Internet Cloud (`PT-INET-GW`), Generic Network (`PT-GEN-NET`), Custom Device (`PT-CUST-01`) |
 | **CCTV Lab (15)** | Analog Bullet/Dome, IP Bullet/Dome, PTZ, Indoor/Outdoor Cameras, DVR, NVR, Hybrid XVR, PoE Switch, Ethernet Switch, CCTV Router, CCTV Monitor, Surveillance HDD |
 
-## 8. Network Configuration Capabilities
-- **IPv4 & IPv6 Addressing**: Static IPv4/IPv6 validation, Subnet Mask, Default Gateway subnet verification, DNS Server, live inline Subnet Calculator, DHCP dynamic lease discovery (`DORA` simulation), MAC table & ARP cache inspection.
-- **L2 Switching**: 802.1Q VLAN creation (`1`, `10`, `20`, custom), Access & Trunk port modes, allowed VLAN lists, Spanning Tree Protocol loop detection (`stpEngine.ts`).
-- **L3 Routing**: Directly connected routes, Static Routes, RIPv2, and OSPF dynamic route computation (`routingEngine.ts`), plus L3 Switch SVIs/routed uplinks.
-- **Network Services (`Enterprise Server`)**: DHCP Pools, DNS `A` records, **HTTP (:80) & HTTPS (:443 TLS)** web server, **FTP Upload/Download** file storage, **SMB File Sharing** (`Public` read-write, `IT-ReadOnly` read-only, custom shares), SMTP/POP3 mailbox accounts, and NTP sync.
-- **Security & Wireless**: Firewall / Router Standard & Extended ACLs (`in`/`out`, `permit`/`deny`, `ip`/`icmp`/`tcp`/`udp`), NAT/PAT overload, and WPA2-PSK wireless SSID association.
+## 8. Guided Installation Task Libraries (440 Total Tasks)
 
-## 9. PrasaTek NetLab Academy
-An integrated interactive Academy accessible directly from the top navigation bar and dashboard. Every lesson runs inside the same app and launches **real pre-wired simulator labs** directly into the workspace (`labValidator.ts`), validating student configurations against the actual packet engine rather than dummy checkboxes.
+### Network Simulator Guided Library — **212 Distinct Tasks (`A–H`)**
+Sources: `src/engine/guidedSetupEngine.ts`, `src/engine/guidedTasks/networkTasksExtra.ts`, `src/engine/guidedTasks/networkTasksPro.ts`.
 
-## 10. Sinhala and English Learning Support
-- Seamless instant toggling between **English (`EN`)** and **Sinhala (`සිංහල`)** in the Navbar, Profile Modal, or directly inside any Lesson view—**preserving active lessons, quiz progress, bookmarks, and workspace state** without re-fetching or losing unsaved progress.
-- Typographic support via `Noto Sans Sinhala`, `Plus Jakarta Sans`, `DM Sans`, and `JetBrains Mono`.
+| Category | Focus | Tasks |
+| --- | --- | --- |
+| **A** | Basic LAN & Switching Fundamentals | 28 |
+| **B** | Printers & Peripheral Sharing | 24 |
+| **C** | File Sharing & Storage Services (SMB / FTP) | 24 |
+| **D** | Core Network Services (DHCP, DNS, HTTP/HTTPS, Email, NTP) | 26 |
+| **E** | Security, Firewalls & ACLs | 25 |
+| **F** | Wireless & Mobile Networking | 27 |
+| **G** | Routing, VLANs & Multi-Subnet Enterprise Design | 30 |
+| **H** | Live Diagnostics & Troubleshooting Labs | 28 |
+| **Total** | **`Beginner` · `Intermediate` · `Advanced` · `Professional`** | **212** |
 
-## 11. Networking Curriculum
-10 structured progressive levels containing **90 complete bilingual lessons** (`src/data/curriculum/`):
+### CCTV Lab Guided Library — **228 Distinct Tasks (`A–I`)**
+Sources: `src/data/cctvGuidedCatalog.ts`, `src/data/cctvGuidedPro.ts`.
 
+| Category | Focus | Tasks |
+| --- | --- | --- |
+| **A** | Analog DVR Systems | 25 |
+| **B** | IP Camera & NVR Systems | 25 |
+| **C** | PoE Switch & Power Budget Design | 25 |
+| **D** | Hybrid XVR Systems | 25 |
+| **E** | Residential & Small Shop Layouts | 25 |
+| **F** | Office & Commercial Surveillance | 25 |
+| **G** | Multi-Building, PTZ & Remote Viewing | 29 |
+| **H** | Storage, RAID & Retention Planning | 25 |
+| **I** | CCTV Diagnostics & Troubleshooting Labs | 24 |
+| **Total** | **`Beginner` · `Intermediate` · `Advanced` · `Professional`** | **228** |
+
+## 9. Live Troubleshooting, Equipment Checklist & Diagnostic Reports
+- **Network Troubleshooter (`TroubleshootModal`, `mode="network"`)**:
+  - 10-layer live topology audit covering device power, physical cabling, interface state, IPv4/mask syntax, duplicate IP conflicts, subnet alignment, default gateways, VLAN/trunk checks, STP warnings, and ACL blocks.
+  - 8-step interactive **device-pair Fix Guide** running real `evaluateAcls()` and `simulatePing()` between any two hosts, with direct **Inspect Device** jump and **Re-Run Diagnosis**.
+- **CCTV Troubleshooter (`TroubleshootModal`, `mode="cctv"`)**:
+  - System alerts for PoE overload, unformatted/missing HDD, monitor video cabling, and remote-viewing router links.
+  - 6-point per-camera pipeline cards: **Physical**, **Power/PoE**, **IP/Subnet**, **Reachability**, **DVR/NVR Registration**, and **Storage/Recording**.
+  - Explicit notice confirming all diagnostics run on **simulated hardware state** (not physical field cameras).
+- **Equipment & Shopping Checklist (`EquipmentChecklistModal`)**:
+  - Auto-generates required device quantities, cable type recommendations, distance guidance (`≤100m` Cat6 Ethernet, RG59/RG6 coaxial), and **PoE switch wattage headroom (`≥125%` / `+25%` safety margin)**.
+- **Diagnostic & Installation Report (`DiagnosticReportModal`)**:
+  - Exports structured **Markdown (`.md`)**, **JSON (`.json`)**, and **Print / Save as PDF** (`window.print()`) covering project metadata, active guided progress, hardware inventory, connections, and live troubleshooting findings.
+
+## 10. CCTV Live Video Preview Wall
+Accessible from the CCTV Lab toolbar (`CctvPreviewModal.tsx`). Supports **1 / 4 / 9 / 16** split grid layouts, **Fullscreen toggle**, **Diagnostic Overlay toggle** displaying live IP, Power/PoE (`PWR`), and Recording (`REC`) state directly on each camera tile, and a prominent **`Simulated CCTV Feed · Not Real Camera Video`** badge so simulated visuals are never misrepresented as real RTSP/ONVIF camera streams.
+
+## 11. Network Configuration Capabilities
+- **IPv4 & IPv6 Addressing**: Static IPv4/IPv6 validation, Subnet Mask, Default Gateway subnet check, DNS Server, inline Subnet Calculator, DHCP `DORA` simulation, MAC & ARP inspection.
+- **L2 Switching**: 802.1Q VLAN creation, Access & Trunk port modes, allowed VLAN lists, Spanning Tree loop detection (`stpEngine.ts`).
+- **L3 Routing**: Connected routes, Static Routes, RIPv2, OSPF dynamic route computation (`routingEngine.ts`), and L3 Switch SVIs/routed uplinks.
+- **Server Services (`PT-SRV-E500`)**: DHCP Pools, DNS `A` records, **HTTP (:80) & HTTPS (:443 TLS)**, **FTP Upload/Download**, **SMB File Sharing** (`Public` RW, `IT-ReadOnly` RO, custom shares), SMTP/POP3 mailboxes, and NTP.
+- **Security & Wireless**: Firewall / Router Standard & Extended ACLs with rule priority ordering and ACL Rule Order Tester, NAT/PAT overload, and WPA2-PSK wireless association.
+
+## 12. PrasaTek NetLab Academy & Bilingual Support
+- Integrated Academy launching **real pre-wired simulator labs** validated directly by `labValidator.ts`.
+- Instant **English (`EN`)** / **Sinhala (`සිංහල`)** switching across Navbar, Guided Assistants, Troubleshooters, Profile, and Lessons **without losing active quiz, lesson, or canvas state**.
+- Typography: `Noto Sans Sinhala`, `Plus Jakarta Sans`, `DM Sans`, and `JetBrains Mono`.
+
+## 13. Networking Curriculum (10 Levels · 90 Lessons)
 | Level | Focus Area | Lessons |
 | --- | --- | --- |
 | **Level 1** | Absolute Beginner & Networking Foundations | 10 lessons |
@@ -105,207 +162,156 @@ An integrated interactive Academy accessible directly from the top navigation ba
 | **Level 9** | Network Security, Firewalls, ACLs & NAT/PAT | 9 lessons |
 | **Level 10** | Enterprise Campus Architecture & Troubleshooting Capstone | 8 lessons |
 
-Every lesson includes all 13 learning elements: Beginner Introduction, Learning Objectives, Complete Sinhala Explanation, Complete English Explanation, Visual SVG Diagram (`LessonDiagram.tsx`), Real-World Example, Technical & Practical Demonstration, Key Terms, Summary, Knowledge Check + Interactive Assessment Quiz, Simulator Lab Launch (where applicable), and Previous / Next Lesson navigation.
-
-## 12. Quiz and Assessment System
-Supports **6 question types** in `QuizRunner.tsx`:
-- Multiple Choice (`mcq`)
-- True / False (`true-false`)
-- Fill in the Blank (`fill-blank`)
-- IP Addressing Calculation (`ip-addressing`)
-- Subnetting / CIDR Calculation (`subnetting`)
-- Practical Scenario (`practical`)
-
-Includes randomized question order, instant bilingual answer explanations, percentage scoring, and immutable Cloud Firestore attempt logging (`users/{uid}/quizResults/{resultId}`).
-
-## 13. Learning Progress & Certificates
-- Lesson completion tracking, course completion computation, daily study streaks, achievement badges (`first-lesson`, `level-explorer`, `halfway-engineer`, `master-architect`, `course-graduate`), lesson bookmarks, and personal study notes.
-- **PrasaTek NetLab Certificates**: Gated strictly on completing all lessons and verified interactive labs in a course level; displays student name, verification code (`PTN-LEVEL*-*`), date, and downloadable SVG format. Explicitly labeled as **PrasaTek NetLab Academy** completion certificates (not Cisco Systems certifications).
+## 14. Quiz, Progress & Certificates
+- **6 Quiz Question Types** (`QuizRunner.tsx`): `mcq`, `true-false`, `fill-blank`, `ip-addressing`, `subnetting`, and `practical`, with bilingual explanations and immutable Firestore attempt logging (`users/{uid}/quizResults/{resultId}`).
+- **Custom Managed Quizzes**: Answer keys stored separately in `/quizKeys` and graded server-side via `POST /api/quiz/grade`.
+- **Progress & Badges**: Lesson/course completion tracking, streaks, achievements, bookmarks, and personal study notes.
+- **PrasaTek NetLab Certificates**: Gated on completing all lessons and verified labs in a level, displaying verification code (`PTN-LEVEL*-*`) and downloadable SVG export (clearly branded as **PrasaTek NetLab Academy**, not Cisco Systems).
 
 ---
 
-## 14. Firebase Integration
-- **Firebase Project ID**: `netlab-7c157`
-- **SDK**: Modular Firebase Web SDK `v13.5.1` (`firebase/app`, `firebase/auth`, `firebase/firestore`).
-- **Initialization Safeguards** (`src/services/firebase.ts`):
-  - Single-instance app guard (`getApps().length > 0 ? getApp() : initializeApp(firebaseConfig)`).
-  - Browser persistence (`browserLocalPersistence`).
-  - Firestore initialized with `{ ignoreUndefinedProperties: true }` + recursive `sanitizeForFirestore()` to prevent SDK serialization errors.
-  - Per-UID profile synchronization lock (`inFlightProfileSync`) eliminating race conditions between `createUserWithEmailAndPassword` and `onAuthStateChanged`.
+## 15. Firebase Integration
+- **Project ID**: `netlab-7c157`
+- **Client SDK**: Modular Firebase Web SDK `v13.5.1` (`src/services/firebase.ts`).
+- **Safeguards**: Single-instance init guard, `browserLocalPersistence`, `{ ignoreUndefinedProperties: true }`, recursive `sanitizeForFirestore()`, and per-UID `inFlightProfileSync` locking.
 
-## 15. Firestore Database Structure
+## 16. Firestore Database Structure
 ```text
-users/{uid}                             # User profile, role, preferredLanguage, learningProgress
-users/{uid}/projects/{projectId}        # Cloud-saved full topology & simulationSettings
-users/{uid}/progress/{progressId}       # Academy learning progress checkpoint summary
+users/{uid}                             # Profile, role, preferredLanguage, learningProgress
+users/{uid}/projects/{projectId}        # Cloud-saved topology (network | cctv) & simulationSettings
+users/{uid}/progress/{progressId}       # Academy progress checkpoint
 users/{uid}/quizResults/{resultId}      # Immutable quiz score & attempt records
 users/{uid}/certificates/{certId}       # Immutable earned PrasaTek certificates
 users/{uid}/bookmarks/{bookmarkId}      # Bookmarked lesson markers
 users/{uid}/notes/{noteId}              # Personal lesson notes
 sharedProjects/{projectId}              # Collaboratively shared project mirrors
-courses/{courseId}                      # Published course overrides (admin-writable only)
-lessons/{lessonId}                      # Published lessons collection (if overridden remotely)
-quizzes/{quizId}                        # Published quizzes collection (if overridden remotely)
+courses/{courseId}                      # Admin-managed course overrides
+lessons/{lessonId}                      # Admin-managed lesson overrides
+quizzes/{quizId}                        # Admin-managed quiz prompts
+quizKeys/{quizId}                       # Server/admin-only answer keys
+announcements/{announcementId}          # Super Admin announcements
+auditLogs/{logId}                       # Immutable server-written Admin audit trail
+system/bootstrap                        # One-time Super Admin bootstrap lock
+system/settings                         # Super Admin runtime settings
 ```
 
-## 16. Authentication & Role Routing
-- **Guest Mode**: Full simulator and Academy access stored in browser `localStorage`; no registration required.
-- **Unified Login Flow**: Administrators, Super Administrators, and Students all sign in through the standard Firebase Authentication flow (`AuthModal.tsx`).
-- **Custom Claim Verification (`authService.ts`)**: Upon login, the client force-refreshes the Firebase ID token (`getIdTokenResult(true)`) and inspects server-signed Custom Claims (`admin === true`, `superAdmin === true`). Clients never trust `localStorage` or client-editable Firestore `role` fields for admin privilege decisions:
-  - `superAdmin: true` -> Redirects to Super Admin Dashboard (`/admin`)
-  - `admin: true` -> Redirects to Admin Dashboard (`/admin`)
-  - Default user -> Redirects to Student Dashboard (`/`)
+## 17. Authentication & Role Routing
+- **Guest Mode**: Full local simulator, Guided Assistants, Troubleshooters, and Academy access with no account required.
+- **Unified Login**: Students, Admins, and Super Admins use the standard Firebase Authentication modal (`AuthModal.tsx`).
+- **Custom Claim Verification (`authService.ts`)**: Forces `getIdTokenResult(true)` and trusts **only** server-signed Custom Claims (`admin === true`, `superAdmin === true`)—never `localStorage` or user-editable profile fields.
 
----
+## 18. Admin & Super Admin System
+- **Roles**: `STUDENT` (standard learner), `ADMIN` (`{ admin: true }`: courses, lessons, quizzes, student analytics, certificates, student enable/disable), and `SUPER ADMIN` (`{ admin: true, superAdmin: true }`: role promotion/revocation, account deletion, announcements, audit logs, system settings).
+- **Protected Routes**: `/admin`, `/admin/users`, `/admin/roles`, `/admin/courses`, `/admin/lessons`, `/admin/quizzes`, `/admin/students`, `/admin/certificates`, `/admin/announcements`, `/admin/reports`, `/admin/audit-logs`, `/admin/settings`.
+- **Health Endpoints**:
+  - `GET /api/health` — General API & Admin SDK initialization diagnostics.
+  - `GET /api/admin/health` — Safe 5-state probe for Admin SDK initialization, Auth verification, and Firestore reachability with **zero secret, key, or email leakage**.
 
-## 17. Admin & Super Admin System
-
-### Admin System Overview
-PrasaTek NetLab includes a protected administrative console (`/admin/*`) backed by Firebase Auth Custom Claims, hardened Firestore Security Rules (`firestore.rules`), and a trusted Express + Firebase Admin SDK backend (`server.ts`, `src/server/firebaseAdmin.ts`).
-
-### Admin Roles
-1. **`STUDENT`**: Standard learner role (`role: 'student'`, no admin claims). Full access to the network simulator, 10-level bilingual Academy, labs, notes, bookmarks, and certificates.
-2. **`ADMIN`** (`{ admin: true }`): Manage Academy courses, bilingual lessons, quizzes, student analytics, certificate verification, and student account enable/disable actions. Cannot promote admins, delete users, read audit logs, or alter system settings.
-3. **`SUPER ADMIN`** (`{ admin: true, superAdmin: true }`): Full unrestricted platform governance—includes appointing/revoking Admins, permanent user deletion, publishing Student Dashboard announcements, reviewing immutable server audit logs (`/auditLogs`), and configuring runtime system settings (`/system/settings`).
-
-### First Super Admin Setup
-Provision your first Super Admin account from a trusted local terminal using an existing Firebase Authentication account (`--email` or `--uid`):
-
+### First Super Admin Bootstrap
 ```bash
-# 1. Create or confirm your account in Firebase Auth (via the NetLab Sign-Up dialog or Firebase Console)
-# 2. Download a Service Account private key from Firebase Console > Project Settings > Service Accounts
-#    Save it outside Git as ./serviceAccountKey.json (already ignored by .gitignore)
-# 3. Run the idempotent one-time bootstrap CLI:
 FIREBASE_SERVICE_ACCOUNT_PATH=./serviceAccountKey.json node scripts/create-super-admin.js --email your-admin@prasatek.com
 ```
 
-The bootstrap script verifies the Auth account exists, guards against accidental duplicate initial Super Admins via `system/bootstrap`, assigns `{ admin: true, superAdmin: true }`, syncs `/users/{uid}`, and writes an audit event to `/auditLogs`.
+### Firebase Admin SDK Credentials
+`src/server/firebaseAdmin.ts` accepts any of:
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (inline JSON, Base64-encoded JSON, BOM/double-quoted JSON, or raw-newline PEM JSON — ideal for Vercel environment secrets)
+- `FIREBASE_SERVICE_ACCOUNT_PATH` (local file path, e.g., `./serviceAccountKey.json`)
+- `GOOGLE_APPLICATION_CREDENTIALS` (GCP Application Default Credentials)
 
-### Firebase Admin SDK Setup
-`src/server/firebaseAdmin.ts` initializes `firebase-admin` in Node/Express (`server.ts`) using **either**:
-- `FIREBASE_SERVICE_ACCOUNT_PATH` (path to local JSON key file), or
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (inline JSON string configured in server/deployment secret manager), or
-- `GOOGLE_APPLICATION_CREDENTIALS` (GCP Application Default Credentials).
-
-### Service Account Security
-- **NEVER commit `serviceAccountKey.json` or `*firebase-adminsdk*.json` to Git** (`.gitignore` excludes them by default).
-- **NEVER store Admin SDK credentials in `VITE_*` variables**, `localStorage`, browser bundles, or client source files.
-- Keep `FIREBASE_SERVICE_ACCOUNT_JSON` strictly in server-side environment secrets.
-
-### Admin Login Instructions
-1. After running `scripts/create-super-admin.js`, open PrasaTek NetLab and click **Sign In** with that email and password (or **Sign Out** and **Sign In** if already logged in so your ID token refreshes).
-2. You are automatically routed to `/admin` with full **Super Admin** navigation unlocked (`Overview`, `Users`, `Role Management`, `Courses`, `Lessons`, `Quizzes`, `Student Analytics`, `Certificates`, `Announcements`, `Reports`, `Audit Logs`, `Admin Settings`).
-
-### Custom Claims Architecture
-Custom Claims are minted exclusively server-side (`admin.auth().setCustomUserClaims(...)`) via `scripts/create-super-admin.js` or `POST /api/admin/users/:uid/role` (accessible only to verified `superAdmin === true` callers). Both Express middlewares (`verifyAuth` / `requireAdminClaim`) and `firestore.rules` (`isAdmin()`, `isSuperAdmin()`) enforce those claims independently.
-
-### Firestore Security Rules
-[`firestore.rules`](firestore.rules) enforces strict role separation:
-- `quizKeys/{quizId}`: Readable & writable **only** by `isAdmin()` (students cannot read quiz answer keys).
-- `courses/{id}`, `lessons/{id}`, `quizzes/{id}`: Readable when `published == true` or `isAdmin()`; writable only by `isAdmin()`.
-- `announcements/{id}` & `system/settings`: Writable only by `isSuperAdmin()`.
-- `system/bootstrap`: Readable only by `isSuperAdmin()`; `allow write: if false` for clients.
-- `auditLogs/{logId}`: Readable only by `isSuperAdmin()`; `allow write: if false` for clients (written strictly via Admin SDK).
-- `users/{uid}`: Owners cannot self-modify `role` or `disabled`; account deletion (`allow delete: if false`) is restricted to the Admin SDK endpoint.
-
-### Admin Management & Protected Routes
-- **Routes**: `/admin`, `/admin/users`, `/admin/roles`, `/admin/courses`, `/admin/lessons`, `/admin/quizzes`, `/admin/students`, `/admin/certificates`, `/admin/announcements`, `/admin/reports`, `/admin/audit-logs`, `/admin/settings`.
-- **Quiz Grading Protection**: Custom managed quizzes store prompts in `/quizzes` and answer keys in `/quizKeys`, graded exclusively on the server via `POST /api/quiz/grade`.
-
-### Admin Troubleshooting
-- **Signed in as Super Admin, but still see Student Dashboard**: Ensure you signed out and back in after running `create-super-admin.js` so Firebase mints a fresh ID token with Custom Claims.
-- **Role Management / User Disable shows "Admin SDK Server Credentials Not Mounted"**: Confirm `server.ts` (`npm run dev` / `npm start`) has `FIREBASE_SERVICE_ACCOUNT_PATH` or `FIREBASE_SERVICE_ACCOUNT_JSON` set in server environment variables.
-- **`Missing or insufficient permissions` inside `/admin/certificates` or `/admin/announcements`**: Deploy the latest [`firestore.rules`](firestore.rules) to Firebase Console (`netlab-7c157`).
+## 19. Firestore Security Rules
+[`firestore.rules`](firestore.rules) enforces strict least-privilege RBAC:
+- Blocks plaintext `password` fields (`noSensitiveCredentialFields()`).
+- Locks user self-creation to `role == 'student'` and blocks self-editing of `role`/`disabled`.
+- Restricts `quizKeys/{quizId}` to `isAdmin()`, `auditLogs/{logId}` and `system/bootstrap` writes to server Admin SDK only (`allow write: if false`).
+- Requires `isSuperAdmin()` for `announcements` and `system/settings` writes.
 
 ---
 
-## 18. Technology Stack
+## 20. Technology Stack
 Verified directly from `package.json`:
 - **Frontend**: React `19.0.1`, React DOM `19.0.1`
 - **Language**: TypeScript `7.0.2`
-- **Bundler / Dev Server**: Vite `8.3.0`, `@vitejs/plugin-react` `6.1.1`
-- **Backend / Admin API**: Express `4.21.2`, Firebase Admin SDK `14.7.0`
+- **Bundler**: Vite `8.3.0`, `@vitejs/plugin-react` `6.1.1`
+- **Backend / Serverless API**: Express `4.21.2`, Firebase Admin SDK `14.7.0`
 - **Styling**: Tailwind CSS `4.3.3`, `@tailwindcss/vite` `4.3.3`, Autoprefixer `10.4.21`
 - **Icons**: Lucide React `0.546.0`
-- **Client Cloud SDK**: Firebase Web SDK `13.5.1` (Auth + Cloud Firestore)
-- **Utilities / Tooling**: `tsx` `4.21.0`, `esbuild` `0.25.0`, `dotenv` `17.2.3`
+- **Client Cloud SDK**: Firebase Web SDK `13.5.1`
+- **Tooling**: `tsx` `4.21.0`, `esbuild` `0.25.0`, `dotenv` `17.2.3`
 
-## 19. Project Architecture
-- **Presentation Layer (`src/components/`)**: Modular workspace canvas, sidebars, configuration modals, dashboard, auth/profile modals, Academy pages, and `src/components/admin/` (`AdminDashboard.tsx`, `AdminContentManager.tsx`).
-- **Simulation & Validation Engine (`src/engine/`)**: Pure deterministic TypeScript engines (`simulationEngine.ts`, `routingEngine.ts`, `stpEngine.ts`, `iosCliEngine.ts`, `ipUtils.ts`, `topologyAnalyzer.ts`, `labValidator.ts`).
-- **Server & Admin API (`server.ts`, `src/server/`)**: Express API verifying Firebase ID tokens & Custom Claims (`admin`, `superAdmin`), managing Auth accounts, grading `/quizKeys`, and recording immutable `/auditLogs`.
-- **Cloud & Local Persistence Layer (`src/services/`)**: Singleton Firebase client, Custom Claim auth/profile service, serialized cloud/local project storage with verified guest migration, Academy persistence, and Admin CRUD service.
-- **Bilingual Curriculum (`src/data/curriculum/`)**: 10 typed TypeScript level modules merged dynamically with Firestore course/lesson overrides.
+## 21. Project Architecture
+- **UI Layer (`src/components/`)**: Workspace canvas, CCTV Lab workspace, Academy, Admin Console, and universal modals (`TroubleshootModal`, `EquipmentChecklistModal`, `DiagnosticReportModal`, `DeviceConfigModal`).
+- **Engines (`src/engine/`)**: Pure deterministic TypeScript engines (`simulationEngine`, `routingEngine`, `stpEngine`, `iosCliEngine`, `ipUtils`, `ipAssistant`, `cableAssistant`, `topologyAnalyzer`, `labValidator`, `cctvEngine`, `guidedSetupEngine`, `networkTroubleshooter`, `cctvTroubleshooter`, `equipmentChecklist`).
+- **Guided Libraries (`src/engine/guidedTasks/`, `src/data/`)**: 212 Network Guided tasks (`A–H`) and 228 CCTV Guided tasks (`A–I`).
+- **Server API (`server.ts`, `src/server/`, `api/`)**: Express app bundled via `scripts/buildApiBundle.mjs` into `api/_apiAppBundle.mjs` for Vercel Node Serverless execution.
+- **Services (`src/services/`)**: Singleton Firebase client, Custom Claim auth, cloud/local project sync, Academy persistence, and Admin CRUD.
 
----
-
-## 20. Installation Instructions
+## 22. Installation Instructions
 Prerequisites: **Node.js >= 20** and **npm >= 10**.
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/<your-org>/prasatek-netlab.git
-cd prasatek-netlab
-
-# 2. Install dependencies
+git clone https://github.com/PRASA8591/Netlab.git
+cd Netlab
 npm install
 ```
 
-## 21. Local Development Instructions
+## 23. Local Development Instructions
 ```bash
-# Start integrated Express + Vite dev server on http://localhost:3000
+# Integrated Express + Vite dev server on http://localhost:3000
 npm run dev
 
-# Run TypeScript type check
+# TypeScript type check
 npm run lint
 
-# Run automated simulation, curriculum, RBAC & server checks
+# Full automated verification suite
 npx tsx scripts/verifyApp.ts
 ```
 
-## 22. Environment Configuration
-Copy `.env.example` to `.env.local` if deploying with custom Firebase overrides or mounting server Admin SDK credentials:
+## 24. Environment Configuration
+Copy `.env.example` to `.env.local` for local configuration:
 
 ```bash
 cp .env.example .env.local
 ```
 
-See [`.env.example`](.env.example) for client `VITE_FIREBASE_*` keys and optional server-only `FIREBASE_SERVICE_ACCOUNT_PATH` / `FIREBASE_SERVICE_ACCOUNT_JSON`.
+Never place `FIREBASE_SERVICE_ACCOUNT_JSON`, private keys, or `*firebase-adminsdk*.json` files into `VITE_*` variables, Git commits, or client source files.
 
-> **Important Security Note**: Firebase Web SDK parameters (`apiKey`, `projectId`, `appId`, etc.) are public client configuration required by browser SDKs. Never place Firebase Admin service account JSON files or private keys in `VITE_*` variables, Git commits, or `README.md`.
+## 25. Firebase & Security Rules Deployment
+1. Select project **`netlab-7c157`** in [Firebase Console](https://console.firebase.google.com/).
+2. Enable **Authentication > Sign-in method > Email/Password** and authorize `localhost` + `netlab.prasatek.lk`.
+3. Publish [`firestore.rules`](firestore.rules) via **Firestore Database > Rules** or `firebase deploy --only firestore:rules`.
 
-## 23. Firebase & Security Rules Setup
-1. Open [Firebase Console](https://console.firebase.google.com/) and select **`netlab-7c157`**.
-2. Enable **Authentication > Sign-in method > Email/Password** and add `localhost` + your production domain under **Authorized domains**.
-3. Publish [`firestore.rules`](firestore.rules) via **Firestore Database > Rules** or CLI (`firebase deploy --only firestore:rules`).
+## 26. Automated Verification & Testing
+Run all automated checks locally:
+```bash
+npx tsc --noEmit
+npx tsx scripts/verifyApp.ts
+npm run build
+```
+`scripts/verifyApp.ts` covers Firebase config/sanitization, `firestore.rules` RBAC, 90-lesson curriculum integrity, interactive labs L1–L10, IPv4/VLSM/HTTP/HTTPS/FTP/SMB/ACL engines, Admin SDK credential parser (BOM, double-JSON, Base64, raw newlines, secret redaction), live HTTP RBAC & `/api/admin/health` leak checks, all 14 Network Templates, all 4 CCTV architectures + PoE/HDD gates, **212 Network Guided tasks**, **228 CCTV Guided tasks**, **Network & CCTV Troubleshooters**, and **Equipment Checklist PoE headroom calculations**.
 
-## 24. Production Build
+## 27. Production Build
 ```bash
 npm run build
-# Static frontend outputs to dist/; full-stack Express server starts via:
+# Outputs static SPA to dist/ and bundles api/_apiAppBundle.mjs
 npm start
 ```
 
-## 25. Vercel Deployment
-[`vercel.json`](vercel.json) routes `/api/*` requests to the Vercel Node Serverless handler ([`api/index.ts`](api/index.ts)), which imports a pre-bundled ESM server module generated during `npm run build` (`scripts/buildApiBundle.mjs` -> `api/_apiAppBundle.mjs`, included explicitly via `functions["api/index.ts"].includeFiles`), preventing `ERR_MODULE_NOT_FOUND` on Vercel Node serverless runtimes while rewriting non-API SPA routes (`/((?!api/).*)`) to `/index.html`.
+## 28. Vercel Deployment
+[`vercel.json`](vercel.json) rewrites `/api/(.*)` to [`api/index.ts`](api/index.ts) (importing the pre-bundled `api/_apiAppBundle.mjs`) and routes all non-API paths to `/index.html`.
+1. Import `https://github.com/PRASA8591/Netlab` in Vercel.
+2. Add **Server-Only** env var `FIREBASE_SERVICE_ACCOUNT_JSON` (for `netlab-7c157`; **no** `VITE_` prefix).
+3. Optionally configure `VITE_FIREBASE_*` overrides if targeting another Firebase project.
+4. Deploy `firestore.rules` and confirm `netlab.prasatek.lk` is listed under Firebase Auth **Authorized domains**.
+5. Verify `GET https://netlab.prasatek.lk/api/admin/health` returns `"status": "ok"` after deployment.
 
-1. Import the GitHub repository in [Vercel](https://vercel.com/).
-2. Configure **Project Settings > Environment Variables**:
-   - **Required for Server Admin SDK**: `FIREBASE_SERVICE_ACCOUNT_JSON` (paste the Service Account JSON for `netlab-7c157`; **never** prefix with `VITE_*`).
-   - **Optional Client Overrides**: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`.
-3. Publish [`firestore.rules`](firestore.rules) in **Firebase Console > Firestore Database > Rules** for project `netlab-7c157`.
-4. Add your deployed Vercel hostname to **Firebase Console > Authentication > Settings > Authorized domains**.
-
----
-
-## 27. Project Folder Structure
+## 29. Project Folder Structure
 ```text
 .
 ├── .env.example
 ├── .gitignore
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
-├── LICENSE
+├── LICENSE                   # Proprietary — All Rights Reserved (PrasaTek System Solutions)
 ├── README.md
 ├── firebase-blueprint.json
 ├── firestore.rules
@@ -316,7 +322,7 @@ npm start
 ├── vercel.json
 ├── vite.config.ts
 ├── api/
-│   ├── _apiAppBundle.mjs     # Generated ESM Express bundle for Vercel Serverless
+│   ├── _apiAppBundle.mjs     # Pre-bundled Express ESM server for Vercel Serverless
 │   └── index.ts
 ├── public/
 │   └── assets/aistudio/logo_fafb7d08.png
@@ -337,11 +343,11 @@ npm start
     │   ├── Workspace.tsx
     │   ├── academy/          # AcademyHome, LessonView, LessonDiagram, QuizRunner, CertificateModal
     │   ├── admin/            # AdminDashboard, AdminContentManager
-    │   ├── cctv/             # CctvStartupScreen, CctvLabWorkspace, CctvCanvas, CctvPreviewWall
-    │   ├── modals/           # DeviceConfigModal, GuidedTaskSelectorModal, NetworkToolsModal, ShareProjectModal
+    │   ├── cctv/             # CctvStartupScreen, CctvLabWorkspace, CctvCanvas, CctvPreviewModal, CctvGuidedTaskModal
+    │   ├── modals/           # DeviceConfigModal, GuidedTaskSelectorModal, TroubleshootModal, EquipmentChecklistModal, DiagnosticReportModal, NetworkToolsModal, NetworkTemplatesModal, ShareProjectModal
     │   └── workspace/        # TopologyCanvas, GuidedSetupPanel, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
-    ├── data/curriculum/      # lessonBuilder.ts + level1.ts .. level10.ts + index.ts
-    ├── engine/               # ipUtils, ipAssistant, cableAssistant, guidedSetupEngine, routingEngine, stpEngine, simulationEngine, cctvEngine, iosCliEngine, labValidator, topologyAnalyzer
+    ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts
+    ├── engine/               # ipUtils, ipAssistant, cableAssistant, guidedSetupEngine, guidedTasks/, networkTroubleshooter, cctvTroubleshooter, equipmentChecklist, routingEngine, stpEngine, simulationEngine, cctvEngine, iosCliEngine, labValidator, topologyAnalyzer
     ├── i18n/                 # translations.ts (EN + SI)
     ├── models/               # deviceCatalog.ts, deviceFactory.ts, cctvCatalog.ts, starterTopologies.ts
     ├── server/               # apiApp.ts, firebaseAdmin.ts
@@ -350,33 +356,34 @@ npm start
     └── workspace/            # useWorkspaceHistory.ts
 ```
 
-## 28. Security Considerations
-- **No Plaintext Credentials**: Passwords are never saved to Firestore (`noSensitiveCredentialFields()` enforced in `firestore.rules`).
-- **Admin Privilege Protection**: Self-created user documents are strictly locked to `role == 'student'`, and role changes by owners are blocked (`data.role == prev.role`). Admin privileges rely solely on server-signed Firebase Custom Claims (`request.auth.token.admin == true`).
-- **API Key Restrictions**: Restrict your Firebase Web API key in Google Cloud Console by HTTP referrers (`localhost:*`, your Vercel domain) and authorized Firebase APIs only.
+## 30. Security Considerations
+- **No Plaintext Credentials**: Passwords are never saved to Firestore (`noSensitiveCredentialFields()` in `firestore.rules`).
+- **Server-Verified RBAC**: Admin access depends exclusively on server-signed Firebase Custom Claims (`admin`, `superAdmin`).
+- **Secret-Free Diagnostics**: `/api/admin/health` and client bundles never expose private keys, service account emails, or admin user emails.
+- **API Key Restrictions**: Restrict Firebase Web API keys in Google Cloud Console by HTTP referrer (`localhost:*`, `https://netlab.prasatek.lk/*`).
 
-## 29. Troubleshooting
-- **Error: `Permission denied ... Verify you are signed in as the resource owner and that the updated firestore.rules are published`**:
-  - Ensure [`firestore.rules`](firestore.rules) has been published in Firebase Console for `netlab-7c157`. Older rules missing `/sharedProjects`, `/users/{uid}/certificates`, or `published == true` handling will fail.
-  - Check that your Firebase Authentication token is active (try signing out and back in if a custom claim was just granted).
-- **Error: `auth/unauthorized-domain` on Vercel**:
-  - Add your Vercel preview/production domain inside **Firebase Console > Authentication > Settings > Authorized domains**.
-- **Guest Projects Not Appearing After Login**:
-  - Guest projects reside in `localStorage` under `prasatek_netlab_guest_projects_v1`. Use the **Transfer All to Cloud** banner on the Dashboard; local copies remain untouched until Firestore confirms upload success.
+## 31. Known Limitations
+- **Simulated Hardware & Video**: Network packet flows, diagnostics, and CCTV preview tiles are deterministic browser simulations—not live RTSP/ONVIF video streams or real physical hardware telemetry.
+- **PDF Export**: Diagnostic Report PDF output uses the browser's native Print / Save as PDF dialog (`window.print()`).
+- **Local Guided Progress**: Guided task step progress is stored per project in browser `localStorage` and does not yet sync across devices via Firestore.
+- **IPv6 Routing**: IPv6 syntax validation is implemented; full multi-hop OSPFv3 dynamic routing exchange is planned.
 
-## 30. Future Roadmap
-1. IPv6 Dual-Stack Addressing & OSPFv3 simulation support.
-2. Live Multi-User Cursor Presence & Conflict Resolution in Shared Topologies.
-3. Custom Lab Authoring Builder inside the Admin Console.
-4. Automated E2E UI verification with Firebase Local Emulator Suite in CI.
+## 32. Troubleshooting
+- **`Permission denied` in Firestore**: Confirm the latest [`firestore.rules`](firestore.rules) are published in Firebase Console (`netlab-7c157`) and sign out/in after Custom Claim updates.
+- **`Admin SDK Server Credentials Not Mounted`**: Check `GET /api/admin/health` and verify `FIREBASE_SERVICE_ACCOUNT_JSON` (server-only, never `VITE_*`) is mounted on Vercel or in `.env.local` for local dev.
+- **`auth/unauthorized-domain`**: Add your preview/production domain under **Firebase Console > Authentication > Settings > Authorized domains**.
+- **Guest projects missing after login**: Guest projects live in `localStorage` under `prasatek_netlab_guest_projects_v1`. Use **Transfer All to Cloud** on the Dashboard.
 
-## 31. Contribution Guidelines
-Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening issues or pull requests.
+## 33. License Information — Proprietary (All Rights Reserved)
+**Copyright © 2026 PrasaTek System Solutions. All Rights Reserved.**
 
-## 32. License Information
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for complete terms.
+PrasaTek NetLab's original source code, UI/UX design, logo, graphics, bilingual Academy curriculum, guided task libraries, simulation/troubleshooting engines, and documentation are **proprietary software** and may **not** be copied, modified, redistributed, sublicensed, rebranded, or used commercially without explicit written permission from **PrasaTek System Solutions**.
 
-## 33. Developer Information
-- **Developed By**: **PrasaTek System Solutions**
-- **Platform**: PrasaTek NetLab
-- **Contact**: `punsaraprasanna@gmail.com`
+All third-party open-source packages (React, TypeScript, Vite, Tailwind CSS, Express, Lucide React, Firebase SDKs, etc.) and fonts remain governed by their respective original open-source licenses and copyright notices. See [`LICENSE`](LICENSE) for full terms.
+
+## 34. Developer Information & Credits
+- **Developed & Owned By**: **PrasaTek System Solutions**
+- **Platform**: [PrasaTek NetLab](https://netlab.prasatek.lk)
+- **GitHub**: [https://github.com/PRASA8591/Netlab](https://github.com/PRASA8591/Netlab)
+- **Contact & Licensing**: `punsaraprasanna@gmail.com`
+- **Third-Party Credits**: Built with React, TypeScript, Vite, Tailwind CSS, Express, Lucide Icons, Firebase, and Google Fonts (`Noto Sans Sinhala`, `Plus Jakarta Sans`, `DM Sans`, `JetBrains Mono`).

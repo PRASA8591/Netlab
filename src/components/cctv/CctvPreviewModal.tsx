@@ -15,6 +15,7 @@ interface SimulatedFeedTileProps {
   camera: CctvDevice;
   diag?: CctvCameraDiagnostic;
   nightVisionPreview: boolean;
+  showDiagnostics: boolean;
   onSelectCamera: (id: string) => void;
 }
 
@@ -22,6 +23,7 @@ const SimulatedFeedTile: React.FC<SimulatedFeedTileProps> = ({
   camera,
   diag,
   nightVisionPreview,
+  showDiagnostics,
   onSelectCamera,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -175,6 +177,16 @@ const SimulatedFeedTile: React.FC<SimulatedFeedTileProps> = ({
         </div>
       </div>
 
+      {showDiagnostics && (
+        <div className="absolute bottom-5 left-2 right-2 z-10 px-2 py-1 rounded bg-black/80 border border-slate-600/80 text-[10px] font-mono text-slate-200 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pointer-events-none">
+          <span>
+            {cfg.signalType === 'ip' ? `IP: ${cfg.ipAddress || 'unset'}` : 'BNC Analog'}
+          </span>
+          <span>PWR: {diag?.powerSource || 'None'}</span>
+          <span>REC: {diag?.recorderName || 'Unpaired'}</span>
+        </div>
+      )}
+
       {isOnline ? (
         <canvas ref={canvasRef} width={360} height={202} className="w-full h-full object-cover" />
       ) : (
@@ -216,6 +228,8 @@ export const CctvPreviewModal: React.FC<CctvPreviewModalProps> = ({
 }) => {
   const [layout, setLayout] = useState<1 | 4 | 9 | 16>(initialLayout);
   const [nightVisionPreview, setNightVisionPreview] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     setLayout(initialLayout);
@@ -236,33 +250,59 @@ export const CctvPreviewModal: React.FC<CctvPreviewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-6"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isFullscreen ? 'p-0' : 'p-3 sm:p-6'
+      }`}
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-6xl max-h-[92vh] bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--nl-border)] flex flex-wrap items-center justify-between gap-3 bg-[var(--nl-bg-surface-2)]">
-          <div className="flex items-center gap-3">
+      <div
+        className={`w-full bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] shadow-2xl flex flex-col overflow-hidden ${
+          isFullscreen ? 'h-[100dvh] rounded-none' : 'max-w-6xl max-h-[92vh] rounded-xl'
+        }`}
+      >
+        <div className="px-4 py-3 border-b border-[var(--nl-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--nl-bg-surface-2)]">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-[var(--nl-text-primary)]">
               CCTV Live Monitor Preview Wall
             </h3>
-            <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-400 text-[11px] font-medium">
-              Simulated CCTV Feed · Topology-Enforced Signal
+            <span className="px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-500/15 border border-sky-300 dark:border-sky-500/35 text-sky-900 dark:text-sky-400 text-[11px] font-medium">
+              Simulated CCTV Feed · Not Real Camera Video
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border text-xs font-medium ${
+                showDiagnostics
+                  ? 'bg-sky-100 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/50 text-sky-900 dark:text-sky-300'
+                  : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] text-[var(--nl-text-muted)]'
+              }`}
+            >
+              Diag Overlay
+            </button>
             <button
               type="button"
               onClick={() => setNightVisionPreview((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium ${
                 nightVisionPreview
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/50 text-emerald-900 dark:text-emerald-300'
                   : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)] text-[var(--nl-text-muted)]'
               }`}
             >
               <Moon className="w-3.5 h-3.5" />
-              <span>IR Night Mode</span>
+              <span>IR Night</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFullscreen((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-primary)] text-xs font-medium"
+              title="Toggle Fullscreen Preview"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
             </button>
 
             <div className="inline-flex items-center rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 text-xs">
@@ -319,6 +359,7 @@ export const CctvPreviewModal: React.FC<CctvPreviewModalProps> = ({
                     camera={cam}
                     diag={diagnostics[cam.id]}
                     nightVisionPreview={nightVisionPreview}
+                    showDiagnostics={showDiagnostics}
                     onSelectCamera={(id) => {
                       onSelectCamera(id);
                       onClose();

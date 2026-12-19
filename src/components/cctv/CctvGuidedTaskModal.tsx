@@ -70,8 +70,8 @@ export const CctvGuidedTaskModal: React.FC<CctvGuidedTaskModalProps> = ({
       maxWidthClass="max-w-5xl"
       title={
         lang === 'si'
-          ? 'CCTV මඟපෙන්වන ක්‍රමය (කාණ්ඩ A–I · කාර්යයන් 75)'
-          : 'CCTV Guided Mode (Categories A–I · 75 Tasks)'
+          ? `CCTV මඟපෙන්වන ක්‍රමය (කාණ්ඩ A–I · කාර්යයන් ${CCTV_GUIDED_CATALOG.length})`
+          : `CCTV Guided Mode (Categories A–I · ${CCTV_GUIDED_CATALOG.length} Tasks)`
       }
       subtitle={
         lang === 'si'
@@ -90,14 +90,16 @@ export const CctvGuidedTaskModal: React.FC<CctvGuidedTaskModalProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
-                lang === 'si' ? 'CCTV කාර්යයන් සොයන්න...' : 'Search 75 CCTV guided tasks...'
+                lang === 'si'
+                  ? 'CCTV කාර්යයන් සොයන්න...'
+                  : `Search ${CCTV_GUIDED_CATALOG.length} CCTV guided tasks...`
               }
               className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text-primary)]"
             />
           </div>
 
           <div className="flex items-center gap-1 flex-wrap">
-            {(['all', 'Beginner', 'Intermediate', 'Advanced'] as const).map((level) => (
+            {(['all', 'Beginner', 'Intermediate', 'Advanced', 'Professional'] as const).map((level) => (
               <button
                 key={level}
                 type="button"

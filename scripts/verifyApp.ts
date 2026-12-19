@@ -1103,7 +1103,7 @@ test('CCTV Lab supports 15 devices, 4 modes, PoE budget limits, HDD format gate 
 // 8. Categories A-H Guided Mode, Printer Wireless/Queue, Firewall ACL Rule Order & 7-Mode CCTV Guided Install
 test('Guided Mode Categories A-H populate cleanly, evaluate required devices & validate real Printer/Firewall/Troubleshooting labs', () => {
   assert.equal(GUIDED_CATEGORIES.length, 8);
-  assert.equal(GUIDED_NETWORK_TRACKS.length, 69);
+  assert.equal(GUIDED_NETWORK_TRACKS.length, 212);
   for (const cat of GUIDED_CATEGORIES) {
     assert.ok(
       getGuidedTracksByCategory(cat.id).length >= 1,
@@ -1301,24 +1301,29 @@ test('Flexible service account JSON parser handles BOM, double-JSON, raw newline
   assert.equal(sanitized.includes('firebase-adminsdk@'), false);
 });
 
-test('CCTV Guided Mode Catalog has 9 categories (A-I) and 75 distinct simulator-validated tasks', () => {
+test('CCTV Guided Mode Catalog has 9 categories (A-I), 4 difficulty tiers & 228 distinct simulator-validated tasks', () => {
   assert.equal(CCTV_GUIDED_CATEGORIES.length, 9);
-  assert.equal(CCTV_GUIDED_CATALOG.length, 75);
+  assert.equal(CCTV_GUIDED_CATALOG.length, 228);
 
   const expectedCounts: Record<string, number> = {
-    A: 8,
-    B: 8,
-    C: 8,
-    D: 8,
-    E: 8,
-    F: 8,
-    G: 12,
-    H: 8,
-    I: 7,
+    A: 25,
+    B: 25,
+    C: 25,
+    D: 25,
+    E: 25,
+    F: 25,
+    G: 29,
+    H: 25,
+    I: 24,
   };
   for (const [catId, expected] of Object.entries(expectedCounts)) {
     const tasks = getCctvTasksByCategory(catId as 'A');
     assert.equal(tasks.length, expected, `CCTV Category ${catId} expected ${expected} tasks, got ${tasks.length}`);
+  }
+
+  const diffs = new Set(CCTV_GUIDED_CATALOG.map((t) => t.difficulty));
+  for (const tier of ['Beginner', 'Intermediate', 'Advanced', 'Professional'] as const) {
+    assert.ok(diffs.has(tier), `Missing CCTV difficulty tier: ${tier}`);
   }
 
   const seenIds = new Set<string>();
@@ -1343,23 +1348,28 @@ test('CCTV Guided Mode Catalog has 9 categories (A-I) and 75 distinct simulator-
   }
 });
 
-test('Network Guided Mode has 8 categories (A-H), 69 distinct tasks & preserves all 12 original IDs', () => {
+test('Network Guided Mode has 8 categories (A-H), 4 difficulty tiers, 212 distinct tasks & preserves all 12 original IDs', () => {
   assert.equal(GUIDED_CATEGORIES.length, 8);
-  assert.equal(GUIDED_NETWORK_TRACKS.length, 69);
+  assert.equal(GUIDED_NETWORK_TRACKS.length, 212);
 
   const expectedCounts: Record<string, number> = {
-    A: 10,
-    B: 7,
-    C: 6,
-    D: 8,
-    E: 7,
-    F: 9,
-    G: 12,
-    H: 10,
+    A: 28,
+    B: 24,
+    C: 24,
+    D: 26,
+    E: 25,
+    F: 27,
+    G: 30,
+    H: 28,
   };
   for (const [catId, expected] of Object.entries(expectedCounts)) {
     const tracks = getGuidedTracksByCategory(catId as 'A');
     assert.equal(tracks.length, expected, `Network Category ${catId} expected ${expected} tasks, got ${tracks.length}`);
+  }
+
+  const diffs = new Set(GUIDED_NETWORK_TRACKS.map((t) => t.difficulty));
+  for (const tier of ['Beginner', 'Intermediate', 'Advanced', 'Professional'] as const) {
+    assert.ok(diffs.has(tier), `Missing Network difficulty tier: ${tier}`);
   }
 
   const originalIds = [
@@ -1377,7 +1387,7 @@ test('Network Guided Mode has 8 categories (A-H), 69 distinct tasks & preserves 
     'advanced-enterprise-branch',
   ];
   const allIds = new Set(GUIDED_NETWORK_TRACKS.map((t) => t.id));
-  assert.equal(allIds.size, 69, 'Expected 69 unique Network Guided task IDs');
+  assert.equal(allIds.size, 212, 'Expected 212 unique Network Guided task IDs');
   for (const origId of originalIds) {
     assert.ok(allIds.has(origId), `Original Network Guided track missing: ${origId}`);
   }
@@ -1395,6 +1405,117 @@ test('Network Guided Mode has 8 categories (A-H), 69 distinct tasks & preserves 
       assert.equal(typeof r2.passed, 'boolean');
     }
   }
+});
+
+// 10. Live Network & CCTV Troubleshooting Engines, Equipment Checklist & Proprietary License Checks
+import { diagnoseDevicePair, diagnoseNetworkTopology } from '../src/engine/networkTroubleshooter';
+import { diagnoseCctvTopology } from '../src/engine/cctvTroubleshooter';
+import {
+  buildCctvEquipmentChecklist,
+  buildNetworkEquipmentChecklist,
+} from '../src/engine/equipmentChecklist';
+
+test('Network Troubleshooter detects power off, duplicate IP, invalid mask, subnet mismatch & passes clean LAN', () => {
+  const cleanLan = NETWORK_TEMPLATES.find((t) => t.id === 'tpl-2pc-switch')!.build();
+  const cleanReport = diagnoseNetworkTopology(cleanLan);
+  assert.equal(cleanReport.findings.filter((f) => f.severity === 'critical').length, 0);
+  assert.match(cleanReport.simulatedNotice.en, /simulat/i);
+
+  const pcs = cleanLan.devices.filter((d) => d.type === 'pc');
+  const pairOk = diagnoseDevicePair(pcs[0].id, pcs[1].id, cleanLan);
+  assert.ok(pairOk);
+  assert.equal(pairOk.reachable, true);
+  assert.equal(pairOk.steps.length, 8);
+
+  // Inject faults: powered-off switch + duplicate IP + invalid subnet mask + subnet mismatch
+  const broken = structuredClone(cleanLan);
+  const bPcs = broken.devices.filter((d) => d.type === 'pc');
+  const bSw = broken.devices.find((d) => d.type === 'switch-l2')!;
+  bSw.powerOn = false;
+  bPcs[1].interfaces[0].ipAddress = bPcs[0].interfaces[0].ipAddress;
+  const dupReport = diagnoseNetworkTopology(broken);
+  assert.equal(dupReport.status, 'critical');
+  assert.ok(dupReport.findings.some((f) => /power/i.test(f.layer) || /power/i.test(f.whatFailed.en)));
+  assert.ok(dupReport.findings.some((f) => /duplicate/i.test(f.whatFailed.en)));
+
+  // Invalid subnet mask
+  const badMaskTopo = structuredClone(cleanLan);
+  badMaskTopo.devices.filter((d) => d.type === 'pc')[0].interfaces[0].subnetMask = '255.255.999.0';
+  const badMaskRep = diagnoseNetworkTopology(badMaskTopo);
+  assert.ok(badMaskRep.findings.some((f) => /mask/i.test(f.whatFailed.en)));
+
+  // Subnet mismatch & missing gateway pair diagnosis
+  const misTopo = structuredClone(cleanLan);
+  const mPcs = misTopo.devices.filter((d) => d.type === 'pc');
+  mPcs[1].interfaces[0].ipAddress = '10.99.0.20';
+  mPcs[0].defaultGateway = '';
+  const pairFail = diagnoseDevicePair(mPcs[0].id, mPcs[1].id, misTopo);
+  assert.ok(pairFail);
+  assert.equal(pairFail.reachable, false);
+  assert.ok(pairFail.steps.some((s) => s.status === 'fail'));
+});
+
+test('CCTV Troubleshooter audits all 4 healthy templates and catches PoE overload, HDD, IP mismatch & missing HDMI', () => {
+  for (const tpl of CCTV_TEMPLATES) {
+    const rep = diagnoseCctvTopology(tpl.build());
+    assert.equal(rep.onlineCount, rep.totalCameras, `Expected all cameras online in ${tpl.id}`);
+    assert.equal(rep.recordingCount, rep.totalCameras, `Expected all cameras recording in ${tpl.id}`);
+    assert.match(rep.simulatedNotice.en, /simulat/i);
+    for (const card of rep.cameraCards) {
+      assert.equal(card.checks.length, 6, `Expected 6-point pipeline on ${card.cameraName}`);
+    }
+  }
+
+  // Inject PoE overload, unformatted HDD, subnet mismatch, unregistered camera, and unlinked monitor
+  const topo = CCTV_TEMPLATES.find((t) => t.id === 'ip')!.build();
+  const sw = topo.devices.find((d) => d.type === 'poe-switch')!;
+  const hdd = topo.devices.find((d) => d.type === 'hdd-storage')!;
+  const nvr = topo.devices.find((d) => d.type === 'nvr')!;
+  const mon = topo.devices.find((d) => d.type === 'cctv-monitor');
+  const cams = topo.devices.filter((d) => d.category === 'cameras');
+  if (sw.switchConfig) sw.switchConfig.poeBudgetWatts = 10; // overload
+  if (hdd.storageConfig) hdd.storageConfig.formatted = false; // unformatted
+  if (cams[0].cameraConfig) cams[0].cameraConfig.ipAddress = '10.50.50.99'; // subnet mismatch
+  if (nvr.recorderConfig) nvr.recorderConfig.registeredCameraIds = []; // unregistered
+  if (mon) topo.connections = topo.connections.filter((c) => c.sourceDeviceId !== mon.id && c.targetDeviceId !== mon.id);
+
+  const faultRep = diagnoseCctvTopology(topo);
+  assert.equal(faultRep.status, 'critical');
+  assert.ok(faultRep.systemIssues.some((i) => /poe/i.test(i.title.en)));
+  assert.ok(faultRep.systemIssues.some((i) => /hdd|format/i.test(i.title.en)));
+  if (mon) {
+    assert.ok(faultRep.systemIssues.some((i) => /monitor|hdmi/i.test(i.title.en + ' ' + i.detail.en)));
+  }
+  assert.ok(faultRep.cameraCards.some((c) => c.checks.some((ck) => ck.status === 'fail')));
+});
+
+test('Equipment Checklist calculates hardware items, cable limits & PoE headroom (>= 125%)', () => {
+  const netBundle = buildNetworkEquipmentChecklist(GUIDED_NETWORK_TRACKS[0]);
+  assert.ok(netBundle.items.length >= 1);
+  assert.match(netBundle.cableGuidance.en, /100m|Cat6/i);
+
+  const ipTopo = CCTV_TEMPLATES.find((t) => t.id === 'ip')!.build();
+  const cctvBundle = buildCctvEquipmentChecklist(CCTV_GUIDED_CATALOG[0], ipTopo);
+  assert.ok(cctvBundle.items.length >= 1);
+  assert.ok(cctvBundle.powerBudgetNote && cctvBundle.powerBudgetNote.en.length > 5);
+  assert.match(cctvBundle.powerBudgetNote!.en, /25%|headroom|W/i);
+});
+
+test('LICENSE is Proprietary All Rights Reserved (PrasaTek) and README reflects updated totals', () => {
+  const license = fs.readFileSync(path.resolve('LICENSE'), 'utf8');
+  assert.match(license, /PROPRIETARY SOFTWARE LICENSE/i);
+  assert.match(license, /All Rights Reserved/i);
+  assert.match(license, /PrasaTek System Solutions/i);
+  assert.match(license, /THIRD-PARTY OPEN-SOURCE SOFTWARE/i);
+  assert.equal(/^MIT License/m.test(license), false);
+
+  const readme = fs.readFileSync(path.resolve('README.md'), 'utf8');
+  assert.match(readme, /212/);
+  assert.match(readme, /228/);
+  assert.match(readme, /Proprietary/i);
+  assert.match(readme, /All Rights Reserved/i);
+  assert.match(readme, /\/api\/admin\/health/);
+  assert.match(readme, /Simulated CCTV Feed/i);
 });
 
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);

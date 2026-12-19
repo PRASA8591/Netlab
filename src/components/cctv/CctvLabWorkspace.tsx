@@ -6,8 +6,10 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ClipboardList,
   Download,
   Eye,
+  FileText,
   GraduationCap,
   Grid,
   Hand,
@@ -28,6 +30,7 @@ import {
   SkipForward,
   Square,
   Undo2,
+  Wrench,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -57,6 +60,10 @@ import { CctvDeviceSidebar } from './CctvDeviceSidebar';
 import { CctvGuidedTaskModal } from './CctvGuidedTaskModal';
 import { CctvPreviewModal } from './CctvPreviewModal';
 import { CctvPropertiesSidebar } from './CctvPropertiesSidebar';
+import { TroubleshootModal } from '../modals/TroubleshootModal';
+import { EquipmentChecklistModal } from '../modals/EquipmentChecklistModal';
+import { DiagnosticReportModal } from '../modals/DiagnosticReportModal';
+import { buildCctvEquipmentChecklist } from '../../engine/equipmentChecklist';
 
 interface CctvLabWorkspaceProps {
   project: NetLabProject;
@@ -124,6 +131,41 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   const [guidedPaused, setGuidedPaused] = useState(false);
   const [guidedIndex, setGuidedIndex] = useState(0);
   const [showHint, setShowHint] = useState(false);
+  const [troubleshootOpen, setTroubleshootOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+
+  // Restore saved CCTV Guided Mode progress per project
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`prasatek_netlab_guided_cctv_${project.id}`);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { taskId?: string; stepIndex?: number; active?: boolean };
+      if (saved.taskId && CCTV_GUIDED_CATALOG.some((t) => t.id === saved.taskId)) {
+        setGuidedTaskId(saved.taskId);
+        setGuidedIndex(Math.max(0, saved.stepIndex || 0));
+        if (saved.active) setGuidedOn(true);
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }, [project.id]);
+
+  // Persist CCTV Guided Mode progress per project
+  useEffect(() => {
+    try {
+      if (guidedOn) {
+        localStorage.setItem(
+          `prasatek_netlab_guided_cctv_${project.id}`,
+          JSON.stringify({ taskId: guidedTaskId, stepIndex: guidedIndex, active: true })
+        );
+      } else {
+        localStorage.removeItem(`prasatek_netlab_guided_cctv_${project.id}`);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [project.id, guidedOn, guidedTaskId, guidedIndex]);
 
   useEffect(() => {
     setCctvTopology(project.cctvTopology || { systemMode: 'ip', devices: [], connections: [] });
@@ -305,6 +347,36 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
                   ? `GUIDED (${guidedIndex + 1}/${activeGuidedSteps.length})`
                   : 'CCTV GUIDED MODE'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTroubleshootOpen(true)}
+              title="Open CCTV 6-Point Live Troubleshooter"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-amber-500"
+            >
+              <Wrench className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span className="hidden md:inline">Troubleshoot</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setChecklistOpen(true)}
+              title="Open Equipment & Shopping Checklist"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-emerald-500"
+            >
+              <ClipboardList className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden lg:inline">Checklist</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              title="Generate CCTV Installation & Diagnostic Report"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-sky-500"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span className="hidden xl:inline">Report</span>
             </button>
 
             <button
@@ -953,6 +1025,36 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
           setGuidedOn(true);
           setGuidedSelectorOpen(false);
         }}
+      />
+
+      <TroubleshootModal
+        isOpen={troubleshootOpen}
+        mode="cctv"
+        lang={lang}
+        cctvTopology={cctvTopology}
+        onClose={() => setTroubleshootOpen(false)}
+        onInspectDevice={(devId) => {
+          setSelectedDeviceId(devId);
+          setRightDrawerOpen(true);
+        }}
+      />
+
+      <EquipmentChecklistModal
+        isOpen={checklistOpen}
+        bundle={buildCctvEquipmentChecklist(activeGuidedTask, cctvTopology)}
+        lang={lang}
+        onClose={() => setChecklistOpen(false)}
+      />
+
+      <DiagnosticReportModal
+        isOpen={reportOpen}
+        mode="cctv"
+        project={currentProjectSnapshot}
+        lang={lang}
+        cctvTopology={cctvTopology}
+        activeTaskTitle={guidedOn ? activeGuidedTask.name.en : undefined}
+        activeTaskProgress={guidedOn ? `Step ${guidedIndex + 1}/${activeGuidedSteps.length}` : undefined}
+        onClose={() => setReportOpen(false)}
       />
     </div>
   );
