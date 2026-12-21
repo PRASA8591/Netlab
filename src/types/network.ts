@@ -54,6 +54,49 @@ export interface NetworkInterface {
   accessVlan?: number;
   trunkAllowedVlans?: number[];
   stpState?: 'forwarding' | 'blocking';
+  speedMbps?: 10 | 100 | 1000 | 10000;
+  duplex?: 'auto' | 'full' | 'half';
+  poeCapable?: boolean;
+  poeEnabled?: boolean;
+  poeDrawWatts?: number;
+  poeClass?: '802.3af' | '802.3at' | '802.3bt' | 'none';
+  description?: string;
+  portSecurity?: {
+    enabled: boolean;
+    maxMacs: number;
+    violation: 'protect' | 'restrict' | 'shutdown';
+    allowedMacs: string[];
+  };
+}
+
+export interface SwitchHardwareConfig {
+  portCount: number;
+  poeEnabled: boolean;
+  poeBudgetWatts: number;
+  uplinkCount: number;
+}
+
+export interface VpnTunnelConfig {
+  id: string;
+  name: string;
+  peerIp: string;
+  localSubnet: string;
+  remoteSubnet: string;
+  protocol: 'ipsec-ikev2' | 'wireguard' | 'ssl-vpn';
+  enabled: boolean;
+}
+
+export interface DatabaseServiceConfig {
+  enabled: boolean;
+  engine: 'postgresql' | 'mysql' | 'mongodb';
+  port: number;
+  databases: Array<{
+    name: string;
+    tables: number;
+    sizeMb: number;
+    owner: string;
+  }>;
+  maxConnections: number;
 }
 
 export interface StaticRoute {
@@ -208,6 +251,14 @@ export interface ServerServicesConfig {
     stratum: number;
     offsetSeconds: number;
   };
+  database?: DatabaseServiceConfig;
+  logs?: Array<{
+    id: string;
+    timestamp: number;
+    service: 'DHCP' | 'DNS' | 'HTTP' | 'HTTPS' | 'FTP' | 'SMB' | 'EMAIL' | 'DB' | 'SYSTEM';
+    level: 'info' | 'warn' | 'error';
+    message: string;
+  }>;
 }
 
 export interface PrintJob {
@@ -256,8 +307,11 @@ export interface NetworkDevice {
   staticRoutes: StaticRoute[];
   routingProtocol?: 'static' | 'rip-v2' | 'ospf';
   vlans?: VlanEntry[];
+  switchConfig?: SwitchHardwareConfig;
   acls?: AclRule[];
   natConfig?: NatConfig;
+  vpnTunnels?: VpnTunnelConfig[];
+  dmzEnabled?: boolean;
   wirelessConfig?: WirelessConfig;
   wirelessClient?: WirelessClientState;
   serverServices?: ServerServicesConfig;

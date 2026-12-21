@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Cable,
+  Calculator,
   Camera,
   Check,
   CheckCircle2,
@@ -63,6 +64,7 @@ import { CctvPropertiesSidebar } from './CctvPropertiesSidebar';
 import { TroubleshootModal } from '../modals/TroubleshootModal';
 import { EquipmentChecklistModal } from '../modals/EquipmentChecklistModal';
 import { DiagnosticReportModal } from '../modals/DiagnosticReportModal';
+import { ProCctvToolsModal } from '../modals/ProCctvToolsModal';
 import { buildCctvEquipmentChecklist } from '../../engine/equipmentChecklist';
 
 interface CctvLabWorkspaceProps {
@@ -134,6 +136,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   const [troubleshootOpen, setTroubleshootOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [proToolsOpen, setProToolsOpen] = useState(false);
 
   // Restore saved CCTV Guided Mode progress per project
   useEffect(() => {
@@ -367,6 +370,16 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             >
               <ClipboardList className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span className="hidden lg:inline">Checklist</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProToolsOpen(true)}
+              title="Pro CCTV Tools: Storage/Bandwidth, FOV Cone, PoE Drop, Rack, Labels & BOM"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:border-purple-500"
+            >
+              <Calculator className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+              <span className="hidden lg:inline">Pro Tools</span>
             </button>
 
             <button
@@ -982,6 +995,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             diagnostics={diagnostics}
             readOnly={readOnly}
             onUpdateDevice={handleUpdateDevice}
+            onReplaceTopology={commitTopology}
             onDeleteDevice={handleDeleteDevice}
             onDisconnectLink={(connId) => {
               commitTopology({
@@ -1055,6 +1069,13 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
         activeTaskTitle={guidedOn ? activeGuidedTask.name.en : undefined}
         activeTaskProgress={guidedOn ? `Step ${guidedIndex + 1}/${activeGuidedSteps.length}` : undefined}
         onClose={() => setReportOpen(false)}
+      />
+
+      <ProCctvToolsModal
+        isOpen={proToolsOpen}
+        topology={cctvTopology}
+        diagnostics={diagnostics}
+        onClose={() => setProToolsOpen(false)}
       />
     </div>
   );

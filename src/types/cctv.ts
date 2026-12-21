@@ -33,7 +33,11 @@ export interface CctvPort {
   name: string;
   medium: CctvPortMedium;
   poeCapable?: boolean;
+  poeEnabled?: boolean;
   poeBudgetWatts?: number;
+  speedMbps?: 10 | 100 | 1000 | 10000;
+  duplex?: 'auto' | 'full' | 'half';
+  vlanId?: number;
   adminUp: boolean;
 }
 
@@ -41,6 +45,8 @@ export interface CctvCameraConfig {
   signalType: 'analog' | 'ip';
   resolution: '720p' | '1080p' | '4MP' | '4K';
   fps: 15 | 25 | 30;
+  codec?: 'H.264' | 'H.265';
+  bitrateKbps?: number;
   recordingEnabled: boolean;
   motionDetection: boolean;
   poeDrawWatts: number;
@@ -48,6 +54,10 @@ export interface CctvCameraConfig {
   ipAddress: string;
   subnetMask: string;
   defaultGateway: string;
+  username?: string;
+  group?: string;
+  fovDeg?: number;
+  viewDistanceM?: number;
   scenePreset: 'entrance' | 'parking' | 'lobby' | 'warehouse' | 'corridor' | 'perimeter';
   ptzPanDeg?: number;
   ptzZoom?: number;
@@ -69,7 +79,10 @@ export interface CctvRecorderConfig {
 
 export interface CctvSwitchConfig {
   isPoe: boolean;
+  poeEnabled?: boolean;
   poeBudgetWatts: number;
+  portCount?: number;
+  uplinkCount?: number;
   vlanSupport: boolean;
 }
 
@@ -142,7 +155,17 @@ export interface CctvCameraDiagnostic {
 export interface CctvSystemDiagnostics {
   cameraDiagnostics: Record<string, CctvCameraDiagnostic>;
   recorderStorageTb: Record<string, { totalTb: number; formatted: boolean; activeHddCount: number }>;
-  switchPoeUsage: Record<string, { usedWatts: number; budgetWatts: number; overloaded: boolean }>;
+  switchPoeUsage: Record<
+    string,
+    {
+      usedWatts: number;
+      budgetWatts: number;
+      availableWatts: number;
+      overloaded: boolean;
+      poeEnabled: boolean;
+      perPortWatts: Record<string, number>;
+    }
+  >;
   monitorSignals: Record<string, { hasSignal: boolean; recorderId?: string; recorderName?: string; reason: string }>;
   connectionStates: Record<string, { up: boolean; carryingPoe: boolean; reason: string }>;
   onlineCount: number;

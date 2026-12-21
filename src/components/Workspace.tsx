@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Save,
   Scan,
+  Sparkles,
   Trash2,
   Undo2,
   Wrench,
@@ -73,6 +74,7 @@ import { DiagnosticReportModal } from './modals/DiagnosticReportModal';
 import { EquipmentChecklistModal } from './modals/EquipmentChecklistModal';
 import { GuidedTaskSelectorModal } from './modals/GuidedTaskSelectorModal';
 import { NetworkTemplatesModal } from './modals/NetworkTemplatesModal';
+import { ProNetworkSuiteModal } from './modals/ProNetworkSuiteModal';
 import { TroubleshootModal } from './modals/TroubleshootModal';
 import { ConsoleBottomPanel } from './workspace/ConsoleBottomPanel';
 import { DeviceLibrarySidebar } from './workspace/DeviceLibrarySidebar';
@@ -172,6 +174,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [troubleshootOpen, setTroubleshootOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [proSuiteOpen, setProSuiteOpen] = useState(false);
 
   // Restore saved Guided Mode progress per project
   useEffect(() => {
@@ -1337,6 +1340,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
           <button
             type="button"
+            onClick={() => setProSuiteOpen(true)}
+            title="Pro Network Suite: Auto Designer, Health, Discovery, Tables, Wi-Fi, Security Audit & BOM"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-purple-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="hidden lg:inline">Pro Suite</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setReportOpen(true)}
             title="Generate Network Installation & Diagnostic Report"
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] rounded-lg transition-colors whitespace-nowrap"
@@ -1742,6 +1755,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         }}
         onUpdateDevice={handleUpdateDevice}
         onReplaceAllDevices={handleReplaceAllDevices}
+        onReplaceDeviceAndConnections={(updatedDev, nextConns) => {
+          commitTopology({
+            ...topology,
+            devices: topology.devices.map((d) => (d.id === updatedDev.id ? updatedDev : d)),
+            connections: nextConns,
+          });
+          appendLog('info', 'SwitchPorts', `Updated port configuration for ${updatedDev.name}.`);
+        }}
+        onDisconnectConnection={handleDeleteConnection}
         onRunCliCommand={handleExecuteCommand}
         onEmitPacketTrace={emitPacketTrace}
       />
@@ -1809,6 +1831,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         activeTaskTitle={guidedOn ? guidedTrack.name.en : undefined}
         activeTaskProgress={guidedOn ? `Step ${guidedStepIndex + 1}/${guidedTrack.steps.length}` : undefined}
         onClose={() => setReportOpen(false)}
+      />
+
+      {/* Pro Network Engineering Suite */}
+      <ProNetworkSuiteModal
+        isOpen={proSuiteOpen}
+        topology={topology}
+        onClose={() => setProSuiteOpen(false)}
+        onLoadTopology={(topo, label) => handleLoadTemplateTopology(topo, label)}
       />
 
       {/* Save As Modal */}

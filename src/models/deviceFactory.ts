@@ -98,17 +98,59 @@ function createInterfacesForType(type: DeviceType): NetworkInterface[] {
       ];
     case 'switch-l2':
       return [
-        ...Array.from({ length: 6 }, (_, i) => makeIf(`Fa0/${i + 1}`, 'ethernet', false, '')),
-        makeIf('Gig0/1', 'ethernet', false, ''),
-        makeIf('Sfp0/1', 'fiber', false, ''),
-        makeIf('Con0', 'console', false, ''),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          ...makeIf(`Fa0/${i + 1}`, 'ethernet', false, ''),
+          speedMbps: 1000 as const,
+          duplex: 'auto' as const,
+          poeCapable: true,
+          poeEnabled: false,
+          poeClass: 'none' as const,
+        })),
+        {
+          ...makeIf('Gig0/1', 'ethernet', false, ''),
+          speedMbps: 1000 as const,
+          duplex: 'full' as const,
+          poeCapable: false,
+        },
+        {
+          ...makeIf('Sfp0/1', 'fiber', false, ''),
+          speedMbps: 10000 as const,
+          duplex: 'full' as const,
+          poeCapable: false,
+        },
+        {
+          ...makeIf('Con0', 'console', false, ''),
+          poeCapable: false,
+        },
       ];
     case 'switch-l3':
       return [
-        ...Array.from({ length: 4 }, (_, i) => makeIf(`Fa0/${i + 1}`, 'ethernet', false, '')),
-        makeIf('Gig0/1', 'ethernet', true),
-        makeIf('Gig0/2', 'ethernet', true),
-        makeIf('Sfp0/1', 'fiber', true),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          ...makeIf(`Fa0/${i + 1}`, 'ethernet', false, ''),
+          speedMbps: 1000 as const,
+          duplex: 'auto' as const,
+          poeCapable: true,
+          poeEnabled: false,
+          poeClass: 'none' as const,
+        })),
+        {
+          ...makeIf('Gig0/1', 'ethernet', true),
+          speedMbps: 1000 as const,
+          duplex: 'full' as const,
+          poeCapable: false,
+        },
+        {
+          ...makeIf('Gig0/2', 'ethernet', true),
+          speedMbps: 1000 as const,
+          duplex: 'full' as const,
+          poeCapable: false,
+        },
+        {
+          ...makeIf('Sfp0/1', 'fiber', true),
+          speedMbps: 10000 as const,
+          duplex: 'full' as const,
+          poeCapable: false,
+        },
       ];
     case 'hub':
       return Array.from({ length: 6 }, (_, i) => makeIf(`Port${i + 1}`, 'ethernet', false, ''));
@@ -258,6 +300,25 @@ export function createDefaultServerServices(): ServerServicesConfig {
       stratum: 2,
       offsetSeconds: 0,
     },
+    database: {
+      enabled: true,
+      engine: 'postgresql',
+      port: 5432,
+      maxConnections: 100,
+      databases: [
+        { name: 'netlab_inventory', tables: 12, sizeMb: 128, owner: 'admin' },
+        { name: 'audit_archive', tables: 5, sizeMb: 64, owner: 'netops' },
+      ],
+    },
+    logs: [
+      {
+        id: generateId('log'),
+        timestamp: Date.now(),
+        service: 'SYSTEM',
+        level: 'info',
+        message: 'Enterprise Server services initialized (HTTP/HTTPS, DNS, FTP, SMB, Email, DB).',
+      },
+    ],
   };
 }
 
@@ -312,6 +373,12 @@ export function createDevice(
       { id: 10, name: 'Engineering' },
       { id: 20, name: 'Sales' },
     ];
+    device.switchConfig = {
+      portCount: 8,
+      poeEnabled: false,
+      poeBudgetWatts: 120,
+      uplinkCount: type === 'switch-l3' ? 3 : 2,
+    };
   }
 
   if (type === 'router' || type === 'firewall' || type === 'wireless-router') {

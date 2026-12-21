@@ -20,6 +20,7 @@ import type {
   CctvTopologyState,
 } from '../../types/cctv';
 import { CctvDeviceIcon } from './CctvDeviceIcon';
+import { CctvSwitchPortPanel } from './CctvSwitchPortPanel';
 
 interface CctvPropertiesSidebarProps {
   lang: LanguageCode;
@@ -28,6 +29,7 @@ interface CctvPropertiesSidebarProps {
   diagnostics: CctvSystemDiagnostics;
   readOnly?: boolean;
   onUpdateDevice: (updated: CctvDevice) => void;
+  onReplaceTopology?: (nextTopology: CctvTopologyState) => void;
   onDeleteDevice: (deviceId: string) => void;
   onDisconnectLink: (connectionId: string) => void;
   onOpenPreview: () => void;
@@ -41,6 +43,7 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
   diagnostics,
   readOnly = false,
   onUpdateDevice,
+  onReplaceTopology,
   onDeleteDevice,
   onDisconnectLink,
   onOpenPreview,
@@ -348,6 +351,70 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
                   <option value={30}>30 FPS</option>
                 </select>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-[var(--nl-text-muted)] mb-1">Codec</label>
+                <select
+                  disabled={readOnly}
+                  value={device.cameraConfig.codec || 'H.265'}
+                  onChange={(e) =>
+                    onUpdateDevice({
+                      ...device,
+                      cameraConfig: {
+                        ...device.cameraConfig!,
+                        codec: e.target.value as 'H.264' | 'H.265',
+                      },
+                    })
+                  }
+                  className="w-full px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs"
+                >
+                  <option value="H.265">H.265 (HEVC)</option>
+                  <option value="H.264">H.264 (AVC)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--nl-text-muted)] mb-1">Bitrate (Kbps)</label>
+                <input
+                  type="number"
+                  min={512}
+                  max={24000}
+                  step={256}
+                  disabled={readOnly}
+                  value={device.cameraConfig.bitrateKbps || 4096}
+                  onChange={(e) =>
+                    onUpdateDevice({
+                      ...device,
+                      cameraConfig: {
+                        ...device.cameraConfig!,
+                        bitrateKbps: Math.max(512, Number(e.target.value) || 4096),
+                      },
+                    })
+                  }
+                  className="w-full px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-[var(--nl-text-muted)] mb-1">Camera Group / Zone</label>
+              <input
+                type="text"
+                disabled={readOnly}
+                placeholder="e.g. Exterior, Lobby, Warehouse"
+                value={device.cameraConfig.group || ''}
+                onChange={(e) =>
+                  onUpdateDevice({
+                    ...device,
+                    cameraConfig: {
+                      ...device.cameraConfig!,
+                      group: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs"
+              />
             </div>
 
             <div>
@@ -698,79 +765,17 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
           </div>
         )}
 
-        {/* POE SWITCH / ETHERNET SWITCH */}
+        {/* POE SWITCH / ETHERNET SWITCH — Dynamic Port Count & PoE Manager */}
         {device.switchConfig && (
-          <div className="space-y-3 pt-2 border-t border-[var(--nl-border)]">
-            {device.switchConfig.isPoe ? (
-              <div className="p-3 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 font-semibold text-cyan-400">
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>PoE Power Budget</span>
-                  </span>
-                  <span
-                    className={`font-mono font-semibold ${
-                      poeUsage?.overloaded ? 'text-red-400' : 'text-emerald-400'
-                    }`}
-                  >
-                    {poeUsage?.usedWatts || 0}W / {device.switchConfig.poeBudgetWatts}W
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-[var(--nl-bg-app)] overflow-hidden">
-                  <div
-                    className={`h-full transition-all ${
-                      poeUsage?.overloaded ? 'bg-red-500' : 'bg-cyan-500'
-                    }`}
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(
-                          ((poeUsage?.usedWatts || 0) /
-                            Math.max(1, device.switchConfig.poeBudgetWatts)) *
-                            100
-                        )
-                      )}%`,
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[var(--nl-text-muted)] mb-1">
-                    Switch PoE Budget (Watts)
-                  </label>
-                  <select
-                    disabled={readOnly}
-                    value={device.switchConfig.poeBudgetWatts}
-                    onChange={(e) =>
-                      onUpdateDevice({
-                        ...device,
-                        switchConfig: {
-                          ...device.switchConfig!,
-                          poeBudgetWatts: Number(e.target.value),
-                        },
-                      })
-                    }
-                    className="w-full px-2 py-1.5 bg-[var(--nl-bg-app)] border border-[var(--nl-border)] rounded-lg text-xs"
-                  >
-                    <option value={30}>30W (Light PoE)</option>
-                    <option value={60}>60W (Standard 8-Port PoE+)</option>
-                    <option value={120}>120W (High-Power PTZ PoE+)</option>
-                    <option value={240}>240W (Enterprise CCTV PoE++)</option>
-                  </select>
-                </div>
-                {poeUsage?.overloaded && (
-                  <p className="text-[11px] text-red-400">
-                    PoE wattage exceeded! Excess cameras cannot power up unless you raise the PoE
-                    budget or enable 12V local adapters.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="p-2.5 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] text-[11px] text-[var(--nl-text-muted)]">
-                Standard non-PoE Ethernet Switch. Connected IP cameras require 12V local power
-                adapters enabled.
-              </div>
-            )}
-          </div>
+          <CctvSwitchPortPanel
+            device={device}
+            topology={topology}
+            diagnostics={diagnostics}
+            readOnly={readOnly}
+            onUpdateDevice={onUpdateDevice}
+            onReplaceTopology={onReplaceTopology}
+            onDisconnectLink={onDisconnectLink}
+          />
         )}
 
         {/* ROUTER */}

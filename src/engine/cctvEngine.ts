@@ -131,33 +131,53 @@ export function evaluateCctvSystem(topology: CctvTopologyState): CctvSystemDiagn
     if (dev.type !== 'poe-switch' && dev.type !== 'nvr') continue;
     const budget =
       dev.type === 'poe-switch'
-        ? dev.switchConfig?.poeBudgetWatts ?? 60
+        ? dev.switchConfig?.poeBudgetWatts ?? 120
         : dev.recorderConfig?.poeBudgetWatts ?? 65;
+    const globalPoeOn =
+      dev.type === 'poe-switch' ? dev.switchConfig?.poeEnabled !== false : true;
+    const perPortWatts: Record<string, number> = {};
 
-    if (!dev.powerOn) {
-      switchPoeUsage[dev.id] = { usedWatts: 0, budgetWatts: budget, overloaded: false };
+    if (!dev.powerOn || !globalPoeOn) {
+      switchPoeUsage[dev.id] = {
+        usedWatts: 0,
+        budgetWatts: budget,
+        availableWatts: globalPoeOn ? 0 : budget,
+        overloaded: false,
+        poeEnabled: globalPoeOn,
+        perPortWatts,
+      };
       continue;
     }
 
     let used = 0;
     let overloaded = false;
 
-    const attachedPoeConns = topology.connections.filter(
-      (c) =>
-        c.cableType === 'ethernet-poe' &&
-        ((c.sourceDeviceId === dev.id &&
-          dev.ports.find((p) => p.id === c.sourcePortId)?.poeCapable) ||
-          (c.targetDeviceId === dev.id &&
-            dev.ports.find((p) => p.id === c.targetPortId)?.poeCapable))
-    );
+    const attachedPoeConns = topology.connections.filter((c) => {
+      if (c.cableType !== 'ethernet-poe') return false;
+      const localPort =
+        c.sourceDeviceId === dev.id
+          ? dev.ports.find((p) => p.id === c.sourcePortId)
+          : c.targetDeviceId === dev.id
+          ? dev.ports.find((p) => p.id === c.targetPortId)
+          : undefined;
+      return Boolean(
+        localPort &&
+          localPort.poeCapable &&
+          localPort.adminUp !== false &&
+          localPort.poeEnabled !== false
+      );
+    });
 
     for (const conn of attachedPoeConns) {
-      const peerId = conn.sourceDeviceId === dev.id ? conn.targetDeviceId : conn.sourceDeviceId;
+      const isSrc = conn.sourceDeviceId === dev.id;
+      const localPortId = isSrc ? conn.sourcePortId : conn.targetPortId;
+      const peerId = isSrc ? conn.targetDeviceId : conn.sourceDeviceId;
       const peer = devMap.get(peerId);
       if (!peer || peer.category !== 'cameras' || !peer.cameraConfig || !peer.powerOn) continue;
       if (peer.cameraConfig.signalType !== 'ip') continue;
 
       const draw = peer.cameraConfig.poeDrawWatts || 9;
+      perPortWatts[localPortId] = draw;
       if (used + draw <= budget) {
         used += draw;
         cameraPoePowered.add(peer.id);
@@ -171,7 +191,14 @@ export function evaluateCctvSystem(topology: CctvTopologyState): CctvSystemDiagn
       }
     }
 
-    switchPoeUsage[dev.id] = { usedWatts: used, budgetWatts: budget, overloaded };
+    switchPoeUsage[dev.id] = {
+      usedWatts: used,
+      budgetWatts: budget,
+      availableWatts: Math.max(0, budget - used),
+      overloaded,
+      poeEnabled: globalPoeOn,
+      perPortWatts,
+    };
   }
 
   // 2. Evaluate connection physical link states
@@ -187,6 +214,16 @@ export function evaluateCctvSystem(topology: CctvTopologyState): CctvSystemDiagn
         up: false,
         carryingPoe: false,
         reason: `${!src.powerOn ? src.name : dst.name} is powered off.`,
+      };
+      continue;
+    }
+    const srcPort = src.ports.find((p) => p.id === conn.sourcePortId);
+    const dstPort = dst.ports.find((p) => p.id === conn.targetPortId);
+    if (srcPort?.adminUp === false || dstPort?.adminUp === false) {
+      connectionStates[conn.id] = {
+        up: false,
+        carryingPoe: false,
+        reason: `Port ${srcPort?.adminUp === false ? `${src.name}:${srcPort.name}` : `${dst.name}:${dstPort?.name}`} is administratively disabled.`,
       };
       continue;
     }
@@ -237,6 +274,7 @@ export function evaluateCctvSystem(topology: CctvTopologyState): CctvSystemDiagn
       const currId = queue.shift()!;
       for (const conn of topology.connections) {
         if (conn.cableType !== 'ethernet' && conn.cableType !== 'ethernet-poe') continue;
+        if (connectionStates[conn.id] && !connectionStates[conn.id].up) continue;
         const nextId =
           conn.sourceDeviceId === currId
             ? conn.targetDeviceId

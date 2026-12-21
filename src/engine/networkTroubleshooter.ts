@@ -3,6 +3,7 @@ import type { NetworkDevice, TopologyState } from '../types/network';
 import { isSameSubnet, isValidIPv4, isValidSubnetMask } from './ipUtils';
 import { evaluateAcls, evaluateConnectionStatus, simulatePing } from './simulationEngine';
 import { computeStpTopology } from './stpEngine';
+import { evaluateNetworkSwitchPoe } from './switchPortEngine';
 
 export type DiagnosticSeverity = 'critical' | 'warning' | 'info';
 
@@ -477,6 +478,41 @@ export function diagnoseNetworkTopology(topology: TopologyState): NetworkDiagnos
         howToTestAgain: {
           en: 'Verify inter-VLAN or same-VLAN Ping.',
           si: 'VLAN Ping පරීක්ෂාව නැවත කරන්න.',
+        },
+      });
+    }
+  }
+
+  // Layer 11: PoE Switch Power Budget Check
+  for (const sw of devices.filter((d) => (d.type === 'switch-l2' || d.type === 'switch-l3') && d.switchConfig?.poeEnabled)) {
+    const poe = evaluateNetworkSwitchPoe(sw, devices, connections);
+    if (poe.overloaded) {
+      findings.push({
+        id: `poe-overload-${sw.id}`,
+        layer: 'PoE Power',
+        severity: 'critical',
+        deviceId: sw.id,
+        deviceName: sw.name,
+        whatFailed: {
+          en: `PoE power budget exceeded on ${sw.name} (${poe.usedWatts}W / ${poe.budgetWatts}W).`,
+          si: `${sw.name} හි PoE බල සීමාව ඉක්මවා ඇත (${poe.usedWatts}W / ${poe.budgetWatts}W).`,
+        },
+        whereFailed: `${sw.name} PoE Supply`,
+        rootCause: {
+          en: 'Attached PoE devices (APs / IP Phones) request more total watts than the configured switch PoE budget.',
+          si: 'සම්බන්ධ කර ඇති PoE උපාංග ඉල්ලා ඇති බලය Switch හි උපරිම PoE Budget එකට වඩා වැඩිය.',
+        },
+        howToVerify: {
+          en: `Open ${sw.name} -> Ports & PoE tab to inspect per-port wattage.`,
+          si: `${sw.name} -> Ports & PoE ටැබය විවෘත කර පෝට් බල පරිභෝජනය බලන්න.`,
+        },
+        correctiveAction: {
+          en: `Increase ${sw.name} PoE budget, disable PoE on unneeded ports, or add a second PoE switch.`,
+          si: `${sw.name} හි PoE Budget වැඩි කරන්න හෝ අමතර PoE Switch එකක් එක් කරන්න.`,
+        },
+        howToTestAgain: {
+          en: 'Re-Run Diagnosis and confirm PoE usage is <= 100% of budget.',
+          si: 'නැවත පරීක්ෂා කර PoE භාවිතය සීමාව තුළ ඇති බව තහවුරු කරන්න.',
         },
       });
     }

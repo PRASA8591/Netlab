@@ -56,6 +56,7 @@ import type {
   SharedFolder,
 } from '../../types/network';
 import { DeviceIcon } from '../DeviceIcon';
+import { SwitchPortManagerPanel } from './SwitchPortManagerPanel';
 
 export type DesktopAppId =
   | 'home'
@@ -78,6 +79,8 @@ interface DeviceConfigModalProps {
   onClose: () => void;
   onUpdateDevice: (updated: NetworkDevice) => void;
   onReplaceAllDevices: (nextDevices: NetworkDevice[]) => void;
+  onReplaceDeviceAndConnections?: (updatedDevice: NetworkDevice, nextConnections: NetworkConnection[]) => void;
+  onDisconnectConnection?: (connectionId: string) => void;
   onRunCliCommand: (deviceId: string, command: string) => string[];
   onEmitPacketTrace: (hops: PacketHop[], success: boolean, logMsg: string) => void;
 }
@@ -92,6 +95,8 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   onClose,
   onUpdateDevice,
   onReplaceAllDevices,
+  onReplaceDeviceAndConnections,
+  onDisconnectConnection,
   onRunCliCommand,
   onEmitPacketTrace,
 }) => {
@@ -426,10 +431,12 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
   const availableTabs: Array<{ id: string; label: string }> = [
     ...(isEndHost ? [{ id: 'desktop', label: 'Desktop & Apps' }] : []),
     { id: 'config', label: 'Interfaces & Config' },
+    ...(isSwitch ? [{ id: 'ports', label: 'Ports & PoE' }] : []),
     ...(isRouterOrFw || isSwitch ? [{ id: 'cli', label: 'Cisco IOS CLI' }] : []),
     ...(isRouterOrFw ? [{ id: 'security', label: 'ACLs & Firewall' }] : []),
     ...(isSwitch ? [{ id: 'vlans', label: 'VLANs & STP' }] : []),
     ...(isServer ? [{ id: 'services', label: 'Server Services' }] : []),
+    ...(isServer ? [{ id: 'monitoring', label: 'DB & Monitoring' }] : []),
     ...(isPrinter ? [{ id: 'printer', label: 'Print Queue & Status' }] : []),
     ...(isWirelessHost ? [{ id: 'wireless', label: 'Wireless Radio' }] : []),
   ];
@@ -1839,6 +1846,18 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
             </div>
           )}
 
+          {/* DYNAMIC SWITCH PORTS & POE */}
+          {tab === 'ports' && isSwitch && (
+            <SwitchPortManagerPanel
+              device={device}
+              allDevices={allDevices}
+              connections={connections}
+              onUpdateDevice={onUpdateDevice}
+              onReplaceTopology={onReplaceDeviceAndConnections}
+              onDisconnectConnection={onDisconnectConnection}
+            />
+          )}
+
           {/* SWITCH VLANS & PORTS */}
           {tab === 'vlans' && (
             <div className="space-y-5">
@@ -2954,6 +2973,109 @@ export const DeviceConfigModal: React.FC<DeviceConfigModalProps> = ({
                     }
                     className="w-full px-2.5 py-1.5 bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded font-mono"
                   />
+                </div>
+              </div>
+            </div>
+          )}
+          {/* SERVER DATABASE, RESOURCE MONITORING & LOGS */}
+          {tab === 'monitoring' && isServer && device.serverServices && (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="text-[10px] text-[var(--nl-text-muted)]">CPU Load (Sim)</div>
+                  <div className="text-lg font-bold font-mono text-sky-500">
+                    {Math.min(95, 14 + connections.filter((c) => c.sourceDeviceId === device.id || c.targetDeviceId === device.id).length * 9)}%
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="text-[10px] text-[var(--nl-text-muted)]">Memory Usage</div>
+                  <div className="text-lg font-bold font-mono text-emerald-500">
+                    {device.serverServices.database?.enabled ? '42%' : '26%'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="text-[10px] text-[var(--nl-text-muted)]">Active Services</div>
+                  <div className="text-lg font-bold font-mono">
+                    {[
+                      device.serverServices.dhcp.enabled,
+                      device.serverServices.dns.enabled,
+                      device.serverServices.http.enabled,
+                      device.serverServices.http.httpsEnabled,
+                      device.serverServices.ftp.enabled,
+                      device.serverServices.fileShare?.enabled,
+                      device.serverServices.email.enabled,
+                      device.serverServices.database?.enabled,
+                    ].filter(Boolean).length}/8
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="text-[10px] text-[var(--nl-text-muted)]">Uptime Status</div>
+                  <div className={`text-lg font-bold font-mono ${device.powerOn ? 'text-emerald-500' : 'text-red-500'}`}>
+                    {device.powerOn ? 'ONLINE' : 'OFFLINE'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--nl-bg-app)] border border-[var(--nl-border)] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-semibold">Database Server Simulation</h4>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(device.serverServices.database?.enabled)}
+                      onChange={(e) =>
+                        onUpdateDevice({
+                          ...device,
+                          serverServices: {
+                            ...device.serverServices!,
+                            database: {
+                              engine: device.serverServices!.database?.engine || 'postgresql',
+                              port: device.serverServices!.database?.port || 5432,
+                              maxConnections: device.serverServices!.database?.maxConnections || 100,
+                              databases: device.serverServices!.database?.databases || [
+                                { name: 'netlab_inventory', tables: 12, sizeMb: 128, owner: 'admin' },
+                              ],
+                              enabled: e.target.checked,
+                            },
+                          },
+                        })
+                      }
+                    />
+                    <span>{device.serverServices.database?.enabled ? 'Running' : 'Stopped'}</span>
+                  </label>
+                </div>
+                {device.serverServices.database && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <span>Engine: {device.serverServices.database.engine.toUpperCase()}</span>
+                      <span>·</span>
+                      <span>Port: :{device.serverServices.database.port}</span>
+                      <span>·</span>
+                      <span>Max Conn: {device.serverServices.database.maxConnections}</span>
+                    </div>
+                    <div className="space-y-1 font-mono text-[11px]">
+                      {device.serverServices.database.databases.map((db) => (
+                        <div key={db.name} className="p-2 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] flex justify-between">
+                          <span>{db.name} ({db.tables} tables)</span>
+                          <span>{db.sizeMb} MB · owner: {db.owner}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+                <div className="font-semibold text-slate-200">Server Event Logs</div>
+                <div className="max-h-44 overflow-y-auto font-mono text-[10px] space-y-1 text-slate-300">
+                  {(device.serverServices.logs || []).map((log) => (
+                    <div key={log.id}>
+                      [{new Date(log.timestamp).toLocaleTimeString()}] [{log.service}] [{log.level.toUpperCase()}] {log.message}
+                    </div>
+                  ))}
+                  {(!device.serverServices.logs || device.serverServices.logs.length === 0) && (
+                    <div className="text-slate-500">No events recorded yet.</div>
+                  )}
                 </div>
               </div>
             </div>

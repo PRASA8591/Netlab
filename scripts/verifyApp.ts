@@ -1518,6 +1518,199 @@ test('LICENSE is Proprietary All Rights Reserved (PrasaTek) and README reflects 
   assert.match(readme, /Simulated CCTV Feed/i);
 });
 
+// 11. Major Professional Upgrade Tests: Dynamic Switch Ports, PoE, Auto Designer, Pro Tools & Security Audit
+import {
+  applyCctvSwitchResize,
+  applyNetworkSwitchResize,
+  evaluateNetworkSwitchPoe,
+  getCctvSwitchAccessPorts,
+  getNetworkSwitchAccessPorts,
+  planCctvSwitchResize,
+  planNetworkSwitchResize,
+} from '../src/engine/switchPortEngine';
+import {
+  AUTO_NETWORK_PRESETS,
+  computeNetworkHealthAndPerformance,
+  computeWifiCoverageEstimate,
+  designAutoNetwork,
+  discoverNetworkTopology,
+} from '../src/engine/advancedNetworkEngine';
+import {
+  buildRackLayout,
+  calculateCableAttenuation,
+  calculateCctvFromTopology,
+  calculateCctvStorageAndBandwidth,
+  generateBomAndCostEstimate,
+  generateCableLabels,
+  simulatePortCheck,
+} from '../src/engine/proToolsEngine';
+import { runNetworkSecurityAudit } from '../src/engine/securityAuditEngine';
+
+test('Dynamic Network Switch supports 8/12/16/24/32/48/custom ports & strictly preserves existing connections', () => {
+  let sw = createDevice('switch-l2', 300, 200, []);
+  const pc = createDevice('pc', 100, 200, [sw]);
+  assert.equal(getNetworkSwitchAccessPorts(sw).length, 8);
+
+  // Test preset sizes 8, 12, 16, 24, 32, 48 & custom 20
+  for (const size of [8, 12, 16, 24, 32, 48, 20] as const) {
+    const res = applyNetworkSwitchResize(sw, size, [sw, pc], [], false);
+    assert.equal(res.ok, true);
+    assert.equal(getNetworkSwitchAccessPorts(res.device).length, size);
+    assert.equal(res.device.switchConfig?.portCount, size);
+    sw = res.device;
+  }
+
+  // Attach PC on Fa0/12 (index 11) and verify shrinking to 8 is blocked without confirmation
+  const fa12 = getNetworkSwitchAccessPorts(sw).find((i) => i.name === 'Fa0/12')!;
+  fa12.accessVlan = 10;
+  const conns = [
+    {
+      id: 'c_fa12',
+      sourceDeviceId: pc.id,
+      sourceInterfaceId: pc.interfaces[0].id,
+      targetDeviceId: sw.id,
+      targetInterfaceId: fa12.id,
+      cableType: 'straight-through' as const,
+    },
+  ];
+
+  // Safe shrink to 16 preserves Fa0/12 connection & VLAN 10
+  const safeShrink = applyNetworkSwitchResize(sw, 16, [sw, pc], conns, false);
+  assert.equal(safeShrink.ok, true);
+  assert.equal(safeShrink.connections.length, 1);
+  assert.equal(
+    getNetworkSwitchAccessPorts(safeShrink.device).find((i) => i.name === 'Fa0/12')?.accessVlan,
+    10
+  );
+
+  // Destructive shrink to 8 without confirm is BLOCKED and reports affected port
+  const plan = planNetworkSwitchResize(safeShrink.device, 8, [safeShrink.device, pc], conns);
+  assert.equal(plan.highestOccupiedPort, 12);
+  assert.equal(plan.allowedWithoutDisconnect, false);
+  assert.equal(plan.requiresConfirmation, true);
+  assert.equal(plan.affectedConnections.length, 1);
+  assert.equal(plan.affectedConnections[0].portName, 'Fa0/12');
+
+  const blocked = applyNetworkSwitchResize(safeShrink.device, 8, [safeShrink.device, pc], conns, false);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.connections.length, 1);
+
+  // Explicit confirm removes only affected connection and resizes to 8
+  const confirmed = applyNetworkSwitchResize(safeShrink.device, 8, [safeShrink.device, pc], conns, true);
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.removedConnectionIds.length, 1);
+  assert.equal(confirmed.connections.length, 0);
+  assert.equal(getNetworkSwitchAccessPorts(confirmed.device).length, 8);
+});
+
+test('Dynamic CCTV PoE Switch supports 8/16/24/48/custom ports, preserves links & enforces PoE port toggles', () => {
+  let sw = createCctvDevice('poe-switch', 200, 200, []);
+  const cam = createCctvDevice('ptz-camera', 80, 200, [sw]); // 24W
+  assert.equal(getCctvSwitchAccessPorts(sw).length, 8);
+
+  sw = applyCctvSwitchResize(sw, 24, [sw, cam], [], false).device;
+  assert.equal(getCctvSwitchAccessPorts(sw).length, 24);
+
+  const poe14 = getCctvSwitchAccessPorts(sw).find((p) => p.name === 'PoE-14')!;
+  const link = [
+    {
+      id: 'cctv_p14',
+      sourceDeviceId: cam.id,
+      sourcePortId: cam.ports[0].id,
+      targetDeviceId: sw.id,
+      targetPortId: poe14.id,
+      cableType: 'ethernet-poe' as const,
+    },
+  ];
+  const shrinkPlan = planCctvSwitchResize(sw, 8, [sw, cam], link);
+  assert.equal(shrinkPlan.requiresConfirmation, true);
+  assert.equal(shrinkPlan.affectedConnections[0].portName, 'PoE-14');
+  assert.equal(applyCctvSwitchResize(sw, 8, [sw, cam], link, false).ok, false);
+
+  // PoE power budget evaluation + global PoE OFF detection
+  const onDiag = evaluateCctvSystem({ systemMode: 'ip', devices: [sw, cam], connections: link });
+  assert.equal(onDiag.switchPoeUsage[sw.id].usedWatts, 24);
+  assert.equal(onDiag.switchPoeUsage[sw.id].availableWatts, 96);
+
+  sw.switchConfig!.poeEnabled = false;
+  const offRep = diagnoseCctvTopology({ systemMode: 'ip', devices: [sw, cam], connections: link });
+  assert.ok(offRep.systemIssues.some((i) => /global poe disabled/i.test(i.title.en)));
+
+  // Network PoE overload test (AP 15W + AP 15W + IP Phone 7W = 37W > 30W budget)
+  const netSw = createDevice('switch-l2', 300, 200, []);
+  netSw.switchConfig = { portCount: 8, poeEnabled: true, poeBudgetWatts: 30, uplinkCount: 2 };
+  netSw.interfaces.forEach((i) => { if (i.poeCapable) i.poeEnabled = true; });
+  const ap1 = createDevice('access-point', 100, 100, [netSw]);
+  const ap2 = createDevice('access-point', 100, 200, [netSw, ap1]);
+  const ph1 = createDevice('ip-phone', 100, 300, [netSw, ap1, ap2]);
+  const netLinks = [
+    { id: 'p1', sourceDeviceId: ap1.id, sourceInterfaceId: ap1.interfaces[0].id, targetDeviceId: netSw.id, targetInterfaceId: netSw.interfaces[0].id, cableType: 'straight-through' as const },
+    { id: 'p2', sourceDeviceId: ap2.id, sourceInterfaceId: ap2.interfaces[0].id, targetDeviceId: netSw.id, targetInterfaceId: netSw.interfaces[1].id, cableType: 'straight-through' as const },
+    { id: 'p3', sourceDeviceId: ph1.id, sourceInterfaceId: ph1.interfaces[0].id, targetDeviceId: netSw.id, targetInterfaceId: netSw.interfaces[2].id, cableType: 'straight-through' as const },
+  ];
+  const poeSum = evaluateNetworkSwitchPoe(netSw, [netSw, ap1, ap2, ph1], netLinks);
+  assert.equal(poeSum.usedWatts, 37);
+  assert.equal(poeSum.overloaded, true);
+  const netTs = diagnoseNetworkTopology({ devices: [netSw, ap1, ap2, ph1], connections: netLinks, groups: [] });
+  assert.ok(netTs.findings.some((f) => f.layer === 'PoE Power'));
+});
+
+test('Auto Network Designer (5 presets), Health/Discovery, Wi-Fi RSSI, Security Audit & Pro Tools work accurately', () => {
+  assert.equal(AUTO_NETWORK_PRESETS.length, 5);
+  for (const preset of AUTO_NETWORK_PRESETS) {
+    const topo = designAutoNetwork(preset.id);
+    assert.ok(topo.devices.length >= 4, `Preset ${preset.id} should have >=4 devices`);
+    assert.ok(topo.connections.length >= 2, `Preset ${preset.id} should have >=2 connections`);
+    const health = computeNetworkHealthAndPerformance(topo);
+    assert.ok(health.healthScore >= 70 && health.healthScore <= 100);
+    const disc = discoverNetworkTopology(topo);
+    assert.equal(disc.length, topo.devices.length);
+  }
+
+  // Wi-Fi RSSI estimate
+  const wifiTopo = designAutoNetwork('wifi-office');
+  const ap = wifiTopo.devices.find((d) => d.type === 'access-point')!;
+  const lap = wifiTopo.devices.find((d) => d.type === 'laptop')!;
+  const cov = computeWifiCoverageEstimate(ap, lap);
+  assert.ok(cov.rssiDbm >= -95 && cov.rssiDbm <= -30);
+
+  // Security Audit detects open Wi-Fi and default FTP credentials
+  const office = designAutoNetwork('small-office');
+  const auditBefore = runNetworkSecurityAudit(office);
+  assert.ok(auditBefore.findings.some((f) => /default/i.test(f.issue)));
+  const dmz = designAutoNetwork('dmz-security');
+  const srv = dmz.devices.find((d) => d.type === 'server')!;
+  const pc = dmz.devices.find((d) => d.type === 'pc')!;
+  const port443 = simulatePortCheck(pc.id, srv.interfaces[0].ipAddress, 443, dmz.devices, dmz.connections);
+  assert.equal(port443.open, true);
+
+  // CCTV Storage/Bandwidth/RAID & Cable/Rack/Labels/BOM calculators
+  const calc = calculateCctvStorageAndBandwidth({
+    cameraCount: 8,
+    resolution: '4MP',
+    fps: 25,
+    codec: 'H.265',
+    retentionDays: 30,
+    motionPercent: 100,
+    raidMode: 'raid1',
+  });
+  assert.ok(calc.totalBandwidthMbps > 10);
+  assert.ok(calc.rawTbRecommended > calc.usableTbRequired);
+
+  const ipCctv = CCTV_TEMPLATES.find((t) => t.id === 'ip')!.build();
+  const liveCctv = calculateCctvFromTopology(ipCctv, 30, 100, 'single');
+  assert.ok(liveCctv.totalPoeWatts > 0);
+  assert.equal(calculateCableAttenuation('cat6', 120).withinSpec, false);
+  assert.equal(calculateCableAttenuation('cat6', 65).withinSpec, true);
+
+  const labels = generateCableLabels(office, ipCctv);
+  assert.equal(labels.length, office.connections.length + ipCctv.connections.length);
+  const bom = generateBomAndCostEstimate(office, ipCctv);
+  assert.ok(bom.totalUsd > 1000 && bom.items.length >= 5);
+  const rack = buildRackLayout(office, ipCctv);
+  assert.ok(rack.length >= 4);
+});
+
 console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
 
 

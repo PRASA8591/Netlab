@@ -80,6 +80,25 @@ export function diagnoseCctvTopology(topology: CctvTopologyState): CctvDiagnosis
           si: 'PoE Budget වැඩි කරන්න, PTZ කැමරා 12V Adapter වෙත මාරු කරන්න, හෝ තවත් PoE Switch එකක් එක් කරන්න.',
         },
       });
+    } else if (!usage.poeEnabled && dev.type === 'poe-switch') {
+      systemIssues.push({
+        id: `poe-off-${swId}`,
+        severity: 'warning',
+        deviceId: swId,
+        deviceName: dev.name,
+        title: {
+          en: `Global PoE Disabled on ${dev.name}`,
+          si: `${dev.name} හි PoE සැපයුම අක්‍රිය කර ඇත`,
+        },
+        detail: {
+          en: 'Master PoE switch toggle is OFF; PoE-powered IP cameras will not receive power.',
+          si: 'PoE සැපයුම OFF බැවින් IP කැමරාවලට විදුලි බලය නොලැබේ.',
+        },
+        fixAction: {
+          en: `Select ${dev.name} and enable PoE Power in the properties panel.`,
+          si: `${dev.name} තෝරා PoE Power ON කරන්න.`,
+        },
+      });
     }
   }
 

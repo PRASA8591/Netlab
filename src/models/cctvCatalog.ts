@@ -449,27 +449,53 @@ export function createCctvDevice(
 
   if (type === 'poe-switch') {
     base.ports = [
-      ...Array.from({ length: 6 }, (_, idx) =>
-        makePort(generateCctvId('port'), `PoE-${idx + 1}`, 'ethernet-poe', true, 30)
-      ),
-      makePort(generateCctvId('port'), 'Uplink-1', 'ethernet', false),
-      makePort(generateCctvId('port'), 'Uplink-2', 'ethernet', false),
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        ...makePort(generateCctvId('port'), `PoE-${idx + 1}`, 'ethernet-poe', true, 30),
+        poeEnabled: true,
+        speedMbps: 1000 as const,
+        duplex: 'auto' as const,
+        vlanId: 1,
+      })),
+      {
+        ...makePort(generateCctvId('port'), 'Uplink-1', 'ethernet', false),
+        poeEnabled: false,
+        speedMbps: 1000 as const,
+        duplex: 'full' as const,
+        vlanId: 1,
+      },
+      {
+        ...makePort(generateCctvId('port'), 'Uplink-2', 'ethernet', false),
+        poeEnabled: false,
+        speedMbps: 1000 as const,
+        duplex: 'full' as const,
+        vlanId: 1,
+      },
     ];
     base.switchConfig = {
       isPoe: true,
-      poeBudgetWatts: 60,
+      poeEnabled: true,
+      poeBudgetWatts: 120,
+      portCount: 8,
+      uplinkCount: 2,
       vlanSupport: true,
     };
     return base;
   }
 
   if (type === 'ethernet-switch') {
-    base.ports = Array.from({ length: 8 }, (_, idx) =>
-      makePort(generateCctvId('port'), `Gi0/${idx + 1}`, 'ethernet', false)
-    );
+    base.ports = Array.from({ length: 8 }, (_, idx) => ({
+      ...makePort(generateCctvId('port'), `Gi0/${idx + 1}`, 'ethernet', false),
+      poeEnabled: false,
+      speedMbps: 1000 as const,
+      duplex: 'auto' as const,
+      vlanId: 1,
+    }));
     base.switchConfig = {
       isPoe: false,
+      poeEnabled: false,
       poeBudgetWatts: 0,
+      portCount: 8,
+      uplinkCount: 0,
       vlanSupport: true,
     };
     return base;
