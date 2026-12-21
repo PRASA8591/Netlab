@@ -51,6 +51,7 @@ export interface UserProfile {
   preferredLanguage: LanguageCode;
   learningProgress: LearningProgress;
   disabled?: boolean;
+  emailVerified?: boolean;
   projectCount?: number;
   createdAt: number;
   updatedAt: number;

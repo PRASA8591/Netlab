@@ -426,6 +426,375 @@ async function probeAdminSdkHealth(ctx, diag, runtimeLabel) {
   };
 }
 
+// src/server/emailTemplates.ts
+var NETLAB_SENDER_NAME = "PrasaTek NetLab";
+var NETLAB_SENDER_EMAIL = "prasateksystemsolutions8591@gmail.com";
+function escapeHtml(raw) {
+  return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function buildOtpEmail(params) {
+  const { purpose, otp, recipientName, expiresInMinutes = 5, lang = "en" } = params;
+  const safeOtp = escapeHtml(otp);
+  const spacedOtp = safeOtp.split("").join(" ");
+  const safeName = escapeHtml((recipientName || "").trim() || "Network Learner");
+  const isRegister = purpose === "register";
+  const subject = isRegister ? "Verify Your PrasaTek NetLab Account" : "Reset Your PrasaTek NetLab Password";
+  const heading = isRegister ? lang === "si" ? "\u0D94\u0DB6\u0D9C\u0DDA PrasaTek NetLab \u0D9C\u0DD2\u0DAB\u0DD4\u0DB8 \u0DC3\u0DAD\u0DCA\u200D\u0DBA\u0DCF\u0DB4\u0DB1\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1" : "Verify Your Email Address" : lang === "si" ? "\u0D94\u0DB6\u0D9C\u0DDA PrasaTek NetLab \u0DB8\u0DD4\u0DBB\u0DB4\u0DAF\u0DBA \u0DB1\u0DD0\u0DC0\u0DAD \u0DC3\u0D9A\u0DC3\u0DB1\u0DCA\u0DB1" : "Password Reset Verification";
+  const intro = isRegister ? lang === "si" ? `\u0D86\u0DBA\u0DD4\u0DB6\u0DDD\u0DC0\u0DB1\u0DCA ${safeName}, PrasaTek NetLab \u0DC4\u0DD2 \u0DBD\u0DD2\u0DBA\u0DCF\u0DB4\u0DAF\u0DD2\u0D82\u0DA0\u0DD2 \u0DC0\u0DD3\u0DB8\u0DA7 \u0DC3\u0DCA\u0DAD\u0DD6\u0DAD\u0DD2\u0DBA\u0DD2. \u0D94\u0DB6\u0D9C\u0DDA \u0D9C\u0DD2\u0DAB\u0DD4\u0DB8 \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8 \u0DC3\u0DB3\u0DC4\u0DCF \u0DB4\u0DC4\u0DAD \u0D89\u0DBD\u0D9A\u0DCA\u0D9A\u0DB8\u0DCA 6 \u0D9A \u0DC3\u0DAD\u0DCA\u200D\u0DBA\u0DCF\u0DB4\u0DB1 \u0D9A\u0DDA\u0DAD\u0DBA \u0D87\u0DAD\u0DD4\u0DC5\u0DAD\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.` : `Hello ${safeName}, thank you for registering with PrasaTek NetLab. Enter the 6-digit verification code below to verify your email address and activate your student account.` : lang === "si" ? `\u0D86\u0DBA\u0DD4\u0DB6\u0DDD\u0DC0\u0DB1\u0DCA ${safeName}, \u0D94\u0DB6\u0D9C\u0DDA PrasaTek NetLab \u0D9C\u0DD2\u0DAB\u0DD4\u0DB8\u0DDA \u0DB8\u0DD4\u0DBB\u0DB4\u0DAF\u0DBA \u0DB1\u0DD0\u0DC0\u0DAD \u0DC3\u0DD0\u0D9A\u0DC3\u0DD3\u0DB8 \u0DC3\u0DB3\u0DC4\u0DCF \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0D9A\u0DCA \u0D85\u0DB4\u0DA7 \u0DBD\u0DD0\u0DB6\u0DD3 \u0D87\u0DAD. \u0D89\u0DAF\u0DD2\u0DBB\u0DD2\u0DBA\u0DA7 \u0DBA\u0DCF\u0DB8\u0DA7 \u0DB4\u0DC4\u0DAD \u0D89\u0DBD\u0D9A\u0DCA\u0D9A\u0DB8\u0DCA 6 \u0D9A \u0D9A\u0DDA\u0DAD\u0DBA \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD\u0DCF \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.` : `Hello ${safeName}, we received a request to reset the password for your PrasaTek NetLab account. Enter the 6-digit verification code below to continue.`;
+  const expiryNotice = lang === "si" ? `\u0DB8\u0DD9\u0DB8 \u0D9A\u0DDA\u0DAD\u0DBA \u0DB8\u0DD2\u0DB1\u0DD2\u0DAD\u0DCA\u0DAD\u0DD4 ${expiresInMinutes} \u0D9A\u0DD2\u0DB1\u0DCA \u0D9A\u0DBD\u0DCA \u0D89\u0D9A\u0DD4\u0DAD\u0DCA \u0DC0\u0DDA. \u0D91\u0D9A\u0DCA \u0DC0\u0DBB\u0D9A\u0DCA \u0DB4\u0DB8\u0DAB\u0D9A\u0DCA \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD\u0DCF \u0D9A\u0DC5 \u0DC4\u0DD0\u0D9A.` : `This code expires in ${expiresInMinutes} minutes and can only be used once.`;
+  const securityWarning = lang === "si" ? "\u0D86\u0DBB\u0D9A\u0DCA\u0DC2\u0D9A \u0D85\u0DC0\u0DC0\u0DCF\u0DAF\u0DBA: \u0DB8\u0DD9\u0DB8 \u0D9A\u0DDA\u0DAD\u0DBA \u0D9A\u0DD2\u0DC3\u0DD2\u0DC0\u0DD9\u0D9A\u0DD4 \u0DC3\u0DB8\u0D9F \u0DB6\u0DD9\u0DAF\u0DCF \u0DB1\u0DDC\u0D9C\u0DB1\u0DCA\u0DB1. PrasaTek System Solutions \u0D9A\u0DD2\u0DC3\u0DD2 \u0DC0\u0DD2\u0DA7\u0DD9\u0D9A \u0DAF\u0DD4\u0DBB\u0D9A\u0DAE\u0DB1\u0DBA\u0DD9\u0DB1\u0DCA \u0DC4\u0DDD \u0DB4\u0DAB\u0DD2\u0DC0\u0DD2\u0DA9\u0DBA\u0D9A\u0DD2\u0DB1\u0DCA \u0D94\u0DB6\u0D9C\u0DDA OTP \u0D9A\u0DDA\u0DAD\u0DBA \u0D89\u0DBD\u0DCA\u0DBD\u0DCF \u0DB1\u0DDC\u0DC3\u0DD2\u0DA7\u0DD3. \u0D94\u0DB6 \u0DB8\u0DD9\u0DB8 \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8 \u0DC3\u0DD2\u0DAF\u0DD4 \u0DB1\u0DDC\u0D9A\u0DC5\u0DDA \u0DB1\u0DB8\u0DCA, \u0DB8\u0DD9\u0DB8 \u0D8A\u0DB8\u0DDA\u0DBD\u0DCA \u0DB4\u0DAB\u0DD2\u0DC0\u0DD2\u0DA9\u0DBA \u0DB1\u0DDC\u0DC3\u0DBD\u0D9A\u0DCF \u0DC4\u0DBB\u0DD2\u0DB1\u0DCA\u0DB1." : "Security Warning: Never share this code with anyone. PrasaTek System Solutions will never ask for your verification code. If you did not request this email, you can safely ignore it \u2014 your account remains secure.";
+  const actionLabel = isRegister ? "ACCOUNT VERIFICATION CODE" : "PASSWORD RESET CODE";
+  const textBody = [
+    "PrasaTek NetLab \u2014 PrasaTek System Solutions",
+    "==========================================",
+    "",
+    isRegister ? "Verify Your PrasaTek NetLab Account" : "Reset Your PrasaTek NetLab Password",
+    "",
+    isRegister ? `Hello ${recipientName?.trim() || "Network Learner"},` : `Hello ${recipientName?.trim() || "Network Learner"},`,
+    "",
+    isRegister ? "Enter the 6-digit verification code below to verify your email and finish creating your account:" : "Enter the 6-digit verification code below to verify your request and reset your password:",
+    "",
+    `    ${otp}`,
+    "",
+    `Expiration: This code expires in ${expiresInMinutes} minutes and is valid for one-time use only.`,
+    "",
+    "Security Warning: Never share this verification code with anyone. If you did not request this, please ignore this message.",
+    "",
+    "---",
+    "PrasaTek NetLab | https://netlab.prasatek.lk",
+    `Sent by ${NETLAB_SENDER_NAME} (${NETLAB_SENDER_EMAIL})`
+  ].join("\n");
+  const htmlBody = `<!DOCTYPE html>
+<html lang="${lang === "si" ? "si" : "en"}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e2e8f0;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#0f172a;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:560px;background-color:#1e293b;border:1px solid #334155;border-radius:16px;overflow:hidden;">
+          <!-- Header -->
+          <tr>
+            <td style="padding:28px 32px 20px 32px;background-color:#0b1220;border-bottom:1px solid #334155;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td>
+                    <span style="display:inline-block;padding:6px 12px;border-radius:8px;background-color:#0284c7;color:#ffffff;font-weight:700;font-size:14px;letter-spacing:0.5px;">PrasaTek NetLab</span>
+                    <div style="margin-top:8px;font-size:12px;color:#94a3b8;letter-spacing:0.3px;">PrasaTek System Solutions &bull; Network &amp; CCTV Simulation Platform</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Content -->
+          <tr>
+            <td style="padding:32px;">
+              <h1 style="margin:0 0 12px 0;font-size:22px;line-height:1.3;font-weight:700;color:#f8fafc;">${heading}</h1>
+              <p style="margin:0 0 24px 0;font-size:14px;line-height:1.65;color:#cbd5e1;">${intro}</p>
+
+              <!-- OTP Box -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 20px 0;">
+                <tr>
+                  <td align="center" style="background-color:#0f172a;border:2px solid #0ea5e9;border-radius:12px;padding:22px 16px;">
+                    <div style="font-size:11px;font-weight:600;letter-spacing:1.8px;color:#38bdf8;margin-bottom:10px;">${actionLabel}</div>
+                    <div style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:36px;font-weight:800;letter-spacing:8px;color:#f8fafc;line-height:1.1;">${spacedOtp}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 20px 0;font-size:13px;line-height:1.5;color:#7dd3fc;text-align:center;font-weight:600;">
+                &#9201; ${escapeHtml(expiryNotice)}
+              </p>
+
+              <!-- Security Warning -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td style="background-color:#172033;border-left:4px solid #f59e0b;border-radius:6px;padding:14px 16px;">
+                    <p style="margin:0;font-size:12px;line-height:1.55;color:#fde68a;">${escapeHtml(securityWarning)}</p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:20px 32px;background-color:#0b1220;border-top:1px solid #334155;font-size:11px;line-height:1.6;color:#64748b;text-align:center;">
+              <div>Sent automatically by <strong style="color:#94a3b8;">${NETLAB_SENDER_NAME}</strong> (${NETLAB_SENDER_EMAIL})</div>
+              <div style="margin-top:4px;">
+                <a href="https://netlab.prasatek.lk" style="color:#38bdf8;text-decoration:none;">https://netlab.prasatek.lk</a>
+                &nbsp;&bull;&nbsp; &copy; ${(/* @__PURE__ */ new Date()).getUTCFullYear()} PrasaTek System Solutions
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  return {
+    subject,
+    htmlBody,
+    textBody,
+    senderName: NETLAB_SENDER_NAME,
+    senderEmail: NETLAB_SENDER_EMAIL
+  };
+}
+
+// src/server/emailService.ts
+function validateAppsScriptUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    return { ok: false, message: "GOOGLE_APPS_SCRIPT_URL is not configured." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, message: "GOOGLE_APPS_SCRIPT_URL is not a valid URL." };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, message: "GOOGLE_APPS_SCRIPT_URL must use HTTPS." };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isPrivateHost = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host === "169.254.169.254" || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (isPrivateHost) {
+    return { ok: false, message: "GOOGLE_APPS_SCRIPT_URL must point to a public Google Apps Script Web App host." };
+  }
+  if (host !== "script.google.com" && host !== "script.googleusercontent.com") {
+    return {
+      ok: false,
+      message: "GOOGLE_APPS_SCRIPT_URL must use a script.google.com Web App deployment URL."
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+function getEmailServiceDiagnostics() {
+  const url = process.env.GOOGLE_APPS_SCRIPT_URL?.trim() || "";
+  const secret = process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET?.trim() || "";
+  const urlValid = Boolean(url && validateAppsScriptUrl(url).ok);
+  return {
+    configured: Boolean(urlValid && secret),
+    hasUrl: Boolean(url),
+    hasSharedSecret: Boolean(secret),
+    urlValid
+  };
+}
+async function sendOtpEmailViaAppsScript(req) {
+  const rawUrl = process.env.GOOGLE_APPS_SCRIPT_URL?.trim() || "";
+  const sharedSecret = process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET?.trim() || "";
+  if (!rawUrl || !sharedSecret) {
+    return {
+      ok: false,
+      code: "email-service-unconfigured",
+      message: "Email delivery service is not configured on the server. Set GOOGLE_APPS_SCRIPT_URL and GOOGLE_APPS_SCRIPT_SHARED_SECRET."
+    };
+  }
+  const urlCheck = validateAppsScriptUrl(rawUrl);
+  if (!urlCheck.ok) {
+    return {
+      ok: false,
+      code: "invalid-email-endpoint",
+      message: urlCheck.message
+    };
+  }
+  const rendered = buildOtpEmail({
+    purpose: req.purpose,
+    otp: req.otp,
+    recipientName: req.recipientName,
+    expiresInMinutes: req.expiresInMinutes ?? 5,
+    lang: req.lang ?? "en"
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15e3);
+  try {
+    const response = await fetch(urlCheck.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      // Google Apps Script Web Apps return a 302 redirect to script.googleusercontent.com on POST
+      redirect: "follow",
+      signal: controller.signal,
+      body: JSON.stringify({
+        sharedSecret,
+        to: req.to,
+        purpose: req.purpose,
+        subject: rendered.subject,
+        htmlBody: rendered.htmlBody,
+        textBody: rendered.textBody,
+        senderName: NETLAB_SENDER_NAME,
+        replyTo: NETLAB_SENDER_EMAIL
+      })
+    });
+    const rawText = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        code: "email-delivery-failed",
+        message: sanitizeDiagnosticMessage(
+          parsed?.error || `Email delivery gateway returned HTTP ${response.status}.`
+        )
+      };
+    }
+    if (!parsed || parsed.ok !== true) {
+      return {
+        ok: false,
+        code: "email-delivery-failed",
+        message: sanitizeDiagnosticMessage(
+          parsed?.error || "Email delivery gateway did not confirm successful delivery."
+        )
+      };
+    }
+    return { ok: true, status: "sent" };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      code: "apps-script-unreachable",
+      message: isAbort ? "Email delivery service timed out. Please try again in a moment." : "Could not reach the email delivery service. Please try again later."
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// src/server/otpService.ts
+import crypto from "node:crypto";
+var OTP_TTL_MS = 5 * 60 * 1e3;
+var OTP_RESEND_COOLDOWN_MS = 60 * 1e3;
+var OTP_MAX_ATTEMPTS = 5;
+var OTP_MAX_SENDS_PER_HOUR_EMAIL = 5;
+var OTP_MAX_SENDS_PER_HOUR_IP = 15;
+var ONE_HOUR_MS = 60 * 60 * 1e3;
+var RESET_GRANT_TTL_MS = 10 * 60 * 1e3;
+var REG_RETRY_TOKEN_TTL_MS = 10 * 60 * 1e3;
+var COLLECTION_OTP_CHALLENGES = "otpChallenges";
+var COLLECTION_OTP_RATE_LIMITS = "otpRateLimits";
+var COLLECTION_RESET_GRANTS = "passwordResetGrants";
+function normalizeEmailAddress(raw) {
+  return String(raw ?? "").trim().toLowerCase();
+}
+function isValidEmailAddress(email) {
+  if (!email || email.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+function isValidOtpCode(raw) {
+  return typeof raw === "string" && /^\d{6}$/.test(raw.trim());
+}
+function validatePasswordStrength(password) {
+  const pwd = typeof password === "string" ? password : "";
+  if (pwd.length < 8) {
+    return { ok: false, message: "Password must be at least 8 characters long." };
+  }
+  if (pwd.length > 128) {
+    return { ok: false, message: "Password must be 128 characters or fewer." };
+  }
+  const hasLetter = /[A-Za-z]/.test(pwd);
+  const hasNumber = /\d/.test(pwd);
+  if (!hasLetter || !hasNumber) {
+    return { ok: false, message: "Password must include both letters and numbers." };
+  }
+  return { ok: true, value: pwd };
+}
+function getConfiguredOtpHashSecret() {
+  const secret = process.env.OTP_HASH_SECRET?.trim() || "";
+  if (secret.length < 16) {
+    return null;
+  }
+  return secret;
+}
+function generateSixDigitOtp() {
+  return crypto.randomInt(1e5, 1e6).toString();
+}
+function generateOpaqueToken() {
+  return crypto.randomBytes(32).toString("hex");
+}
+function sha256Hex(input) {
+  return crypto.createHash("sha256").update(input, "utf8").digest("hex");
+}
+function hashEmailId(emailNormalized) {
+  return sha256Hex(`email:${emailNormalized}`);
+}
+function challengeDocId(purpose, emailNormalized) {
+  return sha256Hex(`${purpose}:${emailNormalized}`);
+}
+function rateLimitEmailDocId(emailNormalized) {
+  return `em_${sha256Hex(emailNormalized).slice(0, 40)}`;
+}
+function rateLimitIpDocId(ipAddress) {
+  return `ip_${sha256Hex(ipAddress || "unknown").slice(0, 40)}`;
+}
+function hashOtpValue(secret, purpose, emailNormalized, otp) {
+  return crypto.createHmac("sha256", secret).update(`${purpose}:${emailNormalized}:${otp.trim()}`, "utf8").digest("hex");
+}
+function hashTokenValue(secret, purpose, token) {
+  return crypto.createHmac("sha256", secret).update(`${purpose}:${token.trim()}`, "utf8").digest("hex");
+}
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (a.length !== b.length || a.length === 0) return false;
+  try {
+    const bufA = Buffer.from(a, "hex");
+    const bufB = Buffer.from(b, "hex");
+    if (bufA.length !== bufB.length || bufA.length === 0) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+function extractClientIp(headers, fallbackIp) {
+  const fwd = headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0].trim().slice(0, 64);
+  }
+  if (Array.isArray(fwd) && fwd[0]) {
+    return String(fwd[0]).split(",")[0].trim().slice(0, 64);
+  }
+  return String(fallbackIp || "unknown").trim().slice(0, 64);
+}
+function evaluateRateLimit(existingSends, nowMs, options) {
+  const arr = Array.isArray(existingSends) ? existingSends.filter((ts) => typeof ts === "number" && Number.isFinite(ts) && nowMs - ts < ONE_HOUR_MS) : [];
+  arr.sort((a, b) => a - b);
+  if (options.cooldownMs > 0 && arr.length > 0) {
+    const elapsed = nowMs - arr[arr.length - 1];
+    if (elapsed < options.cooldownMs) {
+      const waitSec = Math.max(1, Math.ceil((options.cooldownMs - elapsed) / 1e3));
+      return {
+        allowed: false,
+        code: "cooldown-active",
+        retryAfterSeconds: waitSec,
+        message: `Please wait ${waitSec} seconds before requesting another verification code.`
+      };
+    }
+  }
+  if (arr.length >= options.maxPerHour) {
+    const oldest = arr[0];
+    const waitSec = Math.max(1, Math.ceil((ONE_HOUR_MS - (nowMs - oldest)) / 1e3));
+    return {
+      allowed: false,
+      code: "rate-limited",
+      retryAfterSeconds: waitSec,
+      message: "Maximum verification code requests reached for this hour. Please try again later."
+    };
+  }
+  return { allowed: true, nextSends: [...arr, nowMs] };
+}
+
 // src/server/apiApp.ts
 function normalizeQuizAnswer(raw) {
   return String(raw ?? "").trim().toLowerCase().replace(/\s+/g, "");
@@ -459,7 +828,10 @@ function createApiApp(customDeps) {
   const deps = {
     getContext: customDeps?.getContext || getFirebaseAdminContext,
     getDiagnostics: customDeps?.getDiagnostics || getAdminSdkDiagnostics,
-    runtimeLabel: customDeps?.runtimeLabel || (process.env.VERCEL ? "vercel-serverless" : "node-express")
+    runtimeLabel: customDeps?.runtimeLabel || (process.env.VERCEL ? "vercel-serverless" : "node-express"),
+    emailSender: customDeps?.emailSender || sendOtpEmailViaAppsScript,
+    getOtpSecret: customDeps?.getOtpSecret || getConfiguredOtpHashSecret,
+    now: customDeps?.now || (() => Date.now())
   };
   const app = express();
   app.set("trust proxy", 1);
@@ -523,6 +895,8 @@ function createApiApp(customDeps) {
   }
   app.get("/api/health", (_req, res) => {
     const diag = deps.getDiagnostics();
+    const emailDiag = getEmailServiceDiagnostics();
+    const otpSecretConfigured = Boolean(deps.getOtpSecret?.());
     res.json({
       ok: true,
       status: diag.configured ? "ok" : diag.code === "missing-env" ? "unconfigured" : "init-failed",
@@ -531,6 +905,9 @@ function createApiApp(customDeps) {
       adminSdkConfigured: diag.configured,
       credentialsConfigured: diag.credentialsConfigured ?? diag.configured,
       credentialSource: diag.credentialSource ?? (diag.configured ? "inline-json" : "none"),
+      emailOtpConfigured: Boolean(diag.configured && emailDiag.configured && otpSecretConfigured),
+      emailGatewayConfigured: emailDiag.configured,
+      otpSecretConfigured,
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
       projectId: diag.projectId || EXPECTED_FIREBASE_PROJECT_ID,
@@ -925,6 +1302,773 @@ function createApiApp(customDeps) {
       }
     }
   );
+  function requireOtpBackend(res) {
+    const ctx = deps.getContext();
+    if (!ctx) {
+      const diag = deps.getDiagnostics();
+      res.status(503).json({
+        ok: false,
+        code: "admin-sdk-unconfigured",
+        error: "Server authentication service is not configured. Please ensure FIREBASE_SERVICE_ACCOUNT_JSON is set.",
+        diagnosticCode: diag.code
+      });
+      return null;
+    }
+    const secret = deps.getOtpSecret?.() || null;
+    if (!secret) {
+      res.status(503).json({
+        ok: false,
+        code: "otp-secret-unconfigured",
+        error: "Verification code security secret is not configured on the server. Set OTP_HASH_SECRET (16+ characters)."
+      });
+      return null;
+    }
+    return { ctx, secret };
+  }
+  function isUserNotFoundError(err) {
+    if (!err || typeof err !== "object") return false;
+    const code = String(err.code || "");
+    return code === "auth/user-not-found";
+  }
+  function isEmailAlreadyExistsError(err) {
+    if (!err || typeof err !== "object") return false;
+    const code = String(err.code || "");
+    return code === "auth/email-already-exists";
+  }
+  async function reserveRateLimits(ctx, emailNormalized, clientIp, nowMs) {
+    const emailRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitEmailDocId(emailNormalized));
+    const ipRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitIpDocId(clientIp));
+    const result = await ctx.db.runTransaction(async (tx) => {
+      const [emailSnap, ipSnap] = await Promise.all([tx.get(emailRef), tx.get(ipRef)]);
+      const emailCheck = evaluateRateLimit(emailSnap.exists ? emailSnap.data()?.sends : [], nowMs, {
+        maxPerHour: OTP_MAX_SENDS_PER_HOUR_EMAIL,
+        cooldownMs: OTP_RESEND_COOLDOWN_MS
+      });
+      if (!emailCheck.allowed) {
+        return emailCheck;
+      }
+      const ipCheck = evaluateRateLimit(ipSnap.exists ? ipSnap.data()?.sends : [], nowMs, {
+        maxPerHour: OTP_MAX_SENDS_PER_HOUR_IP,
+        cooldownMs: 0
+      });
+      if (!ipCheck.allowed) {
+        return ipCheck;
+      }
+      tx.set(emailRef, { sends: emailCheck.nextSends, updatedAtMs: nowMs });
+      tx.set(ipRef, { sends: ipCheck.nextSends, updatedAtMs: nowMs });
+      return { allowed: true };
+    });
+    if (!result.allowed) {
+      return {
+        ok: false,
+        code: result.code,
+        retryAfterSeconds: result.retryAfterSeconds,
+        message: result.message
+      };
+    }
+    return { ok: true, emailRef, ipRef };
+  }
+  async function rollbackEmailRateLimitTimestamp(ctx, emailRef, timestampToRemove) {
+    try {
+      await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(emailRef);
+        if (!snap.exists) return;
+        const sends = Array.isArray(snap.data()?.sends) ? snap.data().sends.filter((ts) => ts !== timestampToRemove) : [];
+        tx.set(emailRef, { sends, updatedAtMs: Date.now() });
+      });
+    } catch {
+    }
+  }
+  async function issueAndDeliverOtp(params) {
+    const nowMs = deps.now();
+    const { ctx, secret, purpose, emailNormalized, displayName, lang, clientIp, targetUid, skipEmailDelivery } = params;
+    const rl = await reserveRateLimits(ctx, emailNormalized, clientIp, nowMs);
+    if (!rl.ok) {
+      return {
+        ok: false,
+        status: 429,
+        code: rl.code,
+        message: rl.message,
+        retryAfterSeconds: rl.retryAfterSeconds
+      };
+    }
+    if (skipEmailDelivery) {
+      return {
+        ok: true,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+        cooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1e3)
+      };
+    }
+    const otp = generateSixDigitOtp();
+    const otpHash = hashOtpValue(secret, purpose, emailNormalized, otp);
+    const challengeRef = ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId(purpose, emailNormalized));
+    const record = {
+      purpose,
+      emailHash: hashEmailId(emailNormalized),
+      emailNormalized,
+      otpHash,
+      expiresAtMs: nowMs + OTP_TTL_MS,
+      createdAtMs: nowMs,
+      lastSentAtMs: nowMs,
+      attempts: 0,
+      maxAttempts: OTP_MAX_ATTEMPTS,
+      consumed: false,
+      consumedAtMs: null,
+      pendingDisplayName: purpose === "register" ? (displayName || "").trim().slice(0, 120) : "",
+      pendingLanguage: lang,
+      retryTokenHash: null,
+      retryExpiresAtMs: null,
+      completedUid: null,
+      targetUid: targetUid || null
+    };
+    await challengeRef.set(record);
+    const sendRes = await deps.emailSender({
+      to: emailNormalized,
+      purpose,
+      otp,
+      recipientName: displayName,
+      expiresInMinutes: Math.floor(OTP_TTL_MS / 6e4),
+      lang
+    });
+    if (!sendRes.ok) {
+      await Promise.all([
+        challengeRef.delete().catch(() => void 0),
+        rollbackEmailRateLimitTimestamp(ctx, rl.emailRef, nowMs)
+      ]);
+      const status = sendRes.code === "email-service-unconfigured" ? 503 : 502;
+      return {
+        ok: false,
+        status,
+        code: sendRes.code || "email-delivery-failed",
+        message: sendRes.message || "Failed to deliver verification email."
+      };
+    }
+    return {
+      ok: true,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+      cooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1e3)
+    };
+  }
+  app.post("/api/auth/register/request-otp", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    try {
+      const body = req.body || {};
+      const fullName = String(body.displayName ?? body.fullName ?? "").trim().slice(0, 120);
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const password = body.password;
+      const confirmPassword = body.confirmPassword;
+      const lang = body.lang === "si" ? "si" : "en";
+      if (!fullName || fullName.length < 2) {
+        res.status(400).json({ ok: false, code: "invalid-name", error: "Full name is required." });
+        return;
+      }
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: "invalid-email", error: "Please enter a valid email address." });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(password);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: "weak-password", error: pwdCheck.message });
+        return;
+      }
+      if (confirmPassword !== void 0 && password !== confirmPassword) {
+        res.status(400).json({ ok: false, code: "password-mismatch", error: "Passwords do not match." });
+        return;
+      }
+      try {
+        const settingsSnap = await ctx.db.collection("system").doc("settings").get();
+        if (settingsSnap.exists && settingsSnap.data()?.allowNewRegistrations === false) {
+          res.status(403).json({
+            ok: false,
+            code: "registrations-paused",
+            error: "New user registrations are currently paused by the administrator."
+          });
+          return;
+        }
+      } catch {
+      }
+      try {
+        await ctx.auth.getUserByEmail(emailNormalized);
+        res.status(409).json({
+          ok: false,
+          code: "email-already-registered",
+          error: "An account with this email already exists. Please sign in or reset your password."
+        });
+        return;
+      } catch (err) {
+        if (!isUserNotFoundError(err)) {
+          throw err;
+        }
+      }
+      const clientIp = extractClientIp(req.headers, req.ip);
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: "register",
+        emailNormalized,
+        displayName: fullName,
+        lang,
+        clientIp
+      });
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        email: emailNormalized,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message: "A 6-digit verification code has been sent to your email address."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to send verification code."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/register/verify-otp", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now();
+    try {
+      const body = req.body || {};
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+      const retryToken = typeof body.retryToken === "string" ? body.retryToken.trim() : "";
+      const displayName = String(body.displayName ?? body.fullName ?? "").trim().slice(0, 120);
+      const password = body.password;
+      const lang = body.lang === "si" ? "si" : "en";
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: "invalid-email", error: "Invalid email address." });
+        return;
+      }
+      if (!retryToken && !isValidOtpCode(otp)) {
+        res.status(400).json({ ok: false, code: "invalid-otp-format", error: "Enter a valid 6-digit verification code." });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(password);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: "weak-password", error: pwdCheck.message });
+        return;
+      }
+      const challengeRef = ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId("register", emailNormalized));
+      let activeRetryToken = retryToken;
+      let resolvedDisplayName = displayName;
+      let resolvedLang = lang;
+      const txResult = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(challengeRef);
+        if (!snap.exists) {
+          return { ok: false, status: 400, code: "otp-not-found", error: "No active verification code found. Please request a new code." };
+        }
+        const data = snap.data();
+        if (data.completedUid) {
+          return { ok: false, status: 409, code: "already-completed", error: "This verification has already been completed. Please sign in." };
+        }
+        if (retryToken) {
+          const expectedHash = data.retryTokenHash || "";
+          const providedHash = hashTokenValue(secret, "register-retry", `${emailNormalized}:${retryToken}`);
+          if (!expectedHash || !data.retryExpiresAtMs || nowMs > data.retryExpiresAtMs || !timingSafeHexEqual(expectedHash, providedHash)) {
+            return {
+              ok: false,
+              status: 400,
+              code: "invalid-retry-token",
+              error: "Verification retry session expired. Please request a new verification code."
+            };
+          }
+          resolvedDisplayName = resolvedDisplayName || data.pendingDisplayName || emailNormalized.split("@")[0];
+          resolvedLang = data.pendingLanguage === "si" ? "si" : lang;
+          return { ok: true };
+        }
+        if (data.consumed) {
+          return { ok: false, status: 400, code: "otp-already-used", error: "This verification code has already been used. Please request a new code." };
+        }
+        if (nowMs > data.expiresAtMs) {
+          return { ok: false, status: 400, code: "otp-expired", error: "Verification code has expired. Please request a new code." };
+        }
+        if ((data.attempts || 0) >= (data.maxAttempts || OTP_MAX_ATTEMPTS)) {
+          return { ok: false, status: 429, code: "otp-locked", error: "Too many incorrect attempts. Please request a new verification code." };
+        }
+        const candidateHash = hashOtpValue(secret, "register", emailNormalized, otp);
+        if (!timingSafeHexEqual(data.otpHash, candidateHash)) {
+          const nextAttempts = (data.attempts || 0) + 1;
+          const locked = nextAttempts >= (data.maxAttempts || OTP_MAX_ATTEMPTS);
+          tx.update(challengeRef, {
+            attempts: nextAttempts,
+            consumed: locked,
+            consumedAtMs: locked ? nowMs : null
+          });
+          return {
+            ok: false,
+            status: 400,
+            code: locked ? "otp-locked" : "invalid-otp",
+            error: locked ? "Too many incorrect attempts. Please request a new verification code." : `Incorrect verification code. ${Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)} attempts remaining.`,
+            remainingAttempts: Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)
+          };
+        }
+        activeRetryToken = generateOpaqueToken();
+        const retryHash = hashTokenValue(secret, "register-retry", `${emailNormalized}:${activeRetryToken}`);
+        resolvedDisplayName = resolvedDisplayName || data.pendingDisplayName || emailNormalized.split("@")[0];
+        resolvedLang = data.pendingLanguage === "si" ? "si" : lang;
+        tx.update(challengeRef, {
+          consumed: true,
+          consumedAtMs: nowMs,
+          retryTokenHash: retryHash,
+          retryExpiresAtMs: nowMs + REG_RETRY_TOKEN_TTL_MS
+        });
+        return { ok: true };
+      });
+      if (!txResult.ok) {
+        res.status(txResult.status).json({
+          ok: false,
+          code: txResult.code,
+          error: txResult.error,
+          ..."remainingAttempts" in txResult ? { remainingAttempts: txResult.remainingAttempts } : {}
+        });
+        return;
+      }
+      let createdUid = "";
+      try {
+        const userRecord = await ctx.auth.createUser({
+          email: emailNormalized,
+          password: pwdCheck.value,
+          displayName: resolvedDisplayName || emailNormalized.split("@")[0],
+          emailVerified: true,
+          disabled: false
+        });
+        createdUid = userRecord.uid;
+      } catch (err) {
+        if (isEmailAlreadyExistsError(err)) {
+          await challengeRef.update({ retryTokenHash: null, retryExpiresAtMs: null }).catch(() => void 0);
+          res.status(409).json({
+            ok: false,
+            code: "email-already-registered",
+            error: "An account with this email already exists. Please sign in or reset your password."
+          });
+          return;
+        }
+        res.status(503).json({
+          ok: false,
+          code: "account-creation-failed",
+          retryToken: activeRetryToken,
+          error: "Your email was verified, but account creation failed temporarily. Please click Retry to finish creating your account."
+        });
+        return;
+      }
+      await ctx.auth.setCustomUserClaims(createdUid, { admin: false, superAdmin: false }).catch(() => void 0);
+      const nowIso = new Date(nowMs).toISOString();
+      await ctx.db.collection("users").doc(createdUid).set({
+        uid: createdUid,
+        email: emailNormalized,
+        displayName: resolvedDisplayName || emailNormalized.split("@")[0],
+        role: "student",
+        emailVerified: true,
+        preferredLanguage: resolvedLang,
+        disabled: false,
+        projectCount: 0,
+        learningProgress: {
+          completedLessons: [],
+          completedCourses: [],
+          completedLabs: [],
+          currentLessonId: null,
+          quizScores: {},
+          totalPoints: 0,
+          bookmarks: [],
+          notes: {},
+          streakDays: 0,
+          lastActiveDate: nowIso.slice(0, 10),
+          achievements: []
+        },
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+        lastLoginAt: FieldValue.serverTimestamp()
+      });
+      await challengeRef.update({
+        completedUid: createdUid,
+        retryTokenHash: null,
+        retryExpiresAtMs: null
+      }).catch(() => void 0);
+      await writeServerAuditLog(
+        ctx,
+        createdUid,
+        emailNormalized,
+        "USER_REGISTERED_OTP",
+        `${createdUid} (${emailNormalized})`,
+        "Account created after email OTP verification with default student role."
+      );
+      res.status(201).json({
+        ok: true,
+        uid: createdUid,
+        email: emailNormalized,
+        displayName: resolvedDisplayName || emailNormalized.split("@")[0],
+        role: "student",
+        emailVerified: true,
+        message: "Email verified and account created successfully."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to complete verification."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/password/request-otp", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    try {
+      const body = req.body || {};
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const lang = body.lang === "si" ? "si" : "en";
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: "invalid-email", error: "Please enter a valid email address." });
+        return;
+      }
+      let targetUid = null;
+      let targetName;
+      let accountExists = false;
+      try {
+        const userRecord = await ctx.auth.getUserByEmail(emailNormalized);
+        if (!userRecord.disabled) {
+          targetUid = userRecord.uid;
+          targetName = userRecord.displayName || void 0;
+          accountExists = true;
+        }
+      } catch (err) {
+        if (!isUserNotFoundError(err)) {
+          throw err;
+        }
+      }
+      const clientIp = extractClientIp(req.headers, req.ip);
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: "password_reset",
+        emailNormalized,
+        displayName: targetName,
+        lang,
+        clientIp,
+        targetUid,
+        skipEmailDelivery: !accountExists
+      });
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message: "If an active account matches that email address, a 6-digit password reset code has been sent."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to process password reset request."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/password/verify-otp", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now();
+    try {
+      const body = req.body || {};
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+      if (!isValidEmailAddress(emailNormalized) || !isValidOtpCode(otp)) {
+        res.status(400).json({ ok: false, code: "invalid-otp", error: "Enter a valid email and 6-digit verification code." });
+        return;
+      }
+      const challengeRef = ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId("password_reset", emailNormalized));
+      const resetToken = generateOpaqueToken();
+      const grantId = sha256Hex(hashTokenValue(secret, "password-reset-grant", resetToken));
+      const grantRef = ctx.db.collection(COLLECTION_RESET_GRANTS).doc(grantId);
+      const txResult = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(challengeRef);
+        if (!snap.exists) {
+          return { ok: false, status: 400, code: "invalid-otp", error: "Invalid or expired verification code." };
+        }
+        const data = snap.data();
+        if (data.consumed) {
+          return { ok: false, status: 400, code: "otp-already-used", error: "This verification code has already been used. Please request a new code." };
+        }
+        if (nowMs > data.expiresAtMs) {
+          return { ok: false, status: 400, code: "otp-expired", error: "Verification code has expired. Please request a new code." };
+        }
+        if ((data.attempts || 0) >= (data.maxAttempts || OTP_MAX_ATTEMPTS)) {
+          return { ok: false, status: 429, code: "otp-locked", error: "Too many incorrect attempts. Please request a new verification code." };
+        }
+        const candidateHash = hashOtpValue(secret, "password_reset", emailNormalized, otp);
+        if (!timingSafeHexEqual(data.otpHash, candidateHash)) {
+          const nextAttempts = (data.attempts || 0) + 1;
+          const locked = nextAttempts >= (data.maxAttempts || OTP_MAX_ATTEMPTS);
+          tx.update(challengeRef, {
+            attempts: nextAttempts,
+            consumed: locked,
+            consumedAtMs: locked ? nowMs : null
+          });
+          return {
+            ok: false,
+            status: 400,
+            code: locked ? "otp-locked" : "invalid-otp",
+            error: locked ? "Too many incorrect attempts. Please request a new verification code." : `Incorrect verification code. ${Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)} attempts remaining.`,
+            remainingAttempts: Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)
+          };
+        }
+        if (!data.targetUid) {
+          return { ok: false, status: 400, code: "invalid-otp", error: "Invalid or expired verification code." };
+        }
+        const grantRecord = {
+          emailHash: hashEmailId(emailNormalized),
+          emailNormalized,
+          uid: data.targetUid,
+          expiresAtMs: nowMs + RESET_GRANT_TTL_MS,
+          createdAtMs: nowMs,
+          used: false,
+          usedAtMs: null
+        };
+        tx.update(challengeRef, { consumed: true, consumedAtMs: nowMs });
+        tx.set(grantRef, grantRecord);
+        return { ok: true };
+      });
+      if (!txResult.ok) {
+        res.status(txResult.status).json({
+          ok: false,
+          code: txResult.code,
+          error: txResult.error,
+          ..."remainingAttempts" in txResult ? { remainingAttempts: txResult.remainingAttempts } : {}
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        resetToken,
+        expiresInSeconds: Math.floor(RESET_GRANT_TTL_MS / 1e3),
+        message: "Verification code confirmed. You may now set a new password."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to verify reset code."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/password/reset", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now();
+    try {
+      const body = req.body || {};
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const resetToken = typeof body.resetToken === "string" ? body.resetToken.trim() : "";
+      const newPassword = body.newPassword;
+      const confirmPassword = body.confirmPassword;
+      if (!isValidEmailAddress(emailNormalized) || !resetToken) {
+        res.status(400).json({ ok: false, code: "invalid-reset-grant", error: "Invalid or missing password reset authorization." });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(newPassword);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: "weak-password", error: pwdCheck.message });
+        return;
+      }
+      if (confirmPassword !== void 0 && newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, code: "password-mismatch", error: "Passwords do not match." });
+        return;
+      }
+      const grantId = sha256Hex(hashTokenValue(secret, "password-reset-grant", resetToken));
+      const grantRef = ctx.db.collection(COLLECTION_RESET_GRANTS).doc(grantId);
+      const grantTx = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(grantRef);
+        if (!snap.exists) {
+          return { ok: false, status: 400, code: "invalid-reset-grant", error: "Password reset session is invalid or has expired." };
+        }
+        const grant = snap.data();
+        if (grant.used) {
+          return { ok: false, status: 400, code: "reset-grant-used", error: "This password reset authorization has already been used." };
+        }
+        if (nowMs > grant.expiresAtMs) {
+          return { ok: false, status: 400, code: "reset-grant-expired", error: "Password reset session has expired. Please request a new code." };
+        }
+        if (grant.emailNormalized !== emailNormalized || !grant.uid) {
+          return { ok: false, status: 403, code: "email-mismatch", error: "Reset authorization does not match this email address." };
+        }
+        tx.update(grantRef, { used: true, usedAtMs: nowMs });
+        return { ok: true, uid: grant.uid };
+      });
+      if (!grantTx.ok) {
+        res.status(grantTx.status).json({
+          ok: false,
+          code: grantTx.code,
+          error: grantTx.error
+        });
+        return;
+      }
+      try {
+        await ctx.auth.updateUser(grantTx.uid, { password: pwdCheck.value });
+        if (typeof ctx.auth.revokeRefreshTokens === "function") {
+          await ctx.auth.revokeRefreshTokens(grantTx.uid).catch(() => void 0);
+        }
+      } catch (err) {
+        await grantRef.update({ used: false, usedAtMs: null }).catch(() => void 0);
+        throw err;
+      }
+      await writeServerAuditLog(
+        ctx,
+        grantTx.uid,
+        emailNormalized,
+        "PASSWORD_RESET_OTP",
+        `${grantTx.uid} (${emailNormalized})`,
+        "Password updated securely via email OTP verification and active tokens revoked."
+      );
+      res.status(200).json({
+        ok: true,
+        message: "Your password has been reset successfully. Please sign in with your new password."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to update password."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/otp/resend", async (req, res) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    try {
+      const body = req.body || {};
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const purposeRaw = String(body.purpose || "");
+      const purpose = purposeRaw === "register" || purposeRaw === "password_reset" ? purposeRaw : null;
+      const lang = body.lang === "si" ? "si" : "en";
+      const displayNameInput = String(body.displayName ?? body.fullName ?? "").trim().slice(0, 120);
+      if (!purpose || !isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: "bad-request", error: "Valid email and purpose (register|password_reset) are required." });
+        return;
+      }
+      const clientIp = extractClientIp(req.headers, req.ip);
+      if (purpose === "register") {
+        try {
+          await ctx.auth.getUserByEmail(emailNormalized);
+          res.status(409).json({
+            ok: false,
+            code: "email-already-registered",
+            error: "An account with this email already exists. Please sign in or reset your password."
+          });
+          return;
+        } catch (err) {
+          if (!isUserNotFoundError(err)) throw err;
+        }
+        const existingSnap = await ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId("register", emailNormalized)).get();
+        const storedName = existingSnap.exists ? String(existingSnap.data().pendingDisplayName || "") : "";
+        const issued2 = await issueAndDeliverOtp({
+          ctx,
+          secret,
+          purpose: "register",
+          emailNormalized,
+          displayName: displayNameInput || storedName || void 0,
+          lang,
+          clientIp
+        });
+        if (!issued2.ok) {
+          res.status(issued2.status).json({
+            ok: false,
+            code: issued2.code,
+            error: issued2.message,
+            retryAfterSeconds: issued2.retryAfterSeconds
+          });
+          return;
+        }
+        res.status(200).json({
+          ok: true,
+          expiresInSeconds: issued2.expiresInSeconds,
+          cooldownSeconds: issued2.cooldownSeconds,
+          message: "A new 6-digit verification code has been sent to your email address."
+        });
+        return;
+      }
+      let targetUid = null;
+      let targetName;
+      let accountExists = false;
+      try {
+        const userRecord = await ctx.auth.getUserByEmail(emailNormalized);
+        if (!userRecord.disabled) {
+          targetUid = userRecord.uid;
+          targetName = userRecord.displayName || void 0;
+          accountExists = true;
+        }
+      } catch (err) {
+        if (!isUserNotFoundError(err)) throw err;
+      }
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: "password_reset",
+        emailNormalized,
+        displayName: targetName,
+        lang,
+        clientIp,
+        targetUid,
+        skipEmailDelivery: !accountExists
+      });
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message: "If an active account matches that email address, a new 6-digit code has been sent."
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: "server-error",
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "Unable to resend verification code."
+        )
+      });
+    }
+  });
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found." });
   });

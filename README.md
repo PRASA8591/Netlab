@@ -328,6 +328,9 @@ npm start
 ├── api/
 │   ├── _apiAppBundle.mjs     # Pre-bundled Express ESM server for Vercel Serverless
 │   └── index.ts
+├── google-apps-script/
+│   └── Code.gs               # Secure Google Apps Script email delivery Web App
+├── GOOGLE_APPS_SCRIPT_SETUP.md
 ├── public/
 │   └── assets/aistudio/logo_fafb7d08.png
 ├── scripts/
@@ -340,6 +343,7 @@ npm start
     ├── main.tsx
     ├── components/
     │   ├── AuthModal.tsx
+    │   ├── OtpInput.tsx
     │   ├── Dashboard.tsx
     │   ├── DeviceIcon.tsx
     │   ├── Navbar.tsx
@@ -348,22 +352,32 @@ npm start
     │   ├── academy/          # AcademyHome, LessonView, LessonDiagram, QuizRunner, CertificateModal
     │   ├── admin/            # AdminDashboard, AdminContentManager
     │   ├── cctv/             # CctvStartupScreen, CctvLabWorkspace, CctvCanvas, CctvPreviewModal, CctvGuidedTaskModal
-    │   ├── modals/           # DeviceConfigModal, GuidedTaskSelectorModal, TroubleshootModal, EquipmentChecklistModal, DiagnosticReportModal, NetworkToolsModal, NetworkTemplatesModal, ShareProjectModal
+    │   ├── modals/           # DeviceConfigModal, SwitchPortManagerPanel, ProNetworkSuiteModal, ProCctvToolsModal, GuidedTaskSelectorModal, TroubleshootModal, EquipmentChecklistModal, DiagnosticReportModal, NetworkToolsModal, NetworkTemplatesModal, ShareProjectModal
     │   └── workspace/        # TopologyCanvas, GuidedSetupPanel, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
     ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts
     ├── engine/               # ipUtils, ipAssistant, cableAssistant, switchPortEngine, advancedNetworkEngine, proToolsEngine, securityAuditEngine, guidedSetupEngine, guidedTasks/, networkTroubleshooter, cctvTroubleshooter, equipmentChecklist, routingEngine, stpEngine, simulationEngine, cctvEngine, iosCliEngine, labValidator, topologyAnalyzer
     ├── i18n/                 # translations.ts (EN + SI)
     ├── models/               # deviceCatalog.ts, deviceFactory.ts, cctvCatalog.ts, starterTopologies.ts
-    ├── server/               # apiApp.ts, firebaseAdmin.ts
-    ├── services/             # firebase.ts, authService.ts, projectService.ts, academyService.ts, adminService.ts
+    ├── server/               # apiApp.ts, firebaseAdmin.ts, otpService.ts, emailService.ts, emailTemplates.ts
+    ├── services/             # firebase.ts, authService.ts, otpAuthService.ts, projectService.ts, academyService.ts, adminService.ts
     ├── types/                # network.ts, academy.ts, admin.ts, cctv.ts
     └── workspace/            # useWorkspaceHistory.ts
 ```
 
-## 30. Security Considerations
-- **No Plaintext Credentials**: Passwords are never saved to Firestore (`noSensitiveCredentialFields()` in `firestore.rules`).
+## 30. Security Architecture & Email OTP Authentication
+- **Server-Verified Email OTP Registration**: Public registrations **do not** create a usable Firebase Auth account until a cryptographically random 6-digit OTP (`crypto.randomInt`) delivered via Google Apps Script (`prasateksystemsolutions8591@gmail.com`) is atomically verified and consumed on the server. Accounts are created via Firebase Admin SDK with `emailVerified: true` and strict default `student` role (client-supplied roles are ignored). Transient creation failures return a short-lived single-use `retryToken` without allowing OTP replay.
+- **OTP Password Reset Flow**: Password recovery uses `/api/auth/password/request-otp` (enumeration-safe uniform HTTP 200 response), `/api/auth/password/verify-otp` (issues short-lived 10-minute reset grant bound strictly to the verified email & UID), and `/api/auth/password/reset` (updates password via Admin SDK and revokes active refresh tokens).
+- **OTP Security Guarantees**: 5-minute TTL, max 5 wrong attempts before lockout, 60-second resend cooldown, max 5 sends/email/hour (plus IP cap), prior-code invalidation on resend, HMAC-SHA256 hashing (`OTP_HASH_SECRET`) with `crypto.timingSafeEqual`, atomic Firestore transactions, zero plain OTP storage/logging/API return, and explicit `allow read, write: if false;` rules on `otpChallenges`, `otpRateLimits`, and `passwordResetGrants`.
+- **Google Apps Script Gateway**: See [`GOOGLE_APPS_SCRIPT_SETUP.md`](GOOGLE_APPS_SCRIPT_SETUP.md) and [`google-apps-script/Code.gs`](google-apps-script/Code.gs). Authenticated server-to-server via `GOOGLE_APPS_SCRIPT_SHARED_SECRET`; Gmail password is never stored or requested.
+- **Required Server-Only Environment Variables (Vercel — NEVER prefix with `VITE_*`)**:
+  - `FIREBASE_SERVICE_ACCOUNT_JSON` — Firebase Admin SDK Service Account JSON for `netlab-7c157`.
+  - `GOOGLE_APPS_SCRIPT_URL` — Deployed `https://script.google.com/macros/s/.../exec` Web App URL.
+  - `GOOGLE_APPS_SCRIPT_SHARED_SECRET` — 32+ byte secret matching Apps Script `SHARED_SECRET` property.
+  - `OTP_HASH_SECRET` — Separate 32+ byte secret for HMAC-SHA256 OTP hashing.
+- **API Endpoints**: `POST /api/auth/register/request-otp`, `POST /api/auth/register/verify-otp`, `POST /api/auth/password/request-otp`, `POST /api/auth/password/verify-otp`, `POST /api/auth/password/reset`, `POST /api/auth/otp/resend`.
+- **No Plaintext Credentials**: Passwords are never saved to Firestore (`noSensitiveCredentialFields()` in `firestore.rules`) and never stored in `otpChallenges`.
 - **Server-Verified RBAC**: Admin access depends exclusively on server-signed Firebase Custom Claims (`admin`, `superAdmin`).
-- **Secret-Free Diagnostics**: `/api/admin/health` and client bundles never expose private keys, service account emails, or admin user emails.
+- **Secret-Free Diagnostics**: `/api/admin/health`, `/api/health`, and client bundles never expose private keys, shared secrets, OTP codes, service account emails, or admin user emails.
 - **API Key Restrictions**: Restrict Firebase Web API keys in Google Cloud Console by HTTP referrer (`localhost:*`, `https://netlab.prasatek.lk/*`).
 
 ## 31. Known Limitations

@@ -1711,7 +1711,579 @@ test('Auto Network Designer (5 presets), Health/Discovery, Wi-Fi RSSI, Security 
   assert.ok(rack.length >= 4);
 });
 
-console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+// 12. Secure Email OTP Authentication — Full 20-Case Automated Verification Suite
+import {
+  generateSixDigitOtp,
+  hashOtpValue,
+  validatePasswordStrength,
+  timingSafeHexEqual,
+  challengeDocId,
+} from '../src/server/otpService';
+import { buildOtpEmail } from '../src/server/emailTemplates';
+import { validateAppsScriptUrl } from '../src/server/emailService';
+
+async function runOtpAuthTests() {
+  const TEST_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  let fakeNow = 1766000000000;
+
+  // In-memory transactional Firestore mock
+  const store = new Map<string, Record<string, unknown>>();
+  const makeDocRef = (colName: string, docId: string) => {
+    const key = `${colName}/${docId}`;
+    return {
+      path: key,
+      id: docId,
+      async get() {
+        const val = store.get(key);
+        return { exists: val !== undefined, id: docId, data: () => (val ? structuredClone(val) : undefined) };
+      },
+      async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
+        if (opts?.merge && store.has(key)) {
+          store.set(key, { ...store.get(key)!, ...structuredClone(data) });
+        } else {
+          store.set(key, structuredClone(data));
+        }
+      },
+      async update(patch: Record<string, unknown>) {
+        if (!store.has(key)) throw new Error(`Doc not found: ${key}`);
+        store.set(key, { ...store.get(key)!, ...structuredClone(patch) });
+      },
+      async delete() {
+        store.delete(key);
+      },
+    };
+  };
+
+  const mockDb = {
+    collection(colName: string) {
+      return {
+        doc(docId: string) {
+          return makeDocRef(colName, docId);
+        },
+        async add(data: Record<string, unknown>) {
+          const id = `auto_${Math.random().toString(36).slice(2, 10)}`;
+          store.set(`${colName}/${id}`, structuredClone(data));
+          return { id };
+        },
+      };
+    },
+    async runTransaction<T>(fn: (tx: {
+      get: (ref: ReturnType<typeof makeDocRef>) => ReturnType<ReturnType<typeof makeDocRef>['get']>;
+      set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => void;
+      update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => void;
+    }) => Promise<T>): Promise<T> {
+      const pendingOps: Array<() => void> = [];
+      const tx = {
+        get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+        set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+          pendingOps.push(() => {
+            store.set(ref.path, structuredClone(data));
+          });
+        },
+        update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+          pendingOps.push(() => {
+            if (!store.has(ref.path)) throw new Error(`Doc not found: ${ref.path}`);
+            store.set(ref.path, { ...store.get(ref.path)!, ...structuredClone(data) });
+          });
+        },
+      };
+      const result = await fn(tx);
+      for (const op of pendingOps) op();
+      return result;
+    },
+  };
+
+  // In-memory Firebase Auth mock with existing student & existing admin
+  interface MockUser {
+    uid: string;
+    email: string;
+    password: string;
+    displayName: string;
+    emailVerified: boolean;
+    disabled: boolean;
+    customClaims: Record<string, unknown>;
+    tokensRevokedCount: number;
+  }
+  const usersByEmail = new Map<string, MockUser>();
+  const usersByUid = new Map<string, MockUser>();
+  let failCreateUserOnce = false;
+  let userSeq = 1;
+
+  const seedUser = (u: MockUser) => {
+    usersByEmail.set(u.email.toLowerCase(), u);
+    usersByUid.set(u.uid, u);
+  };
+  seedUser({
+    uid: 'uid_existing_student',
+    email: 'existing.student@example.com',
+    password: 'OldPassword123',
+    displayName: 'Existing Student',
+    emailVerified: true,
+    disabled: false,
+    customClaims: { admin: false, superAdmin: false },
+    tokensRevokedCount: 0,
+  });
+  seedUser({
+    uid: 'uid_existing_admin',
+    email: 'admin@prasatek.lk',
+    password: 'AdminPassword123',
+    displayName: 'Master Admin',
+    emailVerified: true,
+    disabled: false,
+    customClaims: { admin: true, superAdmin: true },
+    tokensRevokedCount: 0,
+  });
+
+  const mockAuth = {
+    async getUserByEmail(email: string) {
+      const found = usersByEmail.get(email.toLowerCase());
+      if (!found) throw Object.assign(new Error('No user'), { code: 'auth/user-not-found' });
+      return { ...found };
+    },
+    async getUser(uid: string) {
+      const found = usersByUid.get(uid);
+      if (!found) throw Object.assign(new Error('No user'), { code: 'auth/user-not-found' });
+      return { ...found };
+    },
+    async createUser(props: { email: string; password: string; displayName: string; emailVerified?: boolean; disabled?: boolean }) {
+      if (failCreateUserOnce) {
+        failCreateUserOnce = false;
+        throw new Error('Transient auth backend error');
+      }
+      if (usersByEmail.has(props.email.toLowerCase())) {
+        throw Object.assign(new Error('Email exists'), { code: 'auth/email-already-exists' });
+      }
+      const uid = `uid_new_${userSeq++}`;
+      const record: MockUser = {
+        uid,
+        email: props.email.toLowerCase(),
+        password: props.password,
+        displayName: props.displayName,
+        emailVerified: Boolean(props.emailVerified),
+        disabled: Boolean(props.disabled),
+        customClaims: {},
+        tokensRevokedCount: 0,
+      };
+      seedUser(record);
+      return { ...record };
+    },
+    async setCustomUserClaims(uid: string, claims: Record<string, unknown>) {
+      const u = usersByUid.get(uid);
+      if (u) u.customClaims = { ...claims };
+    },
+    async updateUser(uid: string, props: { password?: string; disabled?: boolean }) {
+      const u = usersByUid.get(uid);
+      if (!u) throw Object.assign(new Error('No user'), { code: 'auth/user-not-found' });
+      if (props.password) u.password = props.password;
+      if (typeof props.disabled === 'boolean') u.disabled = props.disabled;
+      return { ...u };
+    },
+    async revokeRefreshTokens(uid: string) {
+      const u = usersByUid.get(uid);
+      if (u) u.tokensRevokedCount += 1;
+    },
+    async verifyIdToken(token: string) {
+      if (token === 'valid-student-token') {
+        return { uid: 'uid_existing_student', email: 'existing.student@example.com', admin: false, superAdmin: false };
+      }
+      if (token === 'valid-admin-token') {
+        return { uid: 'uid_existing_admin', email: 'admin@prasatek.lk', admin: true, superAdmin: true };
+      }
+      throw new Error('Invalid token');
+    },
+  };
+
+  let emailMode: 'ok' | 'unreachable' | 'gmail-fail' | 'unconfigured' = 'ok';
+  const sentEmails: Array<{ to: string; purpose: string; otp: string }> = [];
+
+  const otpApp = createApiApp({
+    getContext: () => ({
+      app: {} as never,
+      auth: mockAuth as never,
+      db: mockDb as never,
+      projectId: 'netlab-7c157',
+      credentialSource: 'inline-json',
+    }),
+    getDiagnostics: () => ({
+      configured: true,
+      credentialsConfigured: true,
+      credentialSource: 'inline-json',
+      code: 'ready',
+      message: 'ok',
+      projectId: 'netlab-7c157',
+    }),
+    getOtpSecret: () => TEST_SECRET,
+    now: () => fakeNow,
+    emailSender: async (req) => {
+      if (emailMode === 'unconfigured') {
+        return { ok: false, code: 'email-service-unconfigured', message: 'Not configured' };
+      }
+      if (emailMode === 'unreachable') {
+        return { ok: false, code: 'apps-script-unreachable', message: 'Apps Script unreachable' };
+      }
+      if (emailMode === 'gmail-fail') {
+        return { ok: false, code: 'email-delivery-failed', message: 'Gmail sending quota exceeded' };
+      }
+      sentEmails.push({ to: req.to, purpose: req.purpose, otp: req.otp });
+      return { ok: true, status: 'sent' };
+    },
+  });
+
+  const unconfOtpApp = createApiApp({
+    getContext: () => null,
+    getDiagnostics: () => ({
+      configured: false,
+      credentialsConfigured: false,
+      credentialSource: 'none',
+      code: 'missing-env',
+      message: 'Admin SDK missing',
+      projectId: 'netlab-7c157',
+    }),
+    getOtpSecret: () => TEST_SECRET,
+  });
+
+  const srv = await new Promise<import('node:http').Server>((resolve) => {
+    const s = otpApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const unconfSrv = await new Promise<import('node:http').Server>((resolve) => {
+    const s = unconfOtpApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  const unconfBase = `http://127.0.0.1:${(unconfSrv.address() as { port: number }).port}`;
+
+  const post = async (urlBase: string, route: string, body: Record<string, unknown>, ip = '203.0.113.10') => {
+    const res = await fetch(`${urlBase}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': ip },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, data };
+  };
+
+  try {
+    // Email templates, OTP hash & Apps Script SSRF guard checks
+    const regTpl = buildOtpEmail({ purpose: 'register', otp: '123456', recipientName: 'Kasun', lang: 'en' });
+    assert.equal(regTpl.subject, 'Verify Your PrasaTek NetLab Account');
+    assert.ok(regTpl.htmlBody.includes('PrasaTek NetLab') && regTpl.textBody.includes('123456'));
+    const rstTpl = buildOtpEmail({ purpose: 'password_reset', otp: '654321', lang: 'si' });
+    assert.equal(rstTpl.subject, 'Reset Your PrasaTek NetLab Password');
+    assert.ok(validateAppsScriptUrl('https://script.google.com/macros/s/abc123/exec').ok);
+    assert.equal(validateAppsScriptUrl('http://127.0.0.1/exec').ok, false);
+    assert.equal(validateAppsScriptUrl('https://evil.example.com/exec').ok, false);
+    assert.equal(validatePasswordStrength('short1').ok, false);
+    assert.equal(validatePasswordStrength('allletters').ok, false);
+    assert.equal(validatePasswordStrength('StrongPass1').ok, true);
+    const sampleOtp = generateSixDigitOtp();
+    assert.match(sampleOtp, /^\d{6}$/);
+    const h1 = hashOtpValue(TEST_SECRET, 'register', 'a@b.com', sampleOtp);
+    assert.equal(timingSafeHexEqual(h1, hashOtpValue(TEST_SECRET, 'register', 'a@b.com', sampleOtp)), true);
+
+    // 1. Successful registration (plus Student role enforcement & email normalization & no OTP leak)
+    const r1 = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Kasun Perera',
+      email: '  Kasun@Example.COM ',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      role: 'super_admin', // must be ignored!
+      lang: 'en',
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.data.ok, true);
+    assert.equal(JSON.stringify(r1.data).includes(sentEmails[0].otp), false); // never return OTP in API!
+    // Verify no usable Auth account exists before OTP verification
+    assert.equal(usersByEmail.has('kasun@example.com'), false);
+    // Verify Firestore stores ONLY hash, NEVER plain OTP or password
+    const storedRegChallenge = store.get(`otpChallenges/${challengeDocId('register', 'kasun@example.com')}`)!;
+    assert.ok(storedRegChallenge);
+    assert.equal(JSON.stringify(storedRegChallenge).includes(sentEmails[0].otp), false);
+    assert.equal(JSON.stringify(storedRegChallenge).includes('Password123'), false);
+
+    // 2. Incorrect registration OTP (decrements attempts)
+    const wrongOtp = sentEmails[0].otp === '111111' ? '222222' : '111111';
+    const rBad = await post(base, '/api/auth/register/verify-otp', {
+      email: 'kasun@example.com',
+      otp: wrongOtp,
+      displayName: 'Kasun Perera',
+      password: 'Password123',
+    });
+    assert.equal(rBad.status, 400);
+    assert.equal(rBad.data.code, 'invalid-otp');
+    assert.equal(rBad.data.remainingAttempts, 4);
+
+    // Transient Auth createUser failure returns safe retryToken & completes cleanly without duplicate account
+    failCreateUserOnce = true;
+    const rRetryFail = await post(base, '/api/auth/register/verify-otp', {
+      email: 'kasun@example.com',
+      otp: sentEmails[0].otp,
+      displayName: 'Kasun Perera',
+      password: 'Password123',
+    });
+    assert.equal(rRetryFail.status, 503);
+    assert.ok(typeof rRetryFail.data.retryToken === 'string');
+
+    // 4. Reused registration OTP rejected after consumption
+    const rReplay = await post(base, '/api/auth/register/verify-otp', {
+      email: 'kasun@example.com',
+      otp: sentEmails[0].otp,
+      displayName: 'Kasun Perera',
+      password: 'Password123',
+    });
+    assert.equal(rReplay.status, 400);
+    assert.equal(rReplay.data.code, 'otp-already-used');
+
+    // Complete registration via controlled retryToken (Case 1 + Case 18 Student role)
+    const rComplete = await post(base, '/api/auth/register/verify-otp', {
+      email: 'kasun@example.com',
+      retryToken: rRetryFail.data.retryToken,
+      displayName: 'Kasun Perera',
+      password: 'Password123',
+      role: 'super_admin', // ignored!
+    });
+    assert.equal(rComplete.status, 201);
+    assert.equal(rComplete.data.role, 'student');
+    assert.equal(rComplete.data.emailVerified, true);
+    const createdKasun = usersByEmail.get('kasun@example.com')!;
+    assert.equal(createdKasun.emailVerified, true);
+    assert.equal(createdKasun.customClaims.admin, false);
+    assert.equal(createdKasun.customClaims.superAdmin, false);
+    assert.equal(store.get(`users/${createdKasun.uid}`)?.role, 'student');
+
+    // 6 & 16. Existing email registration rejected (duplicate account prevention)
+    const rDup = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Dup User',
+      email: 'kasun@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rDup.status, 409);
+    assert.equal(rDup.data.code, 'email-already-registered');
+
+    // 3. Expired registration OTP
+    const rExpReq = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Expired User',
+      email: 'expired@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rExpReq.status, 200);
+    const expOtp = sentEmails[sentEmails.length - 1].otp;
+    fakeNow += 5 * 60 * 1000 + 1000;
+    const rExpVerify = await post(base, '/api/auth/register/verify-otp', {
+      email: 'expired@example.com',
+      otp: expOtp,
+      displayName: 'Expired User',
+      password: 'Password123',
+    });
+    assert.equal(rExpVerify.status, 400);
+    assert.equal(rExpVerify.data.code, 'otp-expired');
+
+    // 5. Registration OTP resend (enforces 60s cooldown & invalidates old OTP)
+    const rResendReq = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Resend User',
+      email: 'resend@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rResendReq.status, 200);
+    const firstResendOtp = sentEmails[sentEmails.length - 1].otp;
+    const rCooldown = await post(base, '/api/auth/otp/resend', {
+      email: 'resend@example.com',
+      purpose: 'register',
+    });
+    assert.equal(rCooldown.status, 429);
+    assert.equal(rCooldown.data.code, 'cooldown-active');
+    fakeNow += 61 * 1000;
+    const rResendOk = await post(base, '/api/auth/otp/resend', {
+      email: 'resend@example.com',
+      purpose: 'register',
+    });
+    assert.equal(rResendOk.status, 200);
+    const secondResendOtp = sentEmails[sentEmails.length - 1].otp;
+    if (firstResendOtp !== secondResendOtp) {
+      const rOldFail = await post(base, '/api/auth/register/verify-otp', {
+        email: 'resend@example.com',
+        otp: firstResendOtp,
+        displayName: 'Resend User',
+        password: 'Password123',
+      });
+      assert.equal(rOldFail.status, 400);
+    }
+
+    // 7, 8, 9, 10, 11. Password Reset OTP lifecycle + email enumeration protection
+    const rResetMissing = await post(base, '/api/auth/password/request-otp', {
+      email: 'nobody.exists@example.com',
+    });
+    assert.equal(rResetMissing.status, 200);
+
+    const rResetReq = await post(base, '/api/auth/password/request-otp', {
+      email: 'existing.student@example.com',
+    });
+    assert.equal(rResetReq.status, 200);
+    assert.equal(rResetReq.data.message, rResetMissing.data.message);
+    const resetOtp1 = sentEmails[sentEmails.length - 1].otp;
+
+    // 8. Incorrect reset OTP
+    const rResetBad = await post(base, '/api/auth/password/verify-otp', {
+      email: 'existing.student@example.com',
+      otp: resetOtp1 === '333333' ? '444444' : '333333',
+    });
+    assert.equal(rResetBad.status, 400);
+
+    // 11. Resend password reset OTP after cooldown
+    fakeNow += 61 * 1000;
+    const rResetResend = await post(base, '/api/auth/otp/resend', {
+      email: 'existing.student@example.com',
+      purpose: 'password_reset',
+    });
+    assert.equal(rResetResend.status, 200);
+    const resetOtp2 = sentEmails[sentEmails.length - 1].otp;
+
+    // 7. Verify reset OTP -> get resetToken -> cross-email blocked -> reset succeeds & revokes tokens
+    const rResetVerify = await post(base, '/api/auth/password/verify-otp', {
+      email: 'existing.student@example.com',
+      otp: resetOtp2,
+    });
+    assert.equal(rResetVerify.status, 200);
+    const resetToken = String(rResetVerify.data.resetToken);
+    assert.ok(resetToken.length >= 32);
+
+    // 10. Reused reset OTP blocked
+    const rResetReplay = await post(base, '/api/auth/password/verify-otp', {
+      email: 'existing.student@example.com',
+      otp: resetOtp2,
+    });
+    assert.equal(rResetReplay.status, 400);
+    assert.equal(rResetReplay.data.code, 'otp-already-used');
+
+    // Cross-email reset grant reuse BLOCKED
+    const rCross = await post(base, '/api/auth/password/reset', {
+      email: 'admin@prasatek.lk',
+      resetToken,
+      newPassword: 'NewStrongPassword9',
+      confirmPassword: 'NewStrongPassword9',
+    });
+    assert.equal(rCross.status, 403);
+    assert.equal(rCross.data.code, 'email-mismatch');
+
+    // Legitimate password reset succeeds & revokes refresh tokens
+    const rResetDone = await post(base, '/api/auth/password/reset', {
+      email: 'existing.student@example.com',
+      resetToken,
+      newPassword: 'NewStrongPassword9',
+      confirmPassword: 'NewStrongPassword9',
+    });
+    assert.equal(rResetDone.status, 200);
+    assert.equal(usersByUid.get('uid_existing_student')!.password, 'NewStrongPassword9');
+    assert.equal(usersByUid.get('uid_existing_student')!.tokensRevokedCount, 1);
+
+    // Reusing resetToken after completion blocked
+    const rGrantReplay = await post(base, '/api/auth/password/reset', {
+      email: 'existing.student@example.com',
+      resetToken,
+      newPassword: 'AnotherPassword9',
+      confirmPassword: 'AnotherPassword9',
+    });
+    assert.equal(rGrantReplay.status, 400);
+
+    // 9. Expired password reset OTP
+    fakeNow += 61 * 1000;
+    await post(base, '/api/auth/password/request-otp', { email: 'existing.student@example.com' });
+    const resetOtpExp = sentEmails[sentEmails.length - 1].otp;
+    fakeNow += 5 * 60 * 1000 + 2000;
+    const rResetExp = await post(base, '/api/auth/password/verify-otp', {
+      email: 'existing.student@example.com',
+      otp: resetOtpExp,
+    });
+    assert.equal(rResetExp.status, 400);
+    assert.equal(rResetExp.data.code, 'otp-expired');
+
+    // 12. Rate limiting (max 5 sends per email per hour)
+    const rlEmail = 'ratelimit@example.com';
+    fakeNow += 120 * 1000;
+    for (let i = 0; i < 5; i += 1) {
+      const okSend = await post(base, '/api/auth/password/request-otp', { email: rlEmail }, `198.51.100.${i + 1}`);
+      assert.equal(okSend.status, 200);
+      fakeNow += 61 * 1000;
+    }
+    const rSixth = await post(base, '/api/auth/password/request-otp', { email: rlEmail }, '198.51.100.99');
+    assert.equal(rSixth.status, 429);
+    assert.equal(rSixth.data.code, 'rate-limited');
+
+    // 13 & 14. Apps Script unavailable & Gmail sending failure
+    emailMode = 'unreachable';
+    const rUnreach = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Net Test',
+      email: 'netfail@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rUnreach.status, 502);
+    assert.equal(rUnreach.data.code, 'apps-script-unreachable');
+    assert.equal(store.has(`otpChallenges/${challengeDocId('register', 'netfail@example.com')}`), false);
+
+    emailMode = 'gmail-fail';
+    const rGmailFail = await post(base, '/api/auth/register/request-otp', {
+      displayName: 'Quota Test',
+      email: 'gmailfail@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rGmailFail.status, 502);
+    assert.equal(rGmailFail.data.code, 'email-delivery-failed');
+
+    // 15. Firebase Admin SDK unavailable returns clean 503
+    const rUnconf = await post(unconfBase, '/api/auth/register/request-otp', {
+      displayName: 'Test User',
+      email: 'unconf@example.com',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.equal(rUnconf.status, 503);
+    assert.equal(rUnconf.data.code, 'admin-sdk-unconfigured');
+
+    // 17. Unauthorized API access on protected admin route
+    const rNoAuth = await fetch(`${base}/api/admin/audit-logs`);
+    assert.equal(rNoAuth.status, 401);
+
+    // 19 & 20. Existing Admin & Student custom claims preserved untouched
+    const existingAdmin = usersByUid.get('uid_existing_admin')!;
+    assert.equal(existingAdmin.customClaims.superAdmin, true);
+    assert.equal(existingAdmin.customClaims.admin, true);
+    const existingStudent = usersByUid.get('uid_existing_student')!;
+    assert.equal(existingStudent.customClaims.admin, false);
+
+    // Verify firestore.rules locks down OTP collections explicitly
+    const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+    assert.match(rulesText, /match \/otpChallenges\/\{docId\}[\s\S]*?allow read, write: if false;/);
+    assert.match(rulesText, /match \/otpRateLimits\/\{docId\}[\s\S]*?allow read, write: if false;/);
+    assert.match(rulesText, /match \/passwordResetGrants\/\{docId\}[\s\S]*?allow read, write: if false;/);
+
+    // Verify Google Apps Script file & setup docs exist without secrets
+    const gsCode = fs.readFileSync(path.resolve('google-apps-script/Code.gs'), 'utf8');
+    assert.match(gsCode, /PropertiesService\.getScriptProperties\(\)\.getProperty\('SHARED_SECRET'\)/);
+    assert.match(gsCode, /GmailApp\.sendEmail/);
+    const gsDoc = fs.readFileSync(path.resolve('GOOGLE_APPS_SCRIPT_SETUP.md'), 'utf8');
+    assert.match(gsDoc, /GOOGLE_APPS_SCRIPT_SHARED_SECRET/);
+    assert.match(gsDoc, /OTP_HASH_SECRET/);
+
+    passedCount += 1;
+    console.log('PASS: Email OTP Auth end-to-end suite (all 20 registration, reset, security, rate-limit & rule cases)');
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+    await new Promise<void>((r) => unconfSrv.close(() => r()));
+  }
+}
+
+runOtpAuthTests()
+  .then(() => {
+    console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
+  })
+  .catch((err) => {
+    console.error('OTP AUTH TEST FAILED:', err);
+    process.exit(1);
+  });
 
 
 

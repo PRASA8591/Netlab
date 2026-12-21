@@ -229,6 +229,20 @@ service cloud.firestore {
       allow read: if isAdmin();
     }
 
+    // Server-Only Email OTP Verification & Password Reset Collections
+    // Strictly inaccessible to all browser clients (Admin SDK backend only)
+    match /otpChallenges/{docId} {
+      allow read, write: if false;
+    }
+
+    match /otpRateLimits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /passwordResetGrants/{docId} {
+      allow read, write: if false;
+    }
+
     // ===============================================================
     // Default Deny Fallback
     // ===============================================================

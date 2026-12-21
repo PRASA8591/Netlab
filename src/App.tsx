@@ -131,6 +131,8 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'reset'>('login');
+  const [authModalEmail, setAuthModalEmail] = useState('');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [toolsModalOpen, setToolsModalOpen] = useState(false);
   const [shareModalProject, setShareModalProject] = useState<NetLabProject | null>(null);
@@ -1225,9 +1227,15 @@ export default function App() {
 
       <AuthModal
         isOpen={authModalOpen}
+        initialMode={authModalMode}
+        initialEmail={authModalEmail}
         allowRegistrations={systemSettings.allowNewRegistrations}
         lang={lang}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthModalMode('login');
+          setAuthModalEmail('');
+        }}
         onSuccess={async (signedInUser, profile, claims) => {
           setAuthClaims(claims);
           await hydrateAccountData(signedInUser, profile, claims, true);
@@ -1251,6 +1259,11 @@ export default function App() {
         guestCount={guestProjects.length}
         onChangeLang={handleChangeLanguage}
         onClose={() => setProfileModalOpen(false)}
+        onOpenPasswordReset={(userEmail) => {
+          setAuthModalMode('reset');
+          setAuthModalEmail(userEmail);
+          setAuthModalOpen(true);
+        }}
         onUpdated={(newName, nextLang) => {
           setUserRev((r) => r + 1);
           if (userProfile) {

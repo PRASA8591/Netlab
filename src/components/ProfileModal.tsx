@@ -4,9 +4,9 @@ import { X, CheckCircle2, AlertCircle, Loader2, KeyRound } from 'lucide-react';
 import { UI_TRANSLATIONS } from '../i18n/translations';
 import {
   formatAuthError,
-  sendPasswordReset,
   updateUserDisplayName,
 } from '../services/authService';
+import { requestPasswordResetOtp } from '../services/otpAuthService';
 import type { LanguageCode, UserProfile } from '../types/academy';
 
 interface ProfileModalProps {
@@ -19,6 +19,7 @@ interface ProfileModalProps {
   onChangeLang: (lang: LanguageCode) => void;
   onClose: () => void;
   onUpdated: (displayName: string, preferredLanguage: LanguageCode) => void;
+  onOpenPasswordReset?: (email: string) => void;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
@@ -31,6 +32,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onChangeLang,
   onClose,
   onUpdated,
+  onOpenPasswordReset,
 }) => {
   const [displayName, setDisplayName] = useState(
     userProfile?.displayName || user?.displayName || ''
@@ -74,11 +76,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const handleSendReset = async () => {
     if (!user.email) return;
+    if (onOpenPasswordReset) {
+      onClose();
+      onOpenPasswordReset(user.email);
+      return;
+    }
     setMsg(null);
     setError(null);
     try {
-      await sendPasswordReset(user.email);
-      setMsg(`Password reset email sent to ${user.email}.`);
+      const { data } = await requestPasswordResetOtp({ email: user.email, lang });
+      if (!data.ok) {
+        setError(data.error || 'Could not send reset code.');
+        return;
+      }
+      setMsg(data.message || `If an account matches ${user.email}, a 6-digit reset code has been sent.`);
     } catch (err) {
       setError(formatAuthError(err, lang));
     }

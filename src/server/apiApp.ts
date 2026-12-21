@@ -10,12 +10,50 @@ import {
   type AdminSdkDiagnostics,
   type FirebaseAdminContext,
 } from './firebaseAdmin';
+import {
+  getEmailServiceDiagnostics,
+  sendOtpEmailViaAppsScript,
+  type EmailSenderFn,
+} from './emailService';
+import type { OtpEmailPurpose } from './emailTemplates';
+import {
+  COLLECTION_OTP_CHALLENGES,
+  COLLECTION_OTP_RATE_LIMITS,
+  COLLECTION_RESET_GRANTS,
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_SENDS_PER_HOUR_EMAIL,
+  OTP_MAX_SENDS_PER_HOUR_IP,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
+  REG_RETRY_TOKEN_TTL_MS,
+  RESET_GRANT_TTL_MS,
+  challengeDocId,
+  evaluateRateLimit,
+  extractClientIp,
+  generateOpaqueToken,
+  generateSixDigitOtp,
+  getConfiguredOtpHashSecret,
+  hashEmailId,
+  hashOtpValue,
+  hashTokenValue,
+  isValidEmailAddress,
+  isValidOtpCode,
+  normalizeEmailAddress,
+  rateLimitEmailDocId,
+  rateLimitIpDocId,
+  sha256Hex,
+  timingSafeHexEqual,
+  validatePasswordStrength,
+  type OtpChallengeRecord,
+  type PasswordResetGrantRecord,
+} from './otpService';
 
 export interface ApiAuthUserRecord {
   uid: string;
   email?: string;
   displayName?: string;
   disabled?: boolean;
+  emailVerified?: boolean;
   customClaims?: Record<string, unknown>;
   metadata?: {
     creationTime?: string;
@@ -27,6 +65,9 @@ export interface ApiDependencies {
   getContext: () => FirebaseAdminContext | null;
   getDiagnostics: () => AdminSdkDiagnostics;
   runtimeLabel?: string;
+  emailSender?: EmailSenderFn;
+  getOtpSecret?: () => string | null;
+  now?: () => number;
 }
 
 export interface AuthedRequest extends Request {
@@ -80,6 +121,9 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     getDiagnostics: customDeps?.getDiagnostics || getAdminSdkDiagnostics,
     runtimeLabel:
       customDeps?.runtimeLabel || (process.env.VERCEL ? 'vercel-serverless' : 'node-express'),
+    emailSender: customDeps?.emailSender || sendOtpEmailViaAppsScript,
+    getOtpSecret: customDeps?.getOtpSecret || getConfiguredOtpHashSecret,
+    now: customDeps?.now || (() => Date.now()),
   };
 
   const app = express();
@@ -154,6 +198,8 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
   // ---------- Health & Capabilities ----------
   app.get('/api/health', (_req, res) => {
     const diag = deps.getDiagnostics();
+    const emailDiag = getEmailServiceDiagnostics();
+    const otpSecretConfigured = Boolean(deps.getOtpSecret?.());
     res.json({
       ok: true,
       status: diag.configured ? 'ok' : diag.code === 'missing-env' ? 'unconfigured' : 'init-failed',
@@ -162,6 +208,9 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       adminSdkConfigured: diag.configured,
       credentialsConfigured: diag.credentialsConfigured ?? diag.configured,
       credentialSource: diag.credentialSource ?? (diag.configured ? 'inline-json' : 'none'),
+      emailOtpConfigured: Boolean(diag.configured && emailDiag.configured && otpSecretConfigured),
+      emailGatewayConfigured: emailDiag.configured,
+      otpSecretConfigured,
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
       projectId: diag.projectId || EXPECTED_FIREBASE_PROJECT_ID,
@@ -667,6 +716,941 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       }
     }
   );
+
+  // ---------- Secure Email OTP Authentication Routes ----------
+
+  function requireOtpBackend(res: Response): { ctx: FirebaseAdminContext; secret: string } | null {
+    const ctx = deps.getContext();
+    if (!ctx) {
+      const diag = deps.getDiagnostics();
+      res.status(503).json({
+        ok: false,
+        code: 'admin-sdk-unconfigured',
+        error:
+          'Server authentication service is not configured. Please ensure FIREBASE_SERVICE_ACCOUNT_JSON is set.',
+        diagnosticCode: diag.code,
+      });
+      return null;
+    }
+    const secret = deps.getOtpSecret?.() || null;
+    if (!secret) {
+      res.status(503).json({
+        ok: false,
+        code: 'otp-secret-unconfigured',
+        error:
+          'Verification code security secret is not configured on the server. Set OTP_HASH_SECRET (16+ characters).',
+      });
+      return null;
+    }
+    return { ctx, secret };
+  }
+
+  function isUserNotFoundError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const code = String((err as { code?: string }).code || '');
+    return code === 'auth/user-not-found';
+  }
+
+  function isEmailAlreadyExistsError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const code = String((err as { code?: string }).code || '');
+    return code === 'auth/email-already-exists';
+  }
+
+  async function reserveRateLimits(
+    ctx: FirebaseAdminContext,
+    emailNormalized: string,
+    clientIp: string,
+    nowMs: number
+  ): Promise<
+    | { ok: true; emailRef: FirebaseFirestore.DocumentReference; ipRef: FirebaseFirestore.DocumentReference }
+    | { ok: false; code: 'cooldown-active' | 'rate-limited'; retryAfterSeconds: number; message: string }
+  > {
+    const emailRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitEmailDocId(emailNormalized));
+    const ipRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitIpDocId(clientIp));
+
+    const result = await ctx.db.runTransaction(async (tx) => {
+      const [emailSnap, ipSnap] = await Promise.all([tx.get(emailRef), tx.get(ipRef)]);
+      const emailCheck = evaluateRateLimit(emailSnap.exists ? emailSnap.data()?.sends : [], nowMs, {
+        maxPerHour: OTP_MAX_SENDS_PER_HOUR_EMAIL,
+        cooldownMs: OTP_RESEND_COOLDOWN_MS,
+      });
+      if (!emailCheck.allowed) {
+        return emailCheck;
+      }
+      const ipCheck = evaluateRateLimit(ipSnap.exists ? ipSnap.data()?.sends : [], nowMs, {
+        maxPerHour: OTP_MAX_SENDS_PER_HOUR_IP,
+        cooldownMs: 0,
+      });
+      if (!ipCheck.allowed) {
+        return ipCheck;
+      }
+      tx.set(emailRef, { sends: emailCheck.nextSends, updatedAtMs: nowMs });
+      tx.set(ipRef, { sends: ipCheck.nextSends, updatedAtMs: nowMs });
+      return { allowed: true as const };
+    });
+
+    if (!result.allowed) {
+      return {
+        ok: false,
+        code: result.code,
+        retryAfterSeconds: result.retryAfterSeconds,
+        message: result.message,
+      };
+    }
+    return { ok: true, emailRef, ipRef };
+  }
+
+  async function rollbackEmailRateLimitTimestamp(
+    ctx: FirebaseAdminContext,
+    emailRef: FirebaseFirestore.DocumentReference,
+    timestampToRemove: number
+  ): Promise<void> {
+    try {
+      await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(emailRef);
+        if (!snap.exists) return;
+        const sends = Array.isArray(snap.data()?.sends)
+          ? (snap.data()!.sends as number[]).filter((ts) => ts !== timestampToRemove)
+          : [];
+        tx.set(emailRef, { sends, updatedAtMs: Date.now() });
+      });
+    } catch {
+      // Best-effort rollback only
+    }
+  }
+
+  async function issueAndDeliverOtp(params: {
+    ctx: FirebaseAdminContext;
+    secret: string;
+    purpose: OtpEmailPurpose;
+    emailNormalized: string;
+    displayName?: string;
+    lang: 'en' | 'si';
+    clientIp: string;
+    targetUid?: string | null;
+    skipEmailDelivery?: boolean;
+  }): Promise<
+    | { ok: true; expiresInSeconds: number; cooldownSeconds: number }
+    | { ok: false; status: number; code: string; message: string; retryAfterSeconds?: number }
+  > {
+    const nowMs = deps.now!();
+    const { ctx, secret, purpose, emailNormalized, displayName, lang, clientIp, targetUid, skipEmailDelivery } =
+      params;
+
+    const rl = await reserveRateLimits(ctx, emailNormalized, clientIp, nowMs);
+    if (!rl.ok) {
+      return {
+        ok: false,
+        status: 429,
+        code: rl.code,
+        message: rl.message,
+        retryAfterSeconds: rl.retryAfterSeconds,
+      };
+    }
+
+    if (skipEmailDelivery) {
+      // Used to prevent email enumeration on password reset when account does not exist
+      return {
+        ok: true,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        cooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
+      };
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpHash = hashOtpValue(secret, purpose, emailNormalized, otp);
+    const challengeRef = ctx.db
+      .collection(COLLECTION_OTP_CHALLENGES)
+      .doc(challengeDocId(purpose, emailNormalized));
+
+    // Overwriting challenge doc immediately invalidates any prior OTP for this purpose+email
+    const record: OtpChallengeRecord = {
+      purpose,
+      emailHash: hashEmailId(emailNormalized),
+      emailNormalized,
+      otpHash,
+      expiresAtMs: nowMs + OTP_TTL_MS,
+      createdAtMs: nowMs,
+      lastSentAtMs: nowMs,
+      attempts: 0,
+      maxAttempts: OTP_MAX_ATTEMPTS,
+      consumed: false,
+      consumedAtMs: null,
+      pendingDisplayName: purpose === 'register' ? (displayName || '').trim().slice(0, 120) : '',
+      pendingLanguage: lang,
+      retryTokenHash: null,
+      retryExpiresAtMs: null,
+      completedUid: null,
+      targetUid: targetUid || null,
+    };
+
+    await challengeRef.set(record);
+
+    const sendRes = await deps.emailSender!({
+      to: emailNormalized,
+      purpose,
+      otp,
+      recipientName: displayName,
+      expiresInMinutes: Math.floor(OTP_TTL_MS / 60000),
+      lang,
+    });
+
+    if (!sendRes.ok) {
+      // Delete unusable challenge and roll back email rate-limit slot on gateway failure
+      await Promise.all([
+        challengeRef.delete().catch(() => undefined),
+        rollbackEmailRateLimitTimestamp(ctx, rl.emailRef, nowMs),
+      ]);
+      const status = sendRes.code === 'email-service-unconfigured' ? 503 : 502;
+      return {
+        ok: false,
+        status,
+        code: sendRes.code || 'email-delivery-failed',
+        message: sendRes.message || 'Failed to deliver verification email.',
+      };
+    }
+
+    return {
+      ok: true,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
+    };
+  }
+
+  // 1. POST /api/auth/register/request-otp
+  app.post('/api/auth/register/request-otp', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const fullName = String(body.displayName ?? body.fullName ?? '').trim().slice(0, 120);
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const password = body.password;
+      const confirmPassword = body.confirmPassword;
+      const lang: 'en' | 'si' = body.lang === 'si' ? 'si' : 'en';
+
+      if (!fullName || fullName.length < 2) {
+        res.status(400).json({ ok: false, code: 'invalid-name', error: 'Full name is required.' });
+        return;
+      }
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: 'invalid-email', error: 'Please enter a valid email address.' });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(password);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: 'weak-password', error: pwdCheck.message });
+        return;
+      }
+      if (confirmPassword !== undefined && password !== confirmPassword) {
+        res.status(400).json({ ok: false, code: 'password-mismatch', error: 'Passwords do not match.' });
+        return;
+      }
+
+      // Check registration toggle in system/settings if present
+      try {
+        const settingsSnap = await ctx.db.collection('system').doc('settings').get();
+        if (settingsSnap.exists && settingsSnap.data()?.allowNewRegistrations === false) {
+          res.status(403).json({
+            ok: false,
+            code: 'registrations-paused',
+            error: 'New user registrations are currently paused by the administrator.',
+          });
+          return;
+        }
+      } catch {
+        // Proceed safely if system/settings document does not exist
+      }
+
+      // Prevent duplicate accounts (do not reveal role/UID/disabled status)
+      try {
+        await ctx.auth.getUserByEmail(emailNormalized);
+        res.status(409).json({
+          ok: false,
+          code: 'email-already-registered',
+          error: 'An account with this email already exists. Please sign in or reset your password.',
+        });
+        return;
+      } catch (err) {
+        if (!isUserNotFoundError(err)) {
+          throw err;
+        }
+      }
+
+      const clientIp = extractClientIp(req.headers, req.ip);
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: 'register',
+        emailNormalized,
+        displayName: fullName,
+        lang,
+        clientIp,
+      });
+
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        email: emailNormalized,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message: 'A 6-digit verification code has been sent to your email address.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to send verification code.'
+        ),
+      });
+    }
+  });
+
+  // 2. POST /api/auth/register/verify-otp
+  app.post('/api/auth/register/verify-otp', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now!();
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+      const retryToken = typeof body.retryToken === 'string' ? body.retryToken.trim() : '';
+      const displayName = String(body.displayName ?? body.fullName ?? '').trim().slice(0, 120);
+      const password = body.password;
+      const lang: 'en' | 'si' = body.lang === 'si' ? 'si' : 'en';
+
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: 'invalid-email', error: 'Invalid email address.' });
+        return;
+      }
+      if (!retryToken && !isValidOtpCode(otp)) {
+        res.status(400).json({ ok: false, code: 'invalid-otp-format', error: 'Enter a valid 6-digit verification code.' });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(password);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: 'weak-password', error: pwdCheck.message });
+        return;
+      }
+
+      const challengeRef = ctx.db
+        .collection(COLLECTION_OTP_CHALLENGES)
+        .doc(challengeDocId('register', emailNormalized));
+
+      // Issue a single-use retryToken so transient createUser errors can be safely retried without OTP replay
+      let activeRetryToken = retryToken;
+      let resolvedDisplayName = displayName;
+      let resolvedLang: 'en' | 'si' = lang;
+
+      const txResult = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(challengeRef);
+        if (!snap.exists) {
+          return { ok: false as const, status: 400, code: 'otp-not-found', error: 'No active verification code found. Please request a new code.' };
+        }
+        const data = snap.data() as OtpChallengeRecord;
+
+        if (data.completedUid) {
+          return { ok: false as const, status: 409, code: 'already-completed', error: 'This verification has already been completed. Please sign in.' };
+        }
+
+        if (retryToken) {
+          const expectedHash = data.retryTokenHash || '';
+          const providedHash = hashTokenValue(secret, 'register-retry', `${emailNormalized}:${retryToken}`);
+          if (
+            !expectedHash ||
+            !data.retryExpiresAtMs ||
+            nowMs > data.retryExpiresAtMs ||
+            !timingSafeHexEqual(expectedHash, providedHash)
+          ) {
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'invalid-retry-token',
+              error: 'Verification retry session expired. Please request a new verification code.',
+            };
+          }
+          resolvedDisplayName = resolvedDisplayName || data.pendingDisplayName || emailNormalized.split('@')[0];
+          resolvedLang = data.pendingLanguage === 'si' ? 'si' : lang;
+          return { ok: true as const };
+        }
+
+        if (data.consumed) {
+          return { ok: false as const, status: 400, code: 'otp-already-used', error: 'This verification code has already been used. Please request a new code.' };
+        }
+        if (nowMs > data.expiresAtMs) {
+          return { ok: false as const, status: 400, code: 'otp-expired', error: 'Verification code has expired. Please request a new code.' };
+        }
+        if ((data.attempts || 0) >= (data.maxAttempts || OTP_MAX_ATTEMPTS)) {
+          return { ok: false as const, status: 429, code: 'otp-locked', error: 'Too many incorrect attempts. Please request a new verification code.' };
+        }
+
+        const candidateHash = hashOtpValue(secret, 'register', emailNormalized, otp);
+        if (!timingSafeHexEqual(data.otpHash, candidateHash)) {
+          const nextAttempts = (data.attempts || 0) + 1;
+          const locked = nextAttempts >= (data.maxAttempts || OTP_MAX_ATTEMPTS);
+          tx.update(challengeRef, {
+            attempts: nextAttempts,
+            consumed: locked,
+            consumedAtMs: locked ? nowMs : null,
+          });
+          return {
+            ok: false as const,
+            status: 400,
+            code: locked ? 'otp-locked' : 'invalid-otp',
+            error: locked
+              ? 'Too many incorrect attempts. Please request a new verification code.'
+              : `Incorrect verification code. ${Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)} attempts remaining.`,
+            remainingAttempts: Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts),
+          };
+        }
+
+        activeRetryToken = generateOpaqueToken();
+        const retryHash = hashTokenValue(secret, 'register-retry', `${emailNormalized}:${activeRetryToken}`);
+        resolvedDisplayName = resolvedDisplayName || data.pendingDisplayName || emailNormalized.split('@')[0];
+        resolvedLang = data.pendingLanguage === 'si' ? 'si' : lang;
+
+        // Atomically consume OTP and record retry token hash
+        tx.update(challengeRef, {
+          consumed: true,
+          consumedAtMs: nowMs,
+          retryTokenHash: retryHash,
+          retryExpiresAtMs: nowMs + REG_RETRY_TOKEN_TTL_MS,
+        });
+        return { ok: true as const };
+      });
+
+      if (!txResult.ok) {
+        res.status(txResult.status).json({
+          ok: false,
+          code: txResult.code,
+          error: txResult.error,
+          ...('remainingAttempts' in txResult ? { remainingAttempts: txResult.remainingAttempts } : {}),
+        });
+        return;
+      }
+
+      // Create Firebase Authentication user (strictly student role — NEVER trust client-supplied role!)
+      let createdUid = '';
+      try {
+        const userRecord = await ctx.auth.createUser({
+          email: emailNormalized,
+          password: pwdCheck.value,
+          displayName: resolvedDisplayName || emailNormalized.split('@')[0],
+          emailVerified: true,
+          disabled: false,
+        });
+        createdUid = userRecord.uid;
+      } catch (err) {
+        if (isEmailAlreadyExistsError(err)) {
+          await challengeRef.update({ retryTokenHash: null, retryExpiresAtMs: null }).catch(() => undefined);
+          res.status(409).json({
+            ok: false,
+            code: 'email-already-registered',
+            error: 'An account with this email already exists. Please sign in or reset your password.',
+          });
+          return;
+        }
+        res.status(503).json({
+          ok: false,
+          code: 'account-creation-failed',
+          retryToken: activeRetryToken,
+          error: 'Your email was verified, but account creation failed temporarily. Please click Retry to finish creating your account.',
+        });
+        return;
+      }
+
+      // Ensure strict default student custom claims (no admin/superAdmin)
+      await ctx.auth.setCustomUserClaims(createdUid, { admin: false, superAdmin: false }).catch(() => undefined);
+
+      // Create Firestore user profile (serverTimestamp + strict student role + emailVerified: true)
+      const nowIso = new Date(nowMs).toISOString();
+      await ctx.db
+        .collection('users')
+        .doc(createdUid)
+        .set({
+          uid: createdUid,
+          email: emailNormalized,
+          displayName: resolvedDisplayName || emailNormalized.split('@')[0],
+          role: 'student',
+          emailVerified: true,
+          preferredLanguage: resolvedLang,
+          disabled: false,
+          projectCount: 0,
+          learningProgress: {
+            completedLessons: [],
+            completedCourses: [],
+            completedLabs: [],
+            currentLessonId: null,
+            quizScores: {},
+            totalPoints: 0,
+            bookmarks: [],
+            notes: {},
+            streakDays: 0,
+            lastActiveDate: nowIso.slice(0, 10),
+            achievements: [],
+          },
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          lastLoginAt: FieldValue.serverTimestamp(),
+        });
+
+      await challengeRef
+        .update({
+          completedUid: createdUid,
+          retryTokenHash: null,
+          retryExpiresAtMs: null,
+        })
+        .catch(() => undefined);
+
+      await writeServerAuditLog(
+        ctx,
+        createdUid,
+        emailNormalized,
+        'USER_REGISTERED_OTP',
+        `${createdUid} (${emailNormalized})`,
+        'Account created after email OTP verification with default student role.'
+      );
+
+      res.status(201).json({
+        ok: true,
+        uid: createdUid,
+        email: emailNormalized,
+        displayName: resolvedDisplayName || emailNormalized.split('@')[0],
+        role: 'student',
+        emailVerified: true,
+        message: 'Email verified and account created successfully.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to complete verification.'
+        ),
+      });
+    }
+  });
+
+  // 3. POST /api/auth/password/request-otp
+  app.post('/api/auth/password/request-otp', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const lang: 'en' | 'si' = body.lang === 'si' ? 'si' : 'en';
+
+      if (!isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: 'invalid-email', error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      // Check account existence silently (prevent email enumeration!)
+      let targetUid: string | null = null;
+      let targetName: string | undefined;
+      let accountExists = false;
+      try {
+        const userRecord = await ctx.auth.getUserByEmail(emailNormalized);
+        if (!userRecord.disabled) {
+          targetUid = userRecord.uid;
+          targetName = userRecord.displayName || undefined;
+          accountExists = true;
+        }
+      } catch (err) {
+        if (!isUserNotFoundError(err)) {
+          throw err;
+        }
+      }
+
+      const clientIp = extractClientIp(req.headers, req.ip);
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: 'password_reset',
+        emailNormalized,
+        displayName: targetName,
+        lang,
+        clientIp,
+        targetUid,
+        skipEmailDelivery: !accountExists,
+      });
+
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds,
+        });
+        return;
+      }
+
+      // Always return uniform response regardless of whether account exists
+      res.status(200).json({
+        ok: true,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message:
+          'If an active account matches that email address, a 6-digit password reset code has been sent.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to process password reset request.'
+        ),
+      });
+    }
+  });
+
+  // 4. POST /api/auth/password/verify-otp
+  app.post('/api/auth/password/verify-otp', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now!();
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+
+      if (!isValidEmailAddress(emailNormalized) || !isValidOtpCode(otp)) {
+        res.status(400).json({ ok: false, code: 'invalid-otp', error: 'Enter a valid email and 6-digit verification code.' });
+        return;
+      }
+
+      const challengeRef = ctx.db
+        .collection(COLLECTION_OTP_CHALLENGES)
+        .doc(challengeDocId('password_reset', emailNormalized));
+
+      const resetToken = generateOpaqueToken();
+      const grantId = sha256Hex(hashTokenValue(secret, 'password-reset-grant', resetToken));
+      const grantRef = ctx.db.collection(COLLECTION_RESET_GRANTS).doc(grantId);
+
+      const txResult = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(challengeRef);
+        if (!snap.exists) {
+          return { ok: false as const, status: 400, code: 'invalid-otp', error: 'Invalid or expired verification code.' };
+        }
+        const data = snap.data() as OtpChallengeRecord;
+        if (data.consumed) {
+          return { ok: false as const, status: 400, code: 'otp-already-used', error: 'This verification code has already been used. Please request a new code.' };
+        }
+        if (nowMs > data.expiresAtMs) {
+          return { ok: false as const, status: 400, code: 'otp-expired', error: 'Verification code has expired. Please request a new code.' };
+        }
+        if ((data.attempts || 0) >= (data.maxAttempts || OTP_MAX_ATTEMPTS)) {
+          return { ok: false as const, status: 429, code: 'otp-locked', error: 'Too many incorrect attempts. Please request a new verification code.' };
+        }
+
+        const candidateHash = hashOtpValue(secret, 'password_reset', emailNormalized, otp);
+        if (!timingSafeHexEqual(data.otpHash, candidateHash)) {
+          const nextAttempts = (data.attempts || 0) + 1;
+          const locked = nextAttempts >= (data.maxAttempts || OTP_MAX_ATTEMPTS);
+          tx.update(challengeRef, {
+            attempts: nextAttempts,
+            consumed: locked,
+            consumedAtMs: locked ? nowMs : null,
+          });
+          return {
+            ok: false as const,
+            status: 400,
+            code: locked ? 'otp-locked' : 'invalid-otp',
+            error: locked
+              ? 'Too many incorrect attempts. Please request a new verification code.'
+              : `Incorrect verification code. ${Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts)} attempts remaining.`,
+            remainingAttempts: Math.max(0, (data.maxAttempts || OTP_MAX_ATTEMPTS) - nextAttempts),
+          };
+        }
+
+        if (!data.targetUid) {
+          return { ok: false as const, status: 400, code: 'invalid-otp', error: 'Invalid or expired verification code.' };
+        }
+
+        // Atomically consume OTP and create short-lived single-use password reset grant bound to email+uid
+        const grantRecord: PasswordResetGrantRecord = {
+          emailHash: hashEmailId(emailNormalized),
+          emailNormalized,
+          uid: data.targetUid,
+          expiresAtMs: nowMs + RESET_GRANT_TTL_MS,
+          createdAtMs: nowMs,
+          used: false,
+          usedAtMs: null,
+        };
+
+        tx.update(challengeRef, { consumed: true, consumedAtMs: nowMs });
+        tx.set(grantRef, grantRecord);
+        return { ok: true as const };
+      });
+
+      if (!txResult.ok) {
+        res.status(txResult.status).json({
+          ok: false,
+          code: txResult.code,
+          error: txResult.error,
+          ...('remainingAttempts' in txResult ? { remainingAttempts: txResult.remainingAttempts } : {}),
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        resetToken,
+        expiresInSeconds: Math.floor(RESET_GRANT_TTL_MS / 1000),
+        message: 'Verification code confirmed. You may now set a new password.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to verify reset code.'
+        ),
+      });
+    }
+  });
+
+  // 5. POST /api/auth/password/reset
+  app.post('/api/auth/password/reset', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+    const nowMs = deps.now!();
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const resetToken = typeof body.resetToken === 'string' ? body.resetToken.trim() : '';
+      const newPassword = body.newPassword;
+      const confirmPassword = body.confirmPassword;
+
+      if (!isValidEmailAddress(emailNormalized) || !resetToken) {
+        res.status(400).json({ ok: false, code: 'invalid-reset-grant', error: 'Invalid or missing password reset authorization.' });
+        return;
+      }
+      const pwdCheck = validatePasswordStrength(newPassword);
+      if (!pwdCheck.ok) {
+        res.status(400).json({ ok: false, code: 'weak-password', error: pwdCheck.message });
+        return;
+      }
+      if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, code: 'password-mismatch', error: 'Passwords do not match.' });
+        return;
+      }
+
+      const grantId = sha256Hex(hashTokenValue(secret, 'password-reset-grant', resetToken));
+      const grantRef = ctx.db.collection(COLLECTION_RESET_GRANTS).doc(grantId);
+
+      const grantTx = await ctx.db.runTransaction(async (tx) => {
+        const snap = await tx.get(grantRef);
+        if (!snap.exists) {
+          return { ok: false as const, status: 400, code: 'invalid-reset-grant', error: 'Password reset session is invalid or has expired.' };
+        }
+        const grant = snap.data() as PasswordResetGrantRecord;
+        if (grant.used) {
+          return { ok: false as const, status: 400, code: 'reset-grant-used', error: 'This password reset authorization has already been used.' };
+        }
+        if (nowMs > grant.expiresAtMs) {
+          return { ok: false as const, status: 400, code: 'reset-grant-expired', error: 'Password reset session has expired. Please request a new code.' };
+        }
+        // Strictly bind reset grant to the exact email verified with the OTP
+        if (grant.emailNormalized !== emailNormalized || !grant.uid) {
+          return { ok: false as const, status: 403, code: 'email-mismatch', error: 'Reset authorization does not match this email address.' };
+        }
+        tx.update(grantRef, { used: true, usedAtMs: nowMs });
+        return { ok: true as const, uid: grant.uid };
+      });
+
+      if (!grantTx.ok) {
+        res.status(grantTx.status).json({
+          ok: false,
+          code: grantTx.code,
+          error: grantTx.error,
+        });
+        return;
+      }
+
+      try {
+        await ctx.auth.updateUser(grantTx.uid, { password: pwdCheck.value });
+        // Revoke active refresh tokens so any compromised old sessions are invalidated
+        if (typeof ctx.auth.revokeRefreshTokens === 'function') {
+          await ctx.auth.revokeRefreshTokens(grantTx.uid).catch(() => undefined);
+        }
+      } catch (err) {
+        // Restore grant only on transient update failure so user can safely retry within expiry
+        await grantRef.update({ used: false, usedAtMs: null }).catch(() => undefined);
+        throw err;
+      }
+
+      await writeServerAuditLog(
+        ctx,
+        grantTx.uid,
+        emailNormalized,
+        'PASSWORD_RESET_OTP',
+        `${grantTx.uid} (${emailNormalized})`,
+        'Password updated securely via email OTP verification and active tokens revoked.'
+      );
+
+      res.status(200).json({
+        ok: true,
+        message: 'Your password has been reset successfully. Please sign in with your new password.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to update password.'
+        ),
+      });
+    }
+  });
+
+  // 6. POST /api/auth/otp/resend
+  app.post('/api/auth/otp/resend', async (req: Request, res: Response) => {
+    const backend = requireOtpBackend(res);
+    if (!backend) return;
+    const { ctx, secret } = backend;
+
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const emailNormalized = normalizeEmailAddress(body.email);
+      const purposeRaw = String(body.purpose || '');
+      const purpose: OtpEmailPurpose | null =
+        purposeRaw === 'register' || purposeRaw === 'password_reset' ? purposeRaw : null;
+      const lang: 'en' | 'si' = body.lang === 'si' ? 'si' : 'en';
+      const displayNameInput = String(body.displayName ?? body.fullName ?? '').trim().slice(0, 120);
+
+      if (!purpose || !isValidEmailAddress(emailNormalized)) {
+        res.status(400).json({ ok: false, code: 'bad-request', error: 'Valid email and purpose (register|password_reset) are required.' });
+        return;
+      }
+
+      const clientIp = extractClientIp(req.headers, req.ip);
+
+      if (purpose === 'register') {
+        try {
+          await ctx.auth.getUserByEmail(emailNormalized);
+          res.status(409).json({
+            ok: false,
+            code: 'email-already-registered',
+            error: 'An account with this email already exists. Please sign in or reset your password.',
+          });
+          return;
+        } catch (err) {
+          if (!isUserNotFoundError(err)) throw err;
+        }
+
+        const existingSnap = await ctx.db
+          .collection(COLLECTION_OTP_CHALLENGES)
+          .doc(challengeDocId('register', emailNormalized))
+          .get();
+        const storedName = existingSnap.exists
+          ? String((existingSnap.data() as OtpChallengeRecord).pendingDisplayName || '')
+          : '';
+
+        const issued = await issueAndDeliverOtp({
+          ctx,
+          secret,
+          purpose: 'register',
+          emailNormalized,
+          displayName: displayNameInput || storedName || undefined,
+          lang,
+          clientIp,
+        });
+
+        if (!issued.ok) {
+          res.status(issued.status).json({
+            ok: false,
+            code: issued.code,
+            error: issued.message,
+            retryAfterSeconds: issued.retryAfterSeconds,
+          });
+          return;
+        }
+
+        res.status(200).json({
+          ok: true,
+          expiresInSeconds: issued.expiresInSeconds,
+          cooldownSeconds: issued.cooldownSeconds,
+          message: 'A new 6-digit verification code has been sent to your email address.',
+        });
+        return;
+      }
+
+      // password_reset resend — preserve enumeration protection
+      let targetUid: string | null = null;
+      let targetName: string | undefined;
+      let accountExists = false;
+      try {
+        const userRecord = await ctx.auth.getUserByEmail(emailNormalized);
+        if (!userRecord.disabled) {
+          targetUid = userRecord.uid;
+          targetName = userRecord.displayName || undefined;
+          accountExists = true;
+        }
+      } catch (err) {
+        if (!isUserNotFoundError(err)) throw err;
+      }
+
+      const issued = await issueAndDeliverOtp({
+        ctx,
+        secret,
+        purpose: 'password_reset',
+        emailNormalized,
+        displayName: targetName,
+        lang,
+        clientIp,
+        targetUid,
+        skipEmailDelivery: !accountExists,
+      });
+
+      if (!issued.ok) {
+        res.status(issued.status).json({
+          ok: false,
+          code: issued.code,
+          error: issued.message,
+          retryAfterSeconds: issued.retryAfterSeconds,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        expiresInSeconds: issued.expiresInSeconds,
+        cooldownSeconds: issued.cooldownSeconds,
+        message: 'If an active account matches that email address, a new 6-digit code has been sent.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'server-error',
+        error: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'Unable to resend verification code.'
+        ),
+      });
+    }
+  });
 
   // Unknown /api/* routes always return JSON 404 (never fall back to SPA HTML)
   app.use('/api', (_req, res) => {
