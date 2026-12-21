@@ -24,10 +24,16 @@ export interface PasswordVerifyOtpResponse extends OtpApiBaseResponse {
   resetToken?: string;
 }
 
+const CLIENT_REQUEST_TIMEOUT_MS = 20000;
+
 async function postJson<T extends OtpApiBaseResponse>(
   path: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  timeoutMs: number = CLIENT_REQUEST_TIMEOUT_MS
 ): Promise<{ status: number; data: T }> {
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+
   let response: Response;
   try {
     response = await fetch(path, {
@@ -37,28 +43,70 @@ async function postJson<T extends OtpApiBaseResponse>(
         Accept: 'application/json',
       },
       body: JSON.stringify(body),
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
-      status: 0,
+      status: isAbort ? 504 : 0,
       data: {
         ok: false,
-        code: 'network-error',
-        error: 'Unable to reach the authentication server. Check your internet connection and try again.',
+        code: isAbort ? 'request-timeout' : 'network-error',
+        error: isAbort
+          ? 'Server request timed out. Please try again.'
+          : 'Unable to reach the authentication server. Check your internet connection and try again.',
       } as T,
     };
+  } finally {
+    globalThis.clearTimeout(timeoutId);
   }
 
-  let parsed: T;
+  let rawText = '';
   try {
-    parsed = (await response.json()) as T;
+    rawText = await response.text();
   } catch {
     return {
       status: response.status,
       data: {
         ok: false,
         code: 'invalid-response',
-        error: 'Received an unexpected response from the authentication server.',
+        error: 'Server temporarily unavailable. Please try again.',
+      } as T,
+    };
+  }
+
+  let parsed: T | null = null;
+  if (rawText.trim()) {
+    try {
+      parsed = JSON.parse(rawText) as T;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    const msg =
+      response.status === 502 || response.status === 503 || response.status === 504
+        ? 'Server temporarily unavailable. Please try again.'
+        : 'Received an unexpected response from the authentication server. Please try again.';
+    return {
+      status: response.status,
+      data: {
+        ok: false,
+        code: response.status >= 500 ? 'server-unavailable' : 'invalid-response',
+        error: msg,
+      } as T,
+    };
+  }
+
+  // Ensure non-2xx responses never look like success
+  if (!response.ok && parsed.ok !== false) {
+    return {
+      status: response.status,
+      data: {
+        ...parsed,
+        ok: false,
+        error: parsed.error || 'Request failed. Please try again.',
       } as T,
     };
   }

@@ -1720,7 +1720,11 @@ import {
   challengeDocId,
 } from '../src/server/otpService';
 import { buildOtpEmail } from '../src/server/emailTemplates';
-import { validateAppsScriptUrl } from '../src/server/emailService';
+import {
+  buildAppsScriptPayload,
+  parseAppsScriptResponse,
+  validateAppsScriptUrl,
+} from '../src/server/emailService';
 
 async function runOtpAuthTests() {
   const TEST_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -1970,8 +1974,36 @@ async function runOtpAuthTests() {
     const rstTpl = buildOtpEmail({ purpose: 'password_reset', otp: '654321', lang: 'si' });
     assert.equal(rstTpl.subject, 'Reset Your PrasaTek NetLab Password');
     assert.ok(validateAppsScriptUrl('https://script.google.com/macros/s/abc123/exec').ok);
+    assert.equal(validateAppsScriptUrl('https://script.google.com/macros/s/abc123/dev').ok, false);
+    assert.equal(validateAppsScriptUrl('https://script.google.com/macros/s/abc123').ok, false);
     assert.equal(validateAppsScriptUrl('http://127.0.0.1/exec').ok, false);
     assert.equal(validateAppsScriptUrl('https://evil.example.com/exec').ok, false);
+
+    // Exact Apps Script payload contract (`secret`, `to`, `subject`, `htmlBody`, `textBody`)
+    const gsPayload = buildAppsScriptPayload({
+      secret: 'test-shared-secret-value',
+      to: 'kasun@example.com',
+      purpose: 'register',
+      subject: regTpl.subject,
+      htmlBody: regTpl.htmlBody,
+      textBody: regTpl.textBody,
+    });
+    assert.equal(gsPayload.secret, 'test-shared-secret-value');
+    assert.equal('sharedSecret' in gsPayload, false);
+    assert.equal(gsPayload.to, 'kasun@example.com');
+    assert.equal(gsPayload.subject, 'Verify Your PrasaTek NetLab Account');
+    assert.ok(gsPayload.htmlBody.length > 50 && gsPayload.textBody.length > 50);
+
+    // Apps Script response parser checks (accepts ok/success/sent, rejects HTML/empty/error)
+    assert.equal(parseAppsScriptResponse(200, JSON.stringify({ ok: true })).ok, true);
+    assert.equal(parseAppsScriptResponse(200, JSON.stringify({ success: true })).ok, true);
+    assert.equal(parseAppsScriptResponse(200, JSON.stringify({ status: 'sent' })).ok, true);
+    assert.equal(parseAppsScriptResponse(200, JSON.stringify({ status: 'success' })).ok, true);
+    assert.equal(parseAppsScriptResponse(200, '<!DOCTYPE html><html>Sign in</html>').ok, false);
+    assert.equal(parseAppsScriptResponse(200, '{}').ok, false);
+    assert.equal(parseAppsScriptResponse(200, JSON.stringify({ ok: false, error: 'Unauthorized' })).ok, false);
+    assert.equal(parseAppsScriptResponse(500, JSON.stringify({ error: 'Boom' })).ok, false);
+
     assert.equal(validatePasswordStrength('short1').ok, false);
     assert.equal(validatePasswordStrength('allletters').ok, false);
     assert.equal(validatePasswordStrength('StrongPass1').ok, true);
@@ -1979,6 +2011,13 @@ async function runOtpAuthTests() {
     assert.match(sampleOtp, /^\d{6}$/);
     const h1 = hashOtpValue(TEST_SECRET, 'register', 'a@b.com', sampleOtp);
     assert.equal(timingSafeHexEqual(h1, hashOtpValue(TEST_SECRET, 'register', 'a@b.com', sampleOtp)), true);
+
+    // Health endpoint includes email gateway & /exec flags without exposing secrets
+    const healthRes = await fetch(`${base}/api/health`);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthRes.status, 200);
+    assert.equal(typeof healthJson.appsScriptUrlEndsWithExec, 'boolean');
+    assert.equal(typeof healthJson.appsScriptUrlValid, 'boolean');
 
     // 1. Successful registration (plus Student role enforcement & email normalization & no OTP leak)
     const r1 = await post(base, '/api/auth/register/request-otp', {
@@ -1991,6 +2030,7 @@ async function runOtpAuthTests() {
     });
     assert.equal(r1.status, 200);
     assert.equal(r1.data.ok, true);
+    assert.equal(typeof r1.data.requestId, 'string');
     assert.equal(JSON.stringify(r1.data).includes(sentEmails[0].otp), false); // never return OTP in API!
     // Verify no usable Auth account exists before OTP verification
     assert.equal(usersByEmail.has('kasun@example.com'), false);

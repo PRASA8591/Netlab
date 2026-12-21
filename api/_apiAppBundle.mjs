@@ -1,6 +1,7 @@
 // Generated from src/server/apiApp.ts via scripts/buildApiBundle.mjs — do not edit manually.
 
 // src/server/apiApp.ts
+import crypto2 from "node:crypto";
 import express from "express";
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -566,7 +567,10 @@ function validateAppsScriptUrl(rawUrl) {
   const host = parsed.hostname.toLowerCase();
   const isPrivateHost = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host === "169.254.169.254" || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
   if (isPrivateHost) {
-    return { ok: false, message: "GOOGLE_APPS_SCRIPT_URL must point to a public Google Apps Script Web App host." };
+    return {
+      ok: false,
+      message: "GOOGLE_APPS_SCRIPT_URL must point to a public Google Apps Script Web App host."
+    };
   }
   if (host !== "script.google.com" && host !== "script.googleusercontent.com") {
     return {
@@ -574,23 +578,88 @@ function validateAppsScriptUrl(rawUrl) {
       message: "GOOGLE_APPS_SCRIPT_URL must use a script.google.com Web App deployment URL."
     };
   }
-  return { ok: true, url: parsed.toString() };
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  if (cleanPath.endsWith("/dev")) {
+    return {
+      ok: false,
+      message: "GOOGLE_APPS_SCRIPT_URL ends with /dev. Use the deployed Web App URL ending with /exec."
+    };
+  }
+  if (host === "script.google.com" && !cleanPath.endsWith("/exec")) {
+    return {
+      ok: false,
+      message: "GOOGLE_APPS_SCRIPT_URL must be the deployed Web App URL ending with /exec."
+    };
+  }
+  return { ok: true, url: parsed.toString(), endsWithExec: cleanPath.endsWith("/exec") };
+}
+function buildAppsScriptPayload(params) {
+  return {
+    secret: params.secret,
+    to: params.to,
+    subject: params.subject,
+    htmlBody: params.htmlBody,
+    textBody: params.textBody,
+    purpose: params.purpose,
+    senderName: NETLAB_SENDER_NAME,
+    replyTo: NETLAB_SENDER_EMAIL
+  };
+}
+function parseAppsScriptResponse(httpStatus, rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (trimmed.startsWith("<")) {
+    return {
+      ok: false,
+      code: "email-delivery-failed",
+      httpStatus,
+      message: 'Email gateway returned HTML instead of JSON. Confirm Apps Script Web App is deployed with "Who has access: Anyone" and the URL ends with /exec.'
+    };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    parsed = null;
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const errText = typeof parsed?.error === "string" ? parsed.error : typeof parsed?.message === "string" ? parsed.message : `Email delivery gateway returned HTTP ${httpStatus}.`;
+    return {
+      ok: false,
+      code: "email-delivery-failed",
+      httpStatus,
+      message: sanitizeDiagnosticMessage(errText)
+    };
+  }
+  const confirmed = parsed !== null && (parsed.ok === true || parsed.success === true || parsed.status === "sent" || parsed.status === "success");
+  if (!confirmed) {
+    const errText = typeof parsed?.error === "string" ? parsed.error : typeof parsed?.message === "string" ? parsed.message : "Email delivery gateway did not confirm successful delivery.";
+    return {
+      ok: false,
+      code: "email-delivery-failed",
+      httpStatus,
+      message: sanitizeDiagnosticMessage(errText)
+    };
+  }
+  return { ok: true, status: "sent", httpStatus };
 }
 function getEmailServiceDiagnostics() {
   const url = process.env.GOOGLE_APPS_SCRIPT_URL?.trim() || "";
   const secret = process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET?.trim() || "";
-  const urlValid = Boolean(url && validateAppsScriptUrl(url).ok);
+  const check = validateAppsScriptUrl(url);
   return {
-    configured: Boolean(urlValid && secret),
+    configured: Boolean(check.ok && secret),
     hasUrl: Boolean(url),
     hasSharedSecret: Boolean(secret),
-    urlValid
+    urlValid: check.ok,
+    urlEndsWithExec: check.ok ? check.endsWithExec : false
   };
 }
 async function sendOtpEmailViaAppsScript(req) {
+  const rid = req.requestId || "no-rid";
   const rawUrl = process.env.GOOGLE_APPS_SCRIPT_URL?.trim() || "";
   const sharedSecret = process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET?.trim() || "";
   if (!rawUrl || !sharedSecret) {
+    console.error(`[OTP:${rid}] email-service-unconfigured (hasUrl=${Boolean(rawUrl)}, hasSecret=${Boolean(sharedSecret)})`);
     return {
       ok: false,
       code: "email-service-unconfigured",
@@ -599,6 +668,7 @@ async function sendOtpEmailViaAppsScript(req) {
   }
   const urlCheck = validateAppsScriptUrl(rawUrl);
   if (!urlCheck.ok) {
+    console.error(`[OTP:${rid}] invalid-email-endpoint: ${urlCheck.message}`);
     return {
       ok: false,
       code: "invalid-email-endpoint",
@@ -612,8 +682,17 @@ async function sendOtpEmailViaAppsScript(req) {
     expiresInMinutes: req.expiresInMinutes ?? 5,
     lang: req.lang ?? "en"
   });
+  const payload = buildAppsScriptPayload({
+    secret: sharedSecret,
+    to: req.to,
+    purpose: req.purpose,
+    subject: rendered.subject,
+    htmlBody: rendered.htmlBody,
+    textBody: rendered.textBody
+  });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15e3);
+  console.log(`[OTP:${rid}] Stage 5: Apps Script request started (purpose=${req.purpose}, endsWithExec=${urlCheck.endsWithExec})`);
   try {
     const response = await fetch(urlCheck.url, {
       method: "POST",
@@ -621,48 +700,23 @@ async function sendOtpEmailViaAppsScript(req) {
         "Content-Type": "application/json",
         Accept: "application/json"
       },
-      // Google Apps Script Web Apps return a 302 redirect to script.googleusercontent.com on POST
+      // Google Apps Script Web Apps return 302 -> script.googleusercontent.com/macros/echo
       redirect: "follow",
       signal: controller.signal,
-      body: JSON.stringify({
-        sharedSecret,
-        to: req.to,
-        purpose: req.purpose,
-        subject: rendered.subject,
-        htmlBody: rendered.htmlBody,
-        textBody: rendered.textBody,
-        senderName: NETLAB_SENDER_NAME,
-        replyTo: NETLAB_SENDER_EMAIL
-      })
+      body: JSON.stringify(payload)
     });
     const rawText = await response.text();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      parsed = null;
+    console.log(`[OTP:${rid}] Stage 6: Apps Script response received (httpStatus=${response.status}, isHtml=${rawText.trimStart().startsWith("<")}, bytes=${rawText.length})`);
+    const result = parseAppsScriptResponse(response.status, rawText);
+    if (result.ok) {
+      console.log(`[OTP:${rid}] Stage 7: Email delivery request accepted`);
+    } else {
+      console.error(`[OTP:${rid}] Stage 7 FAILED: code=${result.code}, msg=${result.message}`);
     }
-    if (!response.ok) {
-      return {
-        ok: false,
-        code: "email-delivery-failed",
-        message: sanitizeDiagnosticMessage(
-          parsed?.error || `Email delivery gateway returned HTTP ${response.status}.`
-        )
-      };
-    }
-    if (!parsed || parsed.ok !== true) {
-      return {
-        ok: false,
-        code: "email-delivery-failed",
-        message: sanitizeDiagnosticMessage(
-          parsed?.error || "Email delivery gateway did not confirm successful delivery."
-        )
-      };
-    }
-    return { ok: true, status: "sent" };
+    return result;
   } catch (err) {
     const isAbort = err instanceof Error && err.name === "AbortError";
+    console.error(`[OTP:${rid}] Stage 6 FAILED: ${isAbort ? "timeout-15s" : sanitizeDiagnosticMessage(err instanceof Error ? err.message : "fetch-error")}`);
     return {
       ok: false,
       code: "apps-script-unreachable",
@@ -907,6 +961,8 @@ function createApiApp(customDeps) {
       credentialSource: diag.credentialSource ?? (diag.configured ? "inline-json" : "none"),
       emailOtpConfigured: Boolean(diag.configured && emailDiag.configured && otpSecretConfigured),
       emailGatewayConfigured: emailDiag.configured,
+      appsScriptUrlValid: emailDiag.urlValid,
+      appsScriptUrlEndsWithExec: emailDiag.urlEndsWithExec,
       otpSecretConfigured,
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
@@ -1335,6 +1391,24 @@ function createApiApp(customDeps) {
     const code = String(err.code || "");
     return code === "auth/email-already-exists";
   }
+  function newRequestId() {
+    return crypto2.randomBytes(4).toString("hex");
+  }
+  async function withServerTimeout(promise, ms, label) {
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(`${label} timed out after ${ms}ms.`), { code: "server-timeout" }));
+          }, ms);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   async function reserveRateLimits(ctx, emailNormalized, clientIp, nowMs) {
     const emailRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitEmailDocId(emailNormalized));
     const ipRef = ctx.db.collection(COLLECTION_OTP_RATE_LIMITS).doc(rateLimitIpDocId(clientIp));
@@ -1381,9 +1455,25 @@ function createApiApp(customDeps) {
   }
   async function issueAndDeliverOtp(params) {
     const nowMs = deps.now();
-    const { ctx, secret, purpose, emailNormalized, displayName, lang, clientIp, targetUid, skipEmailDelivery } = params;
-    const rl = await reserveRateLimits(ctx, emailNormalized, clientIp, nowMs);
+    const {
+      ctx,
+      secret,
+      purpose,
+      emailNormalized,
+      displayName,
+      lang,
+      clientIp,
+      requestId,
+      targetUid,
+      skipEmailDelivery
+    } = params;
+    const rl = await withServerTimeout(
+      reserveRateLimits(ctx, emailNormalized, clientIp, nowMs),
+      8e3,
+      "Rate-limit check"
+    );
     if (!rl.ok) {
+      console.warn(`[OTP:${requestId}] Rate limit blocked (purpose=${purpose}, code=${rl.code})`);
       return {
         ok: false,
         status: 429,
@@ -1393,6 +1483,7 @@ function createApiApp(customDeps) {
       };
     }
     if (skipEmailDelivery) {
+      console.log(`[OTP:${requestId}] Skipping delivery (enumeration-safe no-op, purpose=${purpose})`);
       return {
         ok: true,
         expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
@@ -1400,6 +1491,7 @@ function createApiApp(customDeps) {
       };
     }
     const otp = generateSixDigitOtp();
+    console.log(`[OTP:${requestId}] Stage 3: OTP generated (purpose=${purpose})`);
     const otpHash = hashOtpValue(secret, purpose, emailNormalized, otp);
     const challengeRef = ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId(purpose, emailNormalized));
     const record = {
@@ -1421,21 +1513,23 @@ function createApiApp(customDeps) {
       completedUid: null,
       targetUid: targetUid || null
     };
-    await challengeRef.set(record);
+    await withServerTimeout(challengeRef.set(record), 8e3, "OTP storage write");
+    console.log(`[OTP:${requestId}] Stage 4: OTP hash stored (purpose=${purpose})`);
     const sendRes = await deps.emailSender({
       to: emailNormalized,
       purpose,
       otp,
       recipientName: displayName,
       expiresInMinutes: Math.floor(OTP_TTL_MS / 6e4),
-      lang
+      lang,
+      requestId
     });
     if (!sendRes.ok) {
       await Promise.all([
         challengeRef.delete().catch(() => void 0),
         rollbackEmailRateLimitTimestamp(ctx, rl.emailRef, nowMs)
       ]);
-      const status = sendRes.code === "email-service-unconfigured" ? 503 : 502;
+      const status = sendRes.code === "email-service-unconfigured" || sendRes.code === "invalid-email-endpoint" ? 503 : 502;
       return {
         ok: false,
         status,
@@ -1450,51 +1544,74 @@ function createApiApp(customDeps) {
     };
   }
   app.post("/api/auth/register/request-otp", async (req, res) => {
+    const requestId = newRequestId();
+    res.setHeader("X-Request-Id", requestId);
+    console.log(`[OTP:${requestId}] Stage 1: Registration OTP request received`);
     const backend = requireOtpBackend(res);
-    if (!backend) return;
+    if (!backend) {
+      console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=503, backend unconfigured)`);
+      return;
+    }
     const { ctx, secret } = backend;
     try {
-      const body = req.body || {};
+      const body = req.body && typeof req.body === "object" ? req.body : {};
       const fullName = String(body.displayName ?? body.fullName ?? "").trim().slice(0, 120);
       const emailNormalized = normalizeEmailAddress(body.email);
       const password = body.password;
       const confirmPassword = body.confirmPassword;
       const lang = body.lang === "si" ? "si" : "en";
       if (!fullName || fullName.length < 2) {
-        res.status(400).json({ ok: false, code: "invalid-name", error: "Full name is required." });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, invalid-name)`);
+        res.status(400).json({ ok: false, code: "invalid-name", error: "Full name is required.", requestId });
         return;
       }
       if (!isValidEmailAddress(emailNormalized)) {
-        res.status(400).json({ ok: false, code: "invalid-email", error: "Please enter a valid email address." });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, invalid-email)`);
+        res.status(400).json({ ok: false, code: "invalid-email", error: "Please enter a valid email address.", requestId });
         return;
       }
       const pwdCheck = validatePasswordStrength(password);
       if (!pwdCheck.ok) {
-        res.status(400).json({ ok: false, code: "weak-password", error: pwdCheck.message });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, weak-password)`);
+        res.status(400).json({ ok: false, code: "weak-password", error: pwdCheck.message, requestId });
         return;
       }
       if (confirmPassword !== void 0 && password !== confirmPassword) {
-        res.status(400).json({ ok: false, code: "password-mismatch", error: "Passwords do not match." });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, password-mismatch)`);
+        res.status(400).json({ ok: false, code: "password-mismatch", error: "Passwords do not match.", requestId });
         return;
       }
+      console.log(`[OTP:${requestId}] Stage 2: Input validation passed`);
       try {
-        const settingsSnap = await ctx.db.collection("system").doc("settings").get();
+        const settingsSnap = await withServerTimeout(
+          ctx.db.collection("system").doc("settings").get(),
+          6e3,
+          "Settings check"
+        );
         if (settingsSnap.exists && settingsSnap.data()?.allowNewRegistrations === false) {
+          console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=403, registrations-paused)`);
           res.status(403).json({
             ok: false,
             code: "registrations-paused",
-            error: "New user registrations are currently paused by the administrator."
+            error: "New user registrations are currently paused by the administrator.",
+            requestId
           });
           return;
         }
       } catch {
       }
       try {
-        await ctx.auth.getUserByEmail(emailNormalized);
+        await withServerTimeout(
+          ctx.auth.getUserByEmail(emailNormalized),
+          8e3,
+          "Auth account lookup"
+        );
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=409, email-already-registered)`);
         res.status(409).json({
           ok: false,
           code: "email-already-registered",
-          error: "An account with this email already exists. Please sign in or reset your password."
+          error: "An account with this email already exists. Please sign in or reset your password.",
+          requestId
         });
         return;
       } catch (err) {
@@ -1510,31 +1627,39 @@ function createApiApp(customDeps) {
         emailNormalized,
         displayName: fullName,
         lang,
-        clientIp
+        clientIp,
+        requestId
       });
       if (!issued.ok) {
+        console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=${issued.status}, code=${issued.code})`);
         res.status(issued.status).json({
           ok: false,
           code: issued.code,
           error: issued.message,
-          retryAfterSeconds: issued.retryAfterSeconds
+          retryAfterSeconds: issued.retryAfterSeconds,
+          requestId
         });
         return;
       }
+      console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=200, ok=true)`);
       res.status(200).json({
         ok: true,
         email: emailNormalized,
         expiresInSeconds: issued.expiresInSeconds,
         cooldownSeconds: issued.cooldownSeconds,
-        message: "A 6-digit verification code has been sent to your email address."
+        message: "A 6-digit verification code has been sent to your email address.",
+        requestId
       });
     } catch (err) {
-      res.status(500).json({
+      const isTimeout = err && typeof err === "object" && err.code === "server-timeout";
+      const status = isTimeout ? 504 : 500;
+      const safeErr = isTimeout ? "Server temporarily unavailable. Please try again." : sanitizeDiagnosticMessage(err instanceof Error ? err.message : "Unable to send verification code.");
+      console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=${status}, err=${safeErr})`);
+      res.status(status).json({
         ok: false,
-        code: "server-error",
-        error: sanitizeDiagnosticMessage(
-          err instanceof Error ? err.message : "Unable to send verification code."
-        )
+        code: isTimeout ? "server-timeout" : "server-error",
+        error: safeErr,
+        requestId
       });
     }
   });
@@ -1754,6 +1879,9 @@ function createApiApp(customDeps) {
           throw err;
         }
       }
+      const requestId = newRequestId();
+      res.setHeader("X-Request-Id", requestId);
+      console.log(`[OTP:${requestId}] Stage 1: Password reset OTP request received`);
       const clientIp = extractClientIp(req.headers, req.ip);
       const issued = await issueAndDeliverOtp({
         ctx,
@@ -1763,6 +1891,7 @@ function createApiApp(customDeps) {
         displayName: targetName,
         lang,
         clientIp,
+        requestId,
         targetUid,
         skipEmailDelivery: !accountExists
       });
@@ -1994,6 +2123,9 @@ function createApiApp(customDeps) {
         }
         const existingSnap = await ctx.db.collection(COLLECTION_OTP_CHALLENGES).doc(challengeDocId("register", emailNormalized)).get();
         const storedName = existingSnap.exists ? String(existingSnap.data().pendingDisplayName || "") : "";
+        const requestId2 = newRequestId();
+        res.setHeader("X-Request-Id", requestId2);
+        console.log(`[OTP:${requestId2}] Stage 1: Resend register OTP request received`);
         const issued2 = await issueAndDeliverOtp({
           ctx,
           secret,
@@ -2001,7 +2133,8 @@ function createApiApp(customDeps) {
           emailNormalized,
           displayName: displayNameInput || storedName || void 0,
           lang,
-          clientIp
+          clientIp,
+          requestId: requestId2
         });
         if (!issued2.ok) {
           res.status(issued2.status).json({
@@ -2033,6 +2166,9 @@ function createApiApp(customDeps) {
       } catch (err) {
         if (!isUserNotFoundError(err)) throw err;
       }
+      const requestId = newRequestId();
+      res.setHeader("X-Request-Id", requestId);
+      console.log(`[OTP:${requestId}] Stage 1: Resend password_reset OTP request received`);
       const issued = await issueAndDeliverOtp({
         ctx,
         secret,
@@ -2041,6 +2177,7 @@ function createApiApp(customDeps) {
         displayName: targetName,
         lang,
         clientIp,
+        requestId,
         targetUid,
         skipEmailDelivery: !accountExists
       });

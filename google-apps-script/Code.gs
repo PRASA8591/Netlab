@@ -140,14 +140,19 @@ function doPost(e) {
       return jsonResponse({ ok: false, code: 'invalid-json', error: 'Request body must be valid JSON.' });
     }
 
-    var providedSecret = typeof payload.sharedSecret === 'string' ? payload.sharedSecret.trim() : '';
+    var providedSecret =
+      typeof payload.secret === 'string'
+        ? payload.secret.trim()
+        : typeof payload.sharedSecret === 'string'
+        ? payload.sharedSecret.trim()
+        : '';
     if (!providedSecret || !timingSafeEqualStr(providedSecret, expectedSecret.trim())) {
       Logger.log('[WARN] Rejected unauthorized email request (secret mismatch).');
       return jsonResponse({ ok: false, code: 'unauthorized', error: 'Unauthorized request.' });
     }
 
     var to = normalizeEmail(payload.to);
-    var purpose = String(payload.purpose || '');
+    var purpose = String(payload.purpose || 'register');
     var subject = String(payload.subject || '').trim().slice(0, 160);
     var textBody = String(payload.textBody || '');
     var htmlBody = String(payload.htmlBody || '');
@@ -181,10 +186,18 @@ function doPost(e) {
       });
     }
 
-    GmailApp.sendEmail(to, subject, textBody || 'Please view this message in an HTML-capable email client.', {
+    var plainText = textBody || 'Please view this message in an HTML-capable email client.';
+    var mailOptions = {
       name: senderName,
       htmlBody: htmlBody || undefined,
-    });
+    };
+
+    try {
+      MailApp.sendEmail(to, subject, plainText, mailOptions);
+    } catch (mailErr) {
+      Logger.log('[WARN] MailApp failed, attempting GmailApp fallback: ' + (mailErr && mailErr.message ? mailErr.message : String(mailErr)));
+      GmailApp.sendEmail(to, subject, plainText, mailOptions);
+    }
 
     Logger.log('[INFO] Sent email purpose=' + purpose + ' status=sent');
     return jsonResponse({

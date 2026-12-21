@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
 import type { DecodedIdToken } from 'firebase-admin/auth';
@@ -210,6 +211,8 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       credentialSource: diag.credentialSource ?? (diag.configured ? 'inline-json' : 'none'),
       emailOtpConfigured: Boolean(diag.configured && emailDiag.configured && otpSecretConfigured),
       emailGatewayConfigured: emailDiag.configured,
+      appsScriptUrlValid: emailDiag.urlValid,
+      appsScriptUrlEndsWithExec: emailDiag.urlEndsWithExec,
       otpSecretConfigured,
       diagnosticCode: diag.code,
       diagnosticMessage: diag.message,
@@ -757,6 +760,26 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     return code === 'auth/email-already-exists';
   }
 
+  function newRequestId(): string {
+    return crypto.randomBytes(4).toString('hex');
+  }
+
+  async function withServerTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(`${label} timed out after ${ms}ms.`), { code: 'server-timeout' }));
+          }, ms);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function reserveRateLimits(
     ctx: FirebaseAdminContext,
     emailNormalized: string,
@@ -828,6 +851,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     displayName?: string;
     lang: 'en' | 'si';
     clientIp: string;
+    requestId: string;
     targetUid?: string | null;
     skipEmailDelivery?: boolean;
   }): Promise<
@@ -835,11 +859,26 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     | { ok: false; status: number; code: string; message: string; retryAfterSeconds?: number }
   > {
     const nowMs = deps.now!();
-    const { ctx, secret, purpose, emailNormalized, displayName, lang, clientIp, targetUid, skipEmailDelivery } =
-      params;
+    const {
+      ctx,
+      secret,
+      purpose,
+      emailNormalized,
+      displayName,
+      lang,
+      clientIp,
+      requestId,
+      targetUid,
+      skipEmailDelivery,
+    } = params;
 
-    const rl = await reserveRateLimits(ctx, emailNormalized, clientIp, nowMs);
+    const rl = await withServerTimeout(
+      reserveRateLimits(ctx, emailNormalized, clientIp, nowMs),
+      8000,
+      'Rate-limit check'
+    );
     if (!rl.ok) {
+      console.warn(`[OTP:${requestId}] Rate limit blocked (purpose=${purpose}, code=${rl.code})`);
       return {
         ok: false,
         status: 429,
@@ -851,6 +890,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
 
     if (skipEmailDelivery) {
       // Used to prevent email enumeration on password reset when account does not exist
+      console.log(`[OTP:${requestId}] Skipping delivery (enumeration-safe no-op, purpose=${purpose})`);
       return {
         ok: true,
         expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
@@ -859,6 +899,8 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     }
 
     const otp = generateSixDigitOtp();
+    console.log(`[OTP:${requestId}] Stage 3: OTP generated (purpose=${purpose})`);
+
     const otpHash = hashOtpValue(secret, purpose, emailNormalized, otp);
     const challengeRef = ctx.db
       .collection(COLLECTION_OTP_CHALLENGES)
@@ -885,7 +927,8 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       targetUid: targetUid || null,
     };
 
-    await challengeRef.set(record);
+    await withServerTimeout(challengeRef.set(record), 8000, 'OTP storage write');
+    console.log(`[OTP:${requestId}] Stage 4: OTP hash stored (purpose=${purpose})`);
 
     const sendRes = await deps.emailSender!({
       to: emailNormalized,
@@ -894,6 +937,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       recipientName: displayName,
       expiresInMinutes: Math.floor(OTP_TTL_MS / 60000),
       lang,
+      requestId,
     });
 
     if (!sendRes.ok) {
@@ -902,7 +946,10 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         challengeRef.delete().catch(() => undefined),
         rollbackEmailRateLimitTimestamp(ctx, rl.emailRef, nowMs),
       ]);
-      const status = sendRes.code === 'email-service-unconfigured' ? 503 : 502;
+      const status =
+        sendRes.code === 'email-service-unconfigured' || sendRes.code === 'invalid-email-endpoint'
+          ? 503
+          : 502;
       return {
         ok: false,
         status,
@@ -920,12 +967,19 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
 
   // 1. POST /api/auth/register/request-otp
   app.post('/api/auth/register/request-otp', async (req: Request, res: Response) => {
+    const requestId = newRequestId();
+    res.setHeader('X-Request-Id', requestId);
+    console.log(`[OTP:${requestId}] Stage 1: Registration OTP request received`);
+
     const backend = requireOtpBackend(res);
-    if (!backend) return;
+    if (!backend) {
+      console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=503, backend unconfigured)`);
+      return;
+    }
     const { ctx, secret } = backend;
 
     try {
-      const body = (req.body || {}) as Record<string, unknown>;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const fullName = String(body.displayName ?? body.fullName ?? '').trim().slice(0, 120);
       const emailNormalized = normalizeEmailAddress(body.email);
       const password = body.password;
@@ -933,45 +987,63 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
       const lang: 'en' | 'si' = body.lang === 'si' ? 'si' : 'en';
 
       if (!fullName || fullName.length < 2) {
-        res.status(400).json({ ok: false, code: 'invalid-name', error: 'Full name is required.' });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, invalid-name)`);
+        res.status(400).json({ ok: false, code: 'invalid-name', error: 'Full name is required.', requestId });
         return;
       }
       if (!isValidEmailAddress(emailNormalized)) {
-        res.status(400).json({ ok: false, code: 'invalid-email', error: 'Please enter a valid email address.' });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, invalid-email)`);
+        res.status(400).json({ ok: false, code: 'invalid-email', error: 'Please enter a valid email address.', requestId });
         return;
       }
       const pwdCheck = validatePasswordStrength(password);
       if (!pwdCheck.ok) {
-        res.status(400).json({ ok: false, code: 'weak-password', error: pwdCheck.message });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, weak-password)`);
+        res.status(400).json({ ok: false, code: 'weak-password', error: pwdCheck.message, requestId });
         return;
       }
       if (confirmPassword !== undefined && password !== confirmPassword) {
-        res.status(400).json({ ok: false, code: 'password-mismatch', error: 'Passwords do not match.' });
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=400, password-mismatch)`);
+        res.status(400).json({ ok: false, code: 'password-mismatch', error: 'Passwords do not match.', requestId });
         return;
       }
 
+      console.log(`[OTP:${requestId}] Stage 2: Input validation passed`);
+
       // Check registration toggle in system/settings if present
       try {
-        const settingsSnap = await ctx.db.collection('system').doc('settings').get();
+        const settingsSnap = await withServerTimeout(
+          ctx.db.collection('system').doc('settings').get(),
+          6000,
+          'Settings check'
+        );
         if (settingsSnap.exists && settingsSnap.data()?.allowNewRegistrations === false) {
+          console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=403, registrations-paused)`);
           res.status(403).json({
             ok: false,
             code: 'registrations-paused',
             error: 'New user registrations are currently paused by the administrator.',
+            requestId,
           });
           return;
         }
       } catch {
-        // Proceed safely if system/settings document does not exist
+        // Proceed safely if system/settings document does not exist or times out
       }
 
       // Prevent duplicate accounts (do not reveal role/UID/disabled status)
       try {
-        await ctx.auth.getUserByEmail(emailNormalized);
+        await withServerTimeout(
+          ctx.auth.getUserByEmail(emailNormalized),
+          8000,
+          'Auth account lookup'
+        );
+        console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=409, email-already-registered)`);
         res.status(409).json({
           ok: false,
           code: 'email-already-registered',
           error: 'An account with this email already exists. Please sign in or reset your password.',
+          requestId,
         });
         return;
       } catch (err) {
@@ -989,32 +1061,42 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         displayName: fullName,
         lang,
         clientIp,
+        requestId,
       });
 
       if (!issued.ok) {
+        console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=${issued.status}, code=${issued.code})`);
         res.status(issued.status).json({
           ok: false,
           code: issued.code,
           error: issued.message,
           retryAfterSeconds: issued.retryAfterSeconds,
+          requestId,
         });
         return;
       }
 
+      console.log(`[OTP:${requestId}] Stage 8: Final response returned (status=200, ok=true)`);
       res.status(200).json({
         ok: true,
         email: emailNormalized,
         expiresInSeconds: issued.expiresInSeconds,
         cooldownSeconds: issued.cooldownSeconds,
         message: 'A 6-digit verification code has been sent to your email address.',
+        requestId,
       });
     } catch (err) {
-      res.status(500).json({
+      const isTimeout = err && typeof err === 'object' && (err as { code?: string }).code === 'server-timeout';
+      const status = isTimeout ? 504 : 500;
+      const safeErr = isTimeout
+        ? 'Server temporarily unavailable. Please try again.'
+        : sanitizeDiagnosticMessage(err instanceof Error ? err.message : 'Unable to send verification code.');
+      console.error(`[OTP:${requestId}] Stage 8: Final response returned (status=${status}, err=${safeErr})`);
+      res.status(status).json({
         ok: false,
-        code: 'server-error',
-        error: sanitizeDiagnosticMessage(
-          err instanceof Error ? err.message : 'Unable to send verification code.'
-        ),
+        code: isTimeout ? 'server-timeout' : 'server-error',
+        error: safeErr,
+        requestId,
       });
     }
   });
@@ -1280,6 +1362,9 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         }
       }
 
+      const requestId = newRequestId();
+      res.setHeader('X-Request-Id', requestId);
+      console.log(`[OTP:${requestId}] Stage 1: Password reset OTP request received`);
       const clientIp = extractClientIp(req.headers, req.ip);
       const issued = await issueAndDeliverOtp({
         ctx,
@@ -1289,6 +1374,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         displayName: targetName,
         lang,
         clientIp,
+        requestId,
         targetUid,
         skipEmailDelivery: !accountExists,
       });
@@ -1569,6 +1655,9 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
           ? String((existingSnap.data() as OtpChallengeRecord).pendingDisplayName || '')
           : '';
 
+        const requestId = newRequestId();
+        res.setHeader('X-Request-Id', requestId);
+        console.log(`[OTP:${requestId}] Stage 1: Resend register OTP request received`);
         const issued = await issueAndDeliverOtp({
           ctx,
           secret,
@@ -1577,6 +1666,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
           displayName: displayNameInput || storedName || undefined,
           lang,
           clientIp,
+          requestId,
         });
 
         if (!issued.ok) {
@@ -1613,6 +1703,9 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         if (!isUserNotFoundError(err)) throw err;
       }
 
+      const requestId = newRequestId();
+      res.setHeader('X-Request-Id', requestId);
+      console.log(`[OTP:${requestId}] Stage 1: Resend password_reset OTP request received`);
       const issued = await issueAndDeliverOtp({
         ctx,
         secret,
@@ -1621,6 +1714,7 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
         displayName: targetName,
         lang,
         clientIp,
+        requestId,
         targetUid,
         skipEmailDelivery: !accountExists,
       });

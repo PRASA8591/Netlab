@@ -88,6 +88,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setConfirmNewPassword('');
       setExpiresSeconds(0);
       setCooldownSeconds(0);
+      setLoading(false);
+      setResending(false);
       setError(null);
       setSuccessMsg(null);
     }
@@ -117,18 +119,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setConfirmNewPassword('');
     setExpiresSeconds(0);
     setCooldownSeconds(0);
+    setLoading(false);
+    setResending(false);
     setError(null);
     setSuccessMsg(null);
   };
 
   const handlePrimaryFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
     setSuccessMsg(null);
 
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
       setError(t.emailRequired);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError(t.invalidEmail);
       return;
     }
 
@@ -492,7 +501,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           {/* Primary Login / Register / Forgot Password Email Form */}
           {step === 'form' && (
-            <form onSubmit={handlePrimaryFormSubmit} className="space-y-4">
+            <form onSubmit={handlePrimaryFormSubmit} noValidate className="space-y-4">
               {mode === 'register' && (
                 <div>
                   <label className="block text-xs font-medium text-slate-400 mb-1.5">
@@ -573,11 +582,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors"
+                aria-busy={loading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-sky-600/75 disabled:text-white disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
               >
-                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                {loading && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                 <span>
-                  {mode === 'login'
+                  {loading
+                    ? mode === 'login'
+                      ? t.signingIn
+                      : t.sendingCode
+                    : mode === 'login'
                     ? t.signInBtn
                     : mode === 'register'
                     ? t.registerBtn
@@ -631,21 +645,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 disabled={loading || (!regRetryToken && otpCode.length !== 6)}
+                aria-busy={loading}
                 onClick={() => {
+                  if (loading) return;
                   if (step === 'register-otp') {
                     void handleVerifyRegistrationOtp();
                   } else {
                     void handleVerifyResetOtp();
                   }
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors"
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-sky-600/60 disabled:text-white disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
               >
                 {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <ShieldCheck className="w-4 h-4" />
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
                 )}
-                <span>{regRetryToken ? t.retryCreateBtn : t.verifyBtn}</span>
+                <span>
+                  {loading
+                    ? t.verifyingCode
+                    : regRetryToken
+                    ? t.retryCreateBtn
+                    : t.verifyBtn}
+                </span>
               </button>
 
               <div className="flex items-center justify-between gap-2 pt-1 text-xs">
@@ -722,10 +744,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors"
+                aria-busy={loading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-sky-600/75 disabled:text-white disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
               >
-                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{t.updatePasswordBtn}</span>
+                {loading && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                <span>{loading ? t.updatingPassword : t.updatePasswordBtn}</span>
               </button>
             </form>
           )}
