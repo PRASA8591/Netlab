@@ -1746,6 +1746,80 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     }
   });
 
+  // AI Network Engineer endpoint (optional server-side Gemini grounded strictly in live simulator state)
+  app.post('/api/ai/engineer', async (req: Request, res: Response) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      const question = String(req.body?.question || '').trim().slice(0, 1500);
+      const lang = req.body?.lang === 'si' ? 'si' : 'en';
+      const snapshotSummary = String(req.body?.snapshotSummary || '').slice(0, 6000);
+
+      if (!question) {
+        res.status(400).json({ ok: false, error: 'Question is required.' });
+        return;
+      }
+
+      if (!apiKey) {
+        res.status(200).json({
+          ok: true,
+          mode: 'live-engine',
+          reply: null,
+          note: 'GEMINI_API_KEY is not configured in this environment; using live deterministic simulator diagnostics.',
+        });
+        return;
+      }
+
+      const { GoogleGenAI } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const systemInstruction =
+        lang === 'si'
+          ? 'ඔබ PrasaTek NetLab AI Network Engineer වේ. ඔබට ලබා දී ඇති REAL LIVE SIMULATOR STATE දත්ත මත පමණක් පදනම්ව සිංහල සහ තාක්ෂණික ඉංග්‍රීසි පද යොදාගෙන පැහැදිලිව පිළිතුරු දෙන්න. සැමවිටම Detected Problems, Possible Causes, සහ Recommendations වෙන වෙනම දක්වන්න. කිසිදු ව්‍යාජ ping/IP ප්‍රතිඵලයක් නිර්මාණය නොකරන්න.'
+          : 'You are PrasaTek NetLab AI Network Engineer. Base every factual claim strictly on the supplied REAL LIVE SIMULATOR STATE. Never fabricate ping results, IPs, or hardware readings that are not in the snapshot. Clearly separate: (1) Detected Problems, (2) Possible Causes, and (3) Recommendations. Be concise, practical, and beginner-friendly.';
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        input: `LIVE SIMULATOR STATE:\n${snapshotSummary || 'No active devices loaded.'}\n\nUSER QUESTION:\n${question}`,
+      });
+
+      let replyText = '';
+      const interactionRecord = interaction as unknown as {
+        outputs?: Array<{ type?: string; text?: string }>;
+        output?: Array<{ type?: string; text?: string }>;
+      };
+      const outList = Array.isArray(interactionRecord?.outputs)
+        ? interactionRecord.outputs
+        : Array.isArray(interactionRecord?.output)
+        ? interactionRecord.output
+        : [];
+      for (const out of outList) {
+        if (out && out.type === 'text' && typeof out.text === 'string') {
+          replyText += out.text;
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        mode: replyText ? 'gemini-api' : 'live-engine',
+        reply: replyText || null,
+      });
+    } catch (err) {
+      res.status(200).json({
+        ok: true,
+        mode: 'live-engine',
+        reply: null,
+        note: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : 'AI service unavailable; using live simulator diagnostics.'
+        ),
+      });
+    }
+  });
+
   // Unknown /api/* routes always return JSON 404 (never fall back to SPA HTML)
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });

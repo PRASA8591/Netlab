@@ -1,4 +1,5 @@
 import type { AdminRouteSection, AuthClaims } from '../types/academy';
+import type { AppView } from '../types/itWorld';
 
 const VALID_ADMIN_SECTIONS = new Set<AdminRouteSection>([
   'overview',
@@ -22,7 +23,7 @@ export const SUPER_ADMIN_ONLY_SECTIONS = new Set<AdminRouteSection>([
 ]);
 
 export function parseAppRoute(pathname: string): {
-  view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin';
+  view: AppView;
   adminSection: AdminRouteSection;
 } {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -31,15 +32,18 @@ export function parseAppRoute(pathname: string): {
     const adminSection = VALID_ADMIN_SECTIONS.has(seg) ? seg : 'overview';
     return { view: 'admin', adminSection };
   }
-  if (clean === '/academy') {
-    return { view: 'academy', adminSection: 'overview' };
-  }
-  if (clean === '/simulator') {
-    return { view: 'workspace', adminSection: 'overview' };
-  }
-  if (clean === '/cctv') {
-    return { view: 'cctv', adminSection: 'overview' };
-  }
+  if (clean === '/academy') return { view: 'academy', adminSection: 'overview' };
+  if (clean === '/simulator') return { view: 'workspace', adminSection: 'overview' };
+  if (clean === '/cctv') return { view: 'cctv', adminSection: 'overview' };
+  if (clean === '/office') return { view: 'office', adminSection: 'overview' };
+  if (clean === '/virtual-pc') return { view: 'virtual-pc', adminSection: 'overview' };
+  if (clean === '/traffic') return { view: 'traffic', adminSection: 'overview' };
+  if (clean === '/ai-engineer') return { view: 'ai-engineer', adminSection: 'overview' };
+  if (clean === '/challenges') return { view: 'challenges', adminSection: 'overview' };
+  if (clean === '/tools') return { view: 'tools', adminSection: 'overview' };
+  if (clean === '/career') return { view: 'career', adminSection: 'overview' };
+  if (clean === '/achievements') return { view: 'achievements', adminSection: 'overview' };
+  if (clean === '/cctv-control') return { view: 'cctv-control', adminSection: 'overview' };
   return { view: 'dashboard', adminSection: 'overview' };
 }
 

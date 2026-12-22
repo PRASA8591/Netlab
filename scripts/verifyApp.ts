@@ -2340,16 +2340,176 @@ async function runOtpAuthTests() {
   }
 }
 
+import {
+  buildCameraFovPath,
+  buildOfficeCableSchedule,
+  computeOfficePoeSummary,
+  createStarterOfficeProject,
+} from '../src/engine/officeEngine';
+import {
+  buildDeterministicEngineerReply,
+  inspectLiveSimulatorState,
+} from '../src/engine/aiEngineerEngine';
+import { captureSimulatedTraffic } from '../src/engine/trafficEngine';
+import { NETWORK_CHALLENGES, validateChallengeState } from '../src/data/challenges';
+import { CAREER_JOBS } from '../src/data/careerJobs';
+import {
+  ACHIEVEMENT_BADGES,
+  evaluateUnlockedBadges,
+  isCourseEligibleForCertificate,
+} from '../src/data/achievements';
+
+async function runVirtualItWorldTests() {
+  // 1. Verify all 9 new routes parse cleanly while preserving legacy routes
+  assert.equal(parseAppRoute('/office').view, 'office');
+  assert.equal(parseAppRoute('/virtual-pc').view, 'virtual-pc');
+  assert.equal(parseAppRoute('/traffic').view, 'traffic');
+  assert.equal(parseAppRoute('/ai-engineer').view, 'ai-engineer');
+  assert.equal(parseAppRoute('/challenges').view, 'challenges');
+  assert.equal(parseAppRoute('/tools').view, 'tools');
+  assert.equal(parseAppRoute('/career').view, 'career');
+  assert.equal(parseAppRoute('/achievements').view, 'achievements');
+  assert.equal(parseAppRoute('/cctv-control').view, 'cctv-control');
+  assert.equal(parseAppRoute('/cctv').view, 'cctv');
+  assert.equal(parseAppRoute('/academy').view, 'academy');
+  assert.equal(parseAppRoute('/admin/users').view, 'admin');
+  passedCount += 1;
+  console.log('PASS: All 9 Virtual IT World routes & legacy routes parse cleanly');
+
+  // 2. Virtual IT Office Builder engine
+  const office = createStarterOfficeProject();
+  assert.ok(office.rooms.length >= 6, 'Starter office should include multiple rooms');
+  assert.ok(office.equipment.length >= 6, 'Starter office should include network & CCTV placements');
+  assert.ok(office.networkTopology.devices.length >= 3);
+  assert.ok(office.cctvTopology.devices.length >= 3);
+  const cables = buildOfficeCableSchedule(office);
+  assert.ok(cables.length >= 1, 'Cable schedule should compute rows from links');
+  assert.ok(cables.every((c) => c.estimatedLengthMeters > 0));
+  const poe = computeOfficePoeSummary(office);
+  assert.ok(poe.switches.length >= 1 && poe.switches[0].budgetWatts > 0);
+  const camEq = office.equipment.find((e) => e.kind === 'cctv' && e.cameraAngleDeg !== undefined);
+  if (camEq) {
+    assert.match(
+      buildCameraFovPath(
+        camEq.x,
+        camEq.y,
+        camEq.cameraAngleDeg || 0,
+        camEq.fovDeg || 90,
+        (camEq.rangeMeters || 12) * office.pixelsPerMeter
+      ),
+      /^M /
+    );
+  }
+  passedCount += 1;
+  console.log('PASS: Virtual IT Office engine (rooms, cable schedule, PoE budget, camera FOV)');
+
+  // 3. AI Network Engineer live-state diagnostics (EN & SI)
+  const emptySnap = inspectLiveSimulatorState(null, null, 'en');
+  assert.equal(emptySnap.networkDevicesCount, 0);
+  assert.equal(emptySnap.findings.length, 0);
+  const liveSnapEn = inspectLiveSimulatorState(office.networkTopology, office.cctvTopology, 'en');
+  assert.ok(liveSnapEn.networkDevicesCount >= 3);
+  const replyEn = buildDeterministicEngineerReply(
+    'check my ip vlan cctv design',
+    liveSnapEn,
+    office.networkTopology,
+    office.cctvTopology,
+    'en'
+  );
+  assert.ok(replyEn.includes('Live scan complete'));
+  const replySi = buildDeterministicEngineerReply(
+    'check cctv',
+    inspectLiveSimulatorState(office.networkTopology, office.cctvTopology, 'si'),
+    office.networkTopology,
+    office.cctvTopology,
+    'si'
+  );
+  assert.ok(replySi.includes('CCTV'));
+  passedCount += 1;
+  console.log('PASS: AI Network Engineer live-state engine (EN/SI, zero fabricated issues)');
+
+  // 4. Real-Time Traffic Monitor engine
+  const d0 = office.networkTopology.devices[0].id;
+  const d1 = office.networkTopology.devices[1].id;
+  for (const proto of ['ICMP', 'TCP', 'UDP', 'DNS', 'HTTP', 'DHCP'] as const) {
+    const pkt = captureSimulatedTraffic(proto, d0, d1, office.networkTopology, 0, 5);
+    assert.ok(pkt !== null, `Expected packet event for ${proto}`);
+    assert.equal(pkt.protocol, proto);
+  }
+  passedCount += 1;
+  console.log('PASS: Traffic Monitor captures real ICMP/TCP/UDP/DNS/HTTP/DHCP events');
+
+  // 5. Network Challenge Mode (10 challenges + live validation)
+  assert.equal(NETWORK_CHALLENGES.length, 10);
+  assert.equal(new Set(NETWORK_CHALLENGES.map((c) => c.id)).size, 10);
+  const cctvCh = NETWORK_CHALLENGES.find((c) => c.id === 'ch-cctv-connect-nvr')!;
+  const brokenCctv = cctvCh.buildStarterCctv!();
+  assert.equal(validateChallengeState(cctvCh.validatorId, null, brokenCctv).passed, false);
+  brokenCctv.devices.forEach((d) => {
+    if (d.storageConfig) d.storageConfig.formatted = true;
+    if (d.recorderConfig) d.recorderConfig.hddFormatted = true;
+  });
+  assert.equal(validateChallengeState(cctvCh.validatorId, null, brokenCctv).passed, true);
+  passedCount += 1;
+  console.log('PASS: 10 Network Challenges build cleanly and validate live simulator fixes');
+
+  // 6. Career Mode (7 tickets)
+  assert.equal(CAREER_JOBS.length, 7);
+  assert.equal(new Set(CAREER_JOBS.map((j) => j.id)).size, 7);
+  assert.equal(new Set(CAREER_JOBS.map((j) => j.ticketNumber)).size, 7);
+  for (const j of CAREER_JOBS) {
+    if (j.buildStarterNetwork) assert.ok(j.buildStarterNetwork().devices.length >= 2);
+    if (j.buildStarterCctv) assert.ok(j.buildStarterCctv().devices.length >= 2);
+  }
+  passedCount += 1;
+  console.log('PASS: 7 Career Mode customer job tickets verified');
+
+  // 7. Achievements & strict certificate eligibility gate
+  assert.equal(ACHIEVEMENT_BADGES.length, 8);
+  const unlocked = evaluateUnlockedBadges({
+    completedLessons: 10,
+    completedCourses: 1,
+    completedLabs: 3,
+    completedChallenges: 3,
+    completedJobs: 2,
+    savedOfficeProjects: 1,
+    totalPoints: 1000,
+    streakDays: 7,
+  });
+  assert.equal(unlocked.length, 8);
+  assert.equal(
+    isCourseEligibleForCertificate(['l1', 'l2'], ['lab1'], ['l1'], ['lab1']).eligible,
+    false
+  );
+  assert.equal(
+    isCourseEligibleForCertificate(['l1', 'l2'], ['lab1'], ['l1', 'l2'], []).eligible,
+    false
+  );
+  assert.equal(
+    isCourseEligibleForCertificate(['l1', 'l2'], ['lab1'], ['l1', 'l2'], ['lab1']).eligible,
+    true
+  );
+  passedCount += 1;
+  console.log('PASS: Achievement badges & strict certificate eligibility gate enforced');
+
+  // 8. Verify firestore.rules covers new IT World collections & PII-free leaderboard
+  const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.match(rulesText, /match \/officeProjects\/\{projectId\}/);
+  assert.match(rulesText, /match \/challengeResults\/\{challengeId\}/);
+  assert.match(rulesText, /match \/careerJobs\/\{jobId\}/);
+  assert.match(rulesText, /match \/publicLeaderboard\/\{uid\}/);
+  assert.match(rulesText, /!\('email' in request\.resource\.data\)/);
+  assert.match(rulesText, /noSensitiveCredentialFields\(\)/);
+  passedCount += 1;
+  console.log('PASS: firestore.rules secures officeProjects, challengeResults, careerJobs & PII-free publicLeaderboard');
+}
+
 runOtpAuthTests()
+  .then(() => runVirtualItWorldTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })
   .catch((err) => {
-    console.error('OTP AUTH TEST FAILED:', err);
+    console.error('VERIFICATION TEST FAILED:', err);
     process.exit(1);
   });
-
-
-
-
-

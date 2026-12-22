@@ -2206,6 +2206,65 @@ function createApiApp(customDeps) {
       });
     }
   });
+  app.post("/api/ai/engineer", async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      const question = String(req.body?.question || "").trim().slice(0, 1500);
+      const lang = req.body?.lang === "si" ? "si" : "en";
+      const snapshotSummary = String(req.body?.snapshotSummary || "").slice(0, 6e3);
+      if (!question) {
+        res.status(400).json({ ok: false, error: "Question is required." });
+        return;
+      }
+      if (!apiKey) {
+        res.status(200).json({
+          ok: true,
+          mode: "live-engine",
+          reply: null,
+          note: "GEMINI_API_KEY is not configured in this environment; using live deterministic simulator diagnostics."
+        });
+        return;
+      }
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
+      const systemInstruction = lang === "si" ? "\u0D94\u0DB6 PrasaTek NetLab AI Network Engineer \u0DC0\u0DDA. \u0D94\u0DB6\u0DA7 \u0DBD\u0DB6\u0DCF \u0DAF\u0DD3 \u0D87\u0DAD\u0DD2 REAL LIVE SIMULATOR STATE \u0DAF\u0DAD\u0DCA\u0DAD \u0DB8\u0DAD \u0DB4\u0DB8\u0DAB\u0D9A\u0DCA \u0DB4\u0DAF\u0DB1\u0DB8\u0DCA\u0DC0 \u0DC3\u0DD2\u0D82\u0DC4\u0DBD \u0DC3\u0DC4 \u0DAD\u0DCF\u0D9A\u0DCA\u0DC2\u0DAB\u0DD2\u0D9A \u0D89\u0D82\u0D9C\u0DCA\u200D\u0DBB\u0DD3\u0DC3\u0DD2 \u0DB4\u0DAF \u0DBA\u0DDC\u0DAF\u0DCF\u0D9C\u0DD9\u0DB1 \u0DB4\u0DD0\u0DC4\u0DD0\u0DAF\u0DD2\u0DBD\u0DD2\u0DC0 \u0DB4\u0DD2\u0DC5\u0DD2\u0DAD\u0DD4\u0DBB\u0DD4 \u0DAF\u0DD9\u0DB1\u0DCA\u0DB1. \u0DC3\u0DD0\u0DB8\u0DC0\u0DD2\u0DA7\u0DB8 Detected Problems, Possible Causes, \u0DC3\u0DC4 Recommendations \u0DC0\u0DD9\u0DB1 \u0DC0\u0DD9\u0DB1\u0DB8 \u0DAF\u0D9A\u0DCA\u0DC0\u0DB1\u0DCA\u0DB1. \u0D9A\u0DD2\u0DC3\u0DD2\u0DAF\u0DD4 \u0DC0\u0DCA\u200D\u0DBA\u0DCF\u0DA2 ping/IP \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD\u0DBA\u0D9A\u0DCA \u0DB1\u0DD2\u0DBB\u0DCA\u0DB8\u0DCF\u0DAB\u0DBA \u0DB1\u0DDC\u0D9A\u0DBB\u0DB1\u0DCA\u0DB1." : "You are PrasaTek NetLab AI Network Engineer. Base every factual claim strictly on the supplied REAL LIVE SIMULATOR STATE. Never fabricate ping results, IPs, or hardware readings that are not in the snapshot. Clearly separate: (1) Detected Problems, (2) Possible Causes, and (3) Recommendations. Be concise, practical, and beginner-friendly.";
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        system_instruction: systemInstruction,
+        input: `LIVE SIMULATOR STATE:
+${snapshotSummary || "No active devices loaded."}
+
+USER QUESTION:
+${question}`
+      });
+      let replyText = "";
+      const interactionRecord = interaction;
+      const outList = Array.isArray(interactionRecord?.outputs) ? interactionRecord.outputs : Array.isArray(interactionRecord?.output) ? interactionRecord.output : [];
+      for (const out of outList) {
+        if (out && out.type === "text" && typeof out.text === "string") {
+          replyText += out.text;
+        }
+      }
+      res.status(200).json({
+        ok: true,
+        mode: replyText ? "gemini-api" : "live-engine",
+        reply: replyText || null
+      });
+    } catch (err) {
+      res.status(200).json({
+        ok: true,
+        mode: "live-engine",
+        reply: null,
+        note: sanitizeDiagnosticMessage(
+          err instanceof Error ? err.message : "AI service unavailable; using live simulator diagnostics."
+        )
+      });
+    }
+  });
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found." });
   });

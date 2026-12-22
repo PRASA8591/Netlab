@@ -11,8 +11,18 @@ import { LessonView } from './components/academy/LessonView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { CctvLabWorkspace } from './components/cctv/CctvLabWorkspace';
 import { CctvStartupScreen } from './components/cctv/CctvStartupScreen';
+import { AchievementsView } from './components/itworld/AchievementsView';
+import { AiNetworkEngineerView } from './components/itworld/AiNetworkEngineerView';
+import { CareerModeView } from './components/itworld/CareerModeView';
+import { CctvControlRoomView } from './components/itworld/CctvControlRoomView';
+import { ChallengeModeView } from './components/itworld/ChallengeModeView';
+import { ItToolsCenterView } from './components/itworld/ItToolsCenterView';
+import { TrafficMonitorView } from './components/itworld/TrafficMonitorView';
+import { VirtualOfficeBuilderView } from './components/itworld/VirtualOfficeBuilderView';
+import { VirtualWindowsPcView } from './components/itworld/VirtualWindowsPcView';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
+import { isCourseEligibleForCertificate } from './data/achievements';
 import {
   ACADEMY_COURSES,
   getAdjacentLessons,
@@ -20,9 +30,32 @@ import {
   mergeAcademyCatalog,
 } from './data/curriculum';
 import { validateLabTopology } from './engine/labValidator';
+import { createStarterOfficeProject } from './engine/officeEngine';
 import { CCTV_TEMPLATES } from './models/cctvCatalog';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
+import {
+  loadCloudCareerProgress,
+  loadCloudChallengeResults,
+  loadCloudOfficeProjects,
+  loadGuestCareerProgress,
+  loadGuestChallengeResults,
+  loadGuestOfficeProjects,
+  saveCloudCareerProgress,
+  saveCloudChallengeResult,
+  saveCloudOfficeProject,
+  saveGuestCareerProgress,
+  saveGuestChallengeResult,
+  saveGuestOfficeProject,
+} from './services/itWorldService';
 import type { CctvSystemMode, CctvTopologyState } from './types/cctv';
+import type {
+  AppView,
+  CareerJob,
+  CareerJobProgress,
+  ChallengeCompletionRecord,
+  NetworkChallenge,
+  VirtualOfficeProject,
+} from './types/itWorld';
 import {
   applyLessonCompletionToProgress,
   generateVerificationCode,
@@ -158,9 +191,7 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  const [currentView, setCurrentView] = useState<
-    'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin'
-  >(initialRoute.view);
+  const [currentView, setCurrentView] = useState<AppView>(initialRoute.view);
   const [adminSection, setAdminSection] = useState<AdminRouteSection>(
     initialRoute.adminSection
   );
@@ -198,6 +229,22 @@ export default function App() {
   const [activeLabReport, setActiveLabReport] = useState<LabValidationReport | null>(null);
   const [viewingCertificate, setViewingCertificate] = useState<CertificateRecord | null>(null);
 
+  // Virtual IT World state (integrated Office, Challenges, Career Mode)
+  const [officeProjects, setOfficeProjects] = useState<VirtualOfficeProject[]>(() =>
+    loadGuestOfficeProjects()
+  );
+  const [activeOfficeProject, setActiveOfficeProject] = useState<VirtualOfficeProject>(() => {
+    const saved = loadGuestOfficeProjects();
+    return saved[0] || createStarterOfficeProject();
+  });
+  const [challengeResults, setChallengeResults] = useState<
+    Record<string, ChallengeCompletionRecord>
+  >(() => loadGuestChallengeResults());
+  const [careerProgress, setCareerProgress] = useState<Record<string, CareerJobProgress>>(() =>
+    loadGuestCareerProgress()
+  );
+  const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null);
+
   const courses = useMemo(
     () =>
       mergeAcademyCatalog(
@@ -211,10 +258,7 @@ export default function App() {
 
   // Route navigation helper syncing SPA state & browser URL cleanly
   const navigateToView = useCallback(
-    (
-      view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin',
-      section?: AdminRouteSection
-    ) => {
+    (view: AppView, section?: AdminRouteSection) => {
       if (view === 'admin') {
         const requested = section || adminSection || 'overview';
         const guard = guardAdminRoute(requested, authClaims);
@@ -229,15 +273,23 @@ export default function App() {
         pushUrlPath(adminSectionToPath(guard.resolvedSection));
         return;
       }
-      if (view === 'cctv') {
-        setCurrentView('cctv');
-        pushUrlPath('/cctv');
-        return;
-      }
       setCurrentView(view);
-      if (view === 'dashboard') pushUrlPath('/');
-      if (view === 'academy') pushUrlPath('/academy');
-      if (view === 'workspace') pushUrlPath('/simulator');
+      const pathMap: Record<Exclude<AppView, 'admin'>, string> = {
+        dashboard: '/',
+        academy: '/academy',
+        workspace: '/simulator',
+        cctv: '/cctv',
+        office: '/office',
+        'virtual-pc': '/virtual-pc',
+        traffic: '/traffic',
+        'ai-engineer': '/ai-engineer',
+        challenges: '/challenges',
+        tools: '/tools',
+        career: '/career',
+        achievements: '/achievements',
+        'cctv-control': '/cctv-control',
+      };
+      pushUrlPath(pathMap[view]);
     },
     [adminSection, authClaims, user]
   );
@@ -351,20 +403,24 @@ export default function App() {
       setLoadingCloud(true);
       setCloudError(null);
       try {
-        const [profile, claims, owned, shared, quizzes, certs] = await Promise.all([
-          preloadedProfile
-            ? Promise.resolve(preloadedProfile)
-            : ensureUserProfile(firebaseUser, currentLang),
-          preloadedClaims
-            ? Promise.resolve(preloadedClaims)
-            : resolveAuthClaims(firebaseUser, forceTokenRefresh),
-          loadCloudProjects(firebaseUser.uid),
-          firebaseUser.email
-            ? loadSharedWithMeProjects(firebaseUser.email).catch(() => [])
-            : Promise.resolve([]),
-          loadCloudQuizAttempts(firebaseUser.uid, currentLang).catch(() => []),
-          loadCloudCertificates(firebaseUser.uid, currentLang).catch(() => []),
-        ]);
+        const [profile, claims, owned, shared, quizzes, certs, cOffice, cChallenges, cCareer] =
+          await Promise.all([
+            preloadedProfile
+              ? Promise.resolve(preloadedProfile)
+              : ensureUserProfile(firebaseUser, currentLang),
+            preloadedClaims
+              ? Promise.resolve(preloadedClaims)
+              : resolveAuthClaims(firebaseUser, forceTokenRefresh),
+            loadCloudProjects(firebaseUser.uid),
+            firebaseUser.email
+              ? loadSharedWithMeProjects(firebaseUser.email).catch(() => [])
+              : Promise.resolve([]),
+            loadCloudQuizAttempts(firebaseUser.uid, currentLang).catch(() => []),
+            loadCloudCertificates(firebaseUser.uid, currentLang).catch(() => []),
+            loadCloudOfficeProjects(firebaseUser.uid).catch(() => []),
+            loadCloudChallengeResults(firebaseUser.uid).catch(() => ({})),
+            loadCloudCareerProgress(firebaseUser.uid).catch(() => ({})),
+          ]);
 
         setUserProfile(profile);
         setAuthClaims(claims);
@@ -373,6 +429,10 @@ export default function App() {
         setLearningProgress(profile.learningProgress || createEmptyLearningProgress());
         setQuizAttempts(quizzes);
         setCertificates(certs);
+        setOfficeProjects(cOffice);
+        if (cOffice.length > 0) setActiveOfficeProject(cOffice[0]);
+        setChallengeResults(cChallenges);
+        setCareerProgress(cCareer);
         return claims;
       } catch (err) {
         setCloudError(formatFirestoreError(err, currentLang));
@@ -403,6 +463,11 @@ export default function App() {
         setLearningProgress(loadGuestLearningProgress());
         setQuizAttempts(loadGuestQuizResults());
         setCertificates(loadGuestCertificates());
+        const gOff = loadGuestOfficeProjects();
+        setOfficeProjects(gOff);
+        setActiveOfficeProject(gOff[0] || createStarterOfficeProject());
+        setChallengeResults(loadGuestChallengeResults());
+        setCareerProgress(loadGuestCareerProgress());
         setAuthReady(true);
       }
     });
@@ -1004,6 +1069,21 @@ export default function App() {
       return;
     }
 
+    const lessonIds = course.lessons.map((l) => l.id);
+    const labIds = course.lessons.filter((l) => Boolean(l.lab)).map((l) => l.lab!.id);
+    const check = isCourseEligibleForCertificate(
+      lessonIds,
+      labIds,
+      learningProgress.completedLessons,
+      learningProgress.completedLabs
+    );
+    if (!check.eligible) {
+      setCloudError(
+        `Complete all requirements first (${check.missingLessons} lesson(s), ${check.missingLabs} lab(s) remaining).`
+      );
+      return;
+    }
+
     const cert: CertificateRecord = {
       certId: `cert_${course.id}_${Date.now().toString(36)}`,
       uid: user?.uid || 'guest',
@@ -1031,6 +1111,170 @@ export default function App() {
     setCertificates((prev) => [cert, ...prev]);
     setViewingCertificate(cert);
   };
+
+  // ---------- Virtual IT World Handlers ----------
+
+  const handleSaveOfficeProject = async (proj: VirtualOfficeProject) => {
+    if (user) {
+      const saved = await saveCloudOfficeProject(user.uid, proj);
+      setActiveOfficeProject(saved);
+      setOfficeProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+    } else {
+      const saved = saveGuestOfficeProject(proj);
+      setActiveOfficeProject(saved);
+      setOfficeProjects(loadGuestOfficeProjects());
+    }
+  };
+
+  const handleRecordChallengeResult = async (record: ChallengeCompletionRecord) => {
+    setChallengeResults((prev) => {
+      const existing = prev[record.challengeId];
+      return {
+        ...prev,
+        [record.challengeId]: {
+          ...record,
+          completed: Boolean(existing?.completed || record.completed),
+          score: Math.max(existing?.score || 0, record.score),
+          attempts: (existing?.attempts || 0) + 1,
+        },
+      };
+    });
+    if (user) {
+      saveCloudChallengeResult(user.uid, record).catch(() => {});
+    } else {
+      saveGuestChallengeResult(record);
+    }
+  };
+
+  const handleRecordCareerProgress = async (record: CareerJobProgress) => {
+    setCareerProgress((prev) => {
+      const existing = prev[record.jobId];
+      return {
+        ...prev,
+        [record.jobId]: {
+          ...record,
+          status: existing?.status === 'completed' ? 'completed' : record.status,
+          xpEarned: Math.max(existing?.xpEarned || 0, record.xpEarned),
+        },
+      };
+    });
+    if (user) {
+      saveCloudCareerProgress(user.uid, record).catch(() => {});
+    } else {
+      saveGuestCareerProgress(record);
+    }
+  };
+
+  const handleLaunchChallenge = (challenge: NetworkChallenge) => {
+    setActiveChallengeId(challenge.id);
+    setActiveLabLesson(null);
+    setActiveLabReport(null);
+    if (challenge.mode === 'cctv' && challenge.buildStarterCctv) {
+      const proj = createNewProject(
+        `Challenge: ${challenge.title.en}`,
+        challenge.objective.en,
+        { devices: [], connections: [], groups: [] },
+        'local',
+        user?.uid,
+        user?.email || undefined,
+        'cctv',
+        challenge.buildStarterCctv()
+      );
+      proj.id = `challenge_${challenge.id}`;
+      setActiveProject(proj);
+      navigateToView('cctv');
+    } else if (challenge.buildStarterNetwork) {
+      const proj = createNewProject(
+        `Challenge: ${challenge.title.en}`,
+        challenge.objective.en,
+        challenge.buildStarterNetwork(),
+        'local',
+        user?.uid,
+        user?.email || undefined,
+        'network'
+      );
+      proj.id = `challenge_${challenge.id}`;
+      setActiveProject(proj);
+      navigateToView('workspace');
+    }
+  };
+
+  const handleLaunchCareerJob = (job: CareerJob) => {
+    setActiveLabLesson(null);
+    setActiveLabReport(null);
+    if (job.mode === 'office') {
+      navigateToView('office');
+      return;
+    }
+    if (job.mode === 'cctv' && job.buildStarterCctv) {
+      const proj = createNewProject(
+        `${job.ticketNumber}: ${job.title.en}`,
+        job.description.en,
+        { devices: [], connections: [], groups: [] },
+        'local',
+        user?.uid,
+        user?.email || undefined,
+        'cctv',
+        job.buildStarterCctv()
+      );
+      proj.id = `career_${job.id}`;
+      setActiveProject(proj);
+      navigateToView('cctv');
+    } else if (job.buildStarterNetwork) {
+      const proj = createNewProject(
+        `${job.ticketNumber}: ${job.title.en}`,
+        job.description.en,
+        job.buildStarterNetwork(),
+        'local',
+        user?.uid,
+        user?.email || undefined,
+        'network'
+      );
+      proj.id = `career_${job.id}`;
+      setActiveProject(proj);
+      navigateToView('workspace');
+    }
+  };
+
+  const sharedNetTopology: TopologyState =
+    activeProject && activeProject.projectType !== 'cctv'
+      ? activeProject.topology
+      : activeOfficeProject.networkTopology;
+  const sharedCctvTopology: CctvTopologyState =
+    activeProject?.projectType === 'cctv' && activeProject.cctvTopology
+      ? activeProject.cctvTopology
+      : activeOfficeProject.cctvTopology;
+  const sharedSourceLabel = activeProject
+    ? `${activeProject.name} (${activeProject.projectType === 'cctv' ? 'CCTV Lab' : 'Network Simulator'})`
+    : `${activeOfficeProject.name} (Virtual IT Office)`;
+
+  const handleUpdateSharedNetTopology = (nextNet: TopologyState) => {
+    if (activeProject && activeProject.projectType !== 'cctv') {
+      setActiveProject({ ...activeProject, topology: nextNet });
+    } else {
+      setActiveOfficeProject((prev) => ({ ...prev, networkTopology: nextNet }));
+    }
+  };
+
+  const handleUpdateSharedCctvTopology = (nextCctv: CctvTopologyState) => {
+    if (activeProject?.projectType === 'cctv') {
+      setActiveProject({ ...activeProject, cctvTopology: nextCctv });
+    } else {
+      setActiveOfficeProject((prev) => ({ ...prev, cctvTopology: nextCctv }));
+    }
+  };
+
+  const totalChallengePoints = useMemo(
+    () =>
+      Object.values(challengeResults).reduce((sum, r) => sum + (r.completed ? r.score : 0), 0),
+    [challengeResults]
+  );
+  const totalCareerPoints = useMemo(
+    () => Object.values(careerProgress).reduce((sum, j) => sum + (j.xpEarned || 0), 0),
+    [careerProgress]
+  );
+  const combinedTotalPoints =
+    (learningProgress.totalPoints || 0) + totalChallengePoints + totalCareerPoints;
 
   const activeLessonMatch = activeLessonId ? getLessonById(activeLessonId, courses) : undefined;
   const adjacentLessons = activeLessonId ? getAdjacentLessons(activeLessonId, courses) : {};
@@ -1069,7 +1313,7 @@ export default function App() {
         onToggleLang={handleChangeLanguage}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onOpenTools={() => setToolsModalOpen(true)}
+        onOpenTools={() => navigateToView('tools')}
         onOpenAdmin={() => navigateToView('admin', 'overview')}
         onOpenProfile={() => setProfileModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
@@ -1195,6 +1439,122 @@ export default function App() {
             onViewCertificate={(cert) => setViewingCertificate(cert)}
           />
         )
+      ) : currentView === 'office' ? (
+        <VirtualOfficeBuilderView
+          lang={lang}
+          project={activeOfficeProject}
+          savedProjects={officeProjects}
+          onSaveProject={handleSaveOfficeProject}
+          onSelectProject={(proj) => setActiveOfficeProject(proj)}
+          onNewProject={() => setActiveOfficeProject(createStarterOfficeProject())}
+          onUpdateProject={(proj) => setActiveOfficeProject(proj)}
+          onOpenNetworkSimulator={() => {
+            const netProj = createNewProject(
+              `${activeOfficeProject.name} — Network`,
+              activeOfficeProject.description,
+              activeOfficeProject.networkTopology,
+              'local',
+              user?.uid,
+              user?.email || undefined,
+              'network'
+            );
+            netProj.id = `office_net_${activeOfficeProject.id}`;
+            setActiveProject(netProj);
+            navigateToView('workspace');
+          }}
+          onOpenCctvLab={() => {
+            const cctvProj = createNewProject(
+              `${activeOfficeProject.name} — CCTV`,
+              activeOfficeProject.description,
+              { devices: [], connections: [], groups: [] },
+              'local',
+              user?.uid,
+              user?.email || undefined,
+              'cctv',
+              activeOfficeProject.cctvTopology
+            );
+            cctvProj.id = `office_cctv_${activeOfficeProject.id}`;
+            setActiveProject(cctvProj);
+            navigateToView('cctv');
+          }}
+          onOpenControlRoom={() => navigateToView('cctv-control')}
+        />
+      ) : currentView === 'virtual-pc' ? (
+        <VirtualWindowsPcView
+          lang={lang}
+          topology={sharedNetTopology}
+          onUpdateTopology={handleUpdateSharedNetTopology}
+        />
+      ) : currentView === 'traffic' ? (
+        <TrafficMonitorView
+          lang={lang}
+          topology={sharedNetTopology}
+          sourceLabel={sharedSourceLabel}
+        />
+      ) : currentView === 'ai-engineer' ? (
+        <AiNetworkEngineerView
+          lang={lang}
+          networkTopology={sharedNetTopology}
+          cctvTopology={sharedCctvTopology}
+          sourceLabel={sharedSourceLabel}
+        />
+      ) : currentView === 'cctv-control' ? (
+        <CctvControlRoomView
+          lang={lang}
+          topology={sharedCctvTopology}
+          sourceLabel={sharedSourceLabel}
+          onUpdateTopology={handleUpdateSharedCctvTopology}
+          onOpenCctvLab={() => navigateToView('cctv')}
+        />
+      ) : currentView === 'challenges' ? (
+        <ChallengeModeView
+          lang={lang}
+          results={challengeResults}
+          activeNetworkTopology={sharedNetTopology}
+          activeCctvTopology={sharedCctvTopology}
+          activeChallengeId={activeChallengeId}
+          onLaunchChallenge={handleLaunchChallenge}
+          onRecordResult={handleRecordChallengeResult}
+        />
+      ) : currentView === 'career' ? (
+        <CareerModeView
+          lang={lang}
+          progress={careerProgress}
+          activeNetworkTopology={sharedNetTopology}
+          activeCctvTopology={sharedCctvTopology}
+          hasSavedOfficeProject={officeProjects.length > 0}
+          onLaunchJob={handleLaunchCareerJob}
+          onRecordJobProgress={handleRecordCareerProgress}
+        />
+      ) : currentView === 'tools' ? (
+        <ItToolsCenterView
+          lang={lang}
+          networkTopology={sharedNetTopology}
+          cctvTopology={sharedCctvTopology}
+          sourceLabel={sharedSourceLabel}
+        />
+      ) : currentView === 'achievements' ? (
+        <AchievementsView
+          lang={lang}
+          user={user}
+          displayName={
+            userProfile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Student'
+          }
+          courses={courses}
+          learningProgress={learningProgress}
+          certificates={certificates}
+          completedChallengesCount={
+            Object.values(challengeResults).filter((r) => r.completed).length
+          }
+          completedJobsCount={
+            Object.values(careerProgress).filter((j) => j.status === 'completed').length
+          }
+          savedOfficeCount={officeProjects.length}
+          totalPoints={combinedTotalPoints}
+          onClaimCertificate={handleClaimCertificate}
+          onViewCertificate={(cert) => setViewingCertificate(cert)}
+          onOpenAuth={() => setAuthModalOpen(true)}
+        />
       ) : (
         <Dashboard
           user={user}

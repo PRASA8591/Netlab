@@ -138,6 +138,36 @@ service cloud.firestore {
       match /notes/{noteId} {
         allow read, create, update, delete: if isOwner(uid);
       }
+
+      // Integrated Virtual IT Office Builder projects (strictly owner-private)
+      match /officeProjects/{projectId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.ownerId == uid
+          && request.resource.data.id == projectId
+          && isValidString(request.resource.data.name, 1, 200);
+      }
+
+      // Practical Network Challenge results (owner-private write; admin read for analytics)
+      match /challengeResults/{challengeId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update: if isOwner(uid)
+          && request.resource.data.challengeId == challengeId
+          && request.resource.data.score is number
+          && request.resource.data.score >= 0
+          && request.resource.data.completed is bool;
+        allow delete: if isOwner(uid) || isSuperAdmin();
+      }
+
+      // IT Technician Career Mode customer job progress
+      match /careerJobs/{jobId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update: if isOwner(uid)
+          && request.resource.data.jobId == jobId
+          && request.resource.data.xpEarned is number
+          && request.resource.data.xpEarned >= 0;
+        allow delete: if isOwner(uid) || isSuperAdmin();
+      }
     }
 
     // ===============================================================
@@ -227,6 +257,19 @@ service cloud.firestore {
 
     match /{path=**}/quizResults/{resultId} {
       allow read: if isAdmin();
+    }
+
+    // Opt-in PII-free public leaderboard summaries (no email/credentials permitted)
+    match /publicLeaderboard/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && !('email' in request.resource.data)
+        && noSensitiveCredentialFields()
+        && isValidString(request.resource.data.displayName, 1, 80)
+        && request.resource.data.totalXp is number
+        && request.resource.data.totalXp >= 0;
+      allow delete: if isOwner(uid) || isSuperAdmin();
     }
 
     // Server-Only Email OTP Verification & Password Reset Collections

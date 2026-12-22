@@ -1,22 +1,32 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Activity,
+  Bot,
+  Briefcase,
+  Building2,
   Camera,
+  ChevronDown,
   Globe2,
   GraduationCap,
   LogOut,
+  Monitor,
   Moon,
   Shield,
   Sun,
+  Target,
+  Trophy,
+  Tv,
   User as UserIcon,
   Wrench,
 } from 'lucide-react';
 import { UI_TRANSLATIONS } from '../i18n/translations';
 import type { LanguageCode } from '../types/academy';
+import type { AppView } from '../types/itWorld';
 
 interface NavbarProps {
-  currentView: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin';
-  onNavigate: (view: 'dashboard' | 'academy' | 'workspace' | 'cctv' | 'admin') => void;
+  currentView: AppView;
+  onNavigate: (view: AppView) => void;
   hasActiveProject: boolean;
   activeProjectIsCctv?: boolean;
   user: User | null;
@@ -32,6 +42,18 @@ interface NavbarProps {
   onOpenAuth: () => void;
   onLogout: () => void;
 }
+
+const IT_WORLD_VIEWS: AppView[] = [
+  'office',
+  'virtual-pc',
+  'traffic',
+  'ai-engineer',
+  'cctv-control',
+  'challenges',
+  'career',
+  'tools',
+  'achievements',
+];
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentView,
@@ -52,6 +74,121 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
 }) => {
   const t = UI_TRANSLATIONS[lang].nav;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 56, left: 16 });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const isItWorldActive = IT_WORLD_VIEWS.includes(currentView);
+
+  const toggleItWorldMenu = () => {
+    if (!menuOpen && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      const menuWidth = 260;
+      const clampedLeft = Math.max(
+        12,
+        Math.min(rect.left, window.innerWidth - menuWidth - 12)
+      );
+      setMenuCoords({ top: rect.bottom + 8, left: clampedLeft });
+    }
+    setMenuOpen((o) => !o);
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(target) &&
+        triggerRef.current &&
+        !triggerRef.current.contains(target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpen]);
+
+  const itWorldItems: Array<{
+    view: AppView;
+    label: string;
+    desc: string;
+    icon: React.FC<{ className?: string }>;
+    accent: string;
+  }> = [
+    {
+      view: 'office',
+      label: lang === 'si' ? 'Virtual IT කාර්යාලය' : 'Virtual IT Office',
+      desc: lang === 'si' ? 'Floor Plan + Network + CCTV' : 'Floor plan, VLAN, cables & PoE',
+      icon: Building2,
+      accent: 'text-sky-500',
+    },
+    {
+      view: 'virtual-pc',
+      label: lang === 'si' ? 'Virtual Windows PC' : 'Virtual Windows PC',
+      desc: lang === 'si' ? 'Simulated CMD & Settings' : 'CMD, Browser, SMB & Printer',
+      icon: Monitor,
+      accent: 'text-indigo-500',
+    },
+    {
+      view: 'traffic',
+      label: lang === 'si' ? 'Traffic Monitor' : 'Traffic Monitor',
+      desc: lang === 'si' ? 'සජීවී පැකට් ප්‍රවාහය' : 'Live ICMP/TCP/DNS/HTTP packets',
+      icon: Activity,
+      accent: 'text-emerald-500',
+    },
+    {
+      view: 'ai-engineer',
+      label: lang === 'si' ? 'AI Network Engineer' : 'AI Network Engineer',
+      desc: lang === 'si' ? 'දෝෂ විශ්ලේෂණ සහකරු' : 'Live topology diagnostics chat',
+      icon: Bot,
+      accent: 'text-violet-500',
+    },
+    {
+      view: 'cctv-control',
+      label: lang === 'si' ? 'CCTV පාලන මැදිරිය' : 'CCTV Control Room',
+      desc: lang === 'si' ? '1/4/9/16 කැමරා පුවරුව' : 'Multi-cam grid & NVR status',
+      icon: Tv,
+      accent: 'text-cyan-500',
+    },
+    {
+      view: 'challenges',
+      label: lang === 'si' ? 'Network Challenges' : 'Network Challenges',
+      desc: lang === 'si' ? 'ප්‍රායෝගික අභියෝග 10' : '10 simulator-validated tasks',
+      icon: Target,
+      accent: 'text-amber-500',
+    },
+    {
+      view: 'career',
+      label: lang === 'si' ? 'IT Career Mode' : 'IT Career Mode',
+      desc: lang === 'si' ? 'පාරිභෝගික Tickets 7' : '7 technician job tickets',
+      icon: Briefcase,
+      accent: 'text-blue-500',
+    },
+    {
+      view: 'tools',
+      label: lang === 'si' ? 'IT Tools Center' : 'IT Tools Center',
+      desc: lang === 'si' ? 'Subnet, CCTV & Rack' : 'Full calculators & PDF reports',
+      icon: Wrench,
+      accent: 'text-teal-500',
+    },
+    {
+      view: 'achievements',
+      label: lang === 'si' ? 'Leaderboard & Badges' : 'Leaderboard & Badges',
+      desc: lang === 'si' ? 'XP, Streaks & සහතික' : 'Rankings, badges & certificates',
+      icon: Trophy,
+      accent: 'text-orange-500',
+    },
+  ];
 
   return (
     <header className="h-14 shrink-0 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] px-3 sm:px-6 flex items-center justify-between gap-4">
@@ -72,7 +209,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       </button>
 
       {/* Zone 2: Clean single-line navigation links */}
-      <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto">
+      <nav className="flex items-center gap-4 sm:gap-5 text-xs sm:text-sm font-medium overflow-x-auto">
         <button
           type="button"
           onClick={() => onNavigate('dashboard')}
@@ -126,6 +263,22 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
 
         <button
+          ref={triggerRef}
+          type="button"
+          onClick={toggleItWorldMenu}
+          aria-expanded={menuOpen}
+          className={`py-1 flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+            isItWorldActive || menuOpen
+              ? 'border-indigo-600 dark:border-indigo-400 text-indigo-700 dark:text-indigo-300 font-semibold'
+              : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] border-transparent'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{lang === 'si' ? 'IT World' : 'IT World'}</span>
+          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
+        </button>
+
+        <button
           type="button"
           onClick={onOpenTools}
           className="py-1 flex items-center gap-1.5 text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent"
@@ -149,6 +302,41 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         )}
       </nav>
+
+      {/* Fixed-position IT World dropdown (avoids overflow-x-auto clipping) */}
+      {menuOpen && (
+        <div
+          ref={menuRef}
+          style={{ top: menuCoords.top, left: menuCoords.left }}
+          className="fixed z-50 w-[260px] max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] shadow-2xl p-1.5"
+        >
+          {itWorldItems.map((item) => {
+            const Icon = item.icon;
+            const active = currentView === item.view;
+            return (
+              <button
+                key={item.view}
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onNavigate(item.view);
+                }}
+                className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                  active
+                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                    : 'hover:bg-[var(--nl-bg-app)] text-[var(--nl-text-primary)]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${item.accent}`} />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">{item.label}</div>
+                  <div className="text-[11px] text-[var(--nl-text-muted)] truncate">{item.desc}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Zone 3: Language Switcher, Theme & Account Actions */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
