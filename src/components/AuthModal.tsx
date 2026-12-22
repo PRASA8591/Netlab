@@ -402,6 +402,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           ? 'නව ඉලක්කම් 6 ක සත්‍යාපන කේතයක් යවන ලදී.'
           : 'A new 6-digit verification code has been sent.'
       );
+    } catch (err) {
+      setError(formatAuthError(err, lang));
     } finally {
       setResending(false);
     }
