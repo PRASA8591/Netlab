@@ -53,6 +53,7 @@ import type {
   SystemSettingsRecord,
 } from '../../types/academy';
 import { AdminContentManager } from './AdminContentManager';
+import { AdminConfirmModal, type AdminConfirmConfig } from './AdminConfirmModal';
 
 interface AdminDashboardProps {
   user: User;
@@ -141,7 +142,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
   const [selectedUser, setSelectedUser] = useState<AdminUserSummary | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
-  const [confirmDeleteUser, setConfirmDeleteUser] = useState<AdminUserSummary | null>(null);
+  const [confirmConfig, setConfirmConfig] = useState<AdminConfirmConfig | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Certificate verification lookup
   const [certQuery, setCertQuery] = useState('');
@@ -195,6 +197,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     loadAdminTelemetry();
   }, [loadAdminTelemetry]);
 
+  const runConfirmedAction = async () => {
+    if (!confirmConfig || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      await confirmConfig.onConfirm();
+      setConfirmConfig(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   const handleToggleDisableUser = async (target: AdminUserSummary) => {
     setError(null);
     setNotice(null);
@@ -210,6 +223,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setBusyUid(null);
     }
+  };
+
+  const requestToggleDisableUser = (target: AdminUserSummary) => {
+    const actionWord = target.disabled ? 'Activate' : 'Deactivate';
+    setConfirmConfig({
+      variant: 'change',
+      title: `Confirm ${actionWord} User`,
+      message: `Are you sure you want to ${actionWord.toLowerCase()} "${target.email}"?`,
+      itemName: `${target.displayName} (${target.email})`,
+      warning: target.disabled
+        ? 'The user will regain access to sign in and access their saved projects and Academy progress.'
+        : 'The user will be blocked from signing in until reactivated by an administrator.',
+      confirmLabel: `Confirm ${actionWord}`,
+      onConfirm: () => handleToggleDisableUser(target),
+    });
   };
 
   const handleChangeUserRole = async (
@@ -232,13 +260,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const requestChangeUserRole = (
+    target: AdminUserSummary,
+    newRole: 'student' | 'admin' | 'super_admin'
+  ) => {
+    const oldRole = target.claims.superAdmin
+      ? 'SUPER ADMIN'
+      : target.claims.admin
+      ? 'ADMIN'
+      : 'STUDENT';
+    const nextLabel = newRole.replace('_', ' ').toUpperCase();
+    if (
+      (newRole === 'super_admin' && target.claims.superAdmin) ||
+      (newRole === 'admin' && target.claims.admin && !target.claims.superAdmin) ||
+      (newRole === 'student' && !target.claims.admin && !target.claims.superAdmin)
+    ) {
+      return;
+    }
+    setConfirmConfig({
+      variant: 'change',
+      title: 'Confirm Role & Permission Change',
+      message: `Are you sure you want to change "${target.email}" from ${oldRole} to ${nextLabel}?`,
+      itemName: `${target.email} — ${oldRole} → ${nextLabel}`,
+      warning:
+        'This updates Firebase Authentication Custom Claims on the server and takes effect after the user refreshes their ID token or signs in again.',
+      confirmLabel: 'Confirm Change',
+      onConfirm: () => handleChangeUserRole(target, newRole),
+    });
+  };
+
   const handleDeleteUser = async (target: AdminUserSummary) => {
     setError(null);
     setNotice(null);
     setBusyUid(target.uid);
     try {
       await deleteUserAccountServer(user, target.uid);
-      setConfirmDeleteUser(null);
       if (selectedUser?.uid === target.uid) setSelectedUser(null);
       setNotice(`Permanently deleted user ${target.email} from Firebase Auth & Firestore.`);
       await loadAdminTelemetry();
@@ -249,8 +305,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleSaveSystemSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const requestDeleteUser = (target: AdminUserSummary) => {
+    setConfirmConfig({
+      variant: 'delete',
+      title: 'Are you sure you want to delete?',
+      message: `Are you sure you want to delete "${target.email}"? This action will permanently remove their Firebase Authentication account, Firestore profile, progress, and projects.`,
+      itemName: `${target.displayName} (${target.email})`,
+      warning: 'This permanent deletion cannot be undone and is recorded in Audit Logs.',
+      confirmLabel: 'Confirm Delete',
+      onConfirm: () => handleDeleteUser(target),
+    });
+  };
+
+  const executeSaveSystemSettings = async () => {
     setError(null);
     setNotice(null);
     setSavingSettings(true);
@@ -264,6 +331,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handleSaveSystemSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    setConfirmConfig({
+      variant: 'edit',
+      title: 'Confirm Changes',
+      message: 'Are you sure you want to save these platform runtime settings to /system/settings?',
+      itemName: `maintenanceMode=${settingsDraft.maintenanceMode} · allowRegistrations=${settingsDraft.allowNewRegistrations}`,
+      warning: 'Changes take effect immediately across the Student Dashboard and registration modal.',
+      confirmLabel: 'Confirm Changes',
+      onConfirm: executeSaveSystemSettings,
+    });
   };
 
   const filteredUsers = useMemo(() => {
@@ -803,7 +883,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   type="button"
                                   disabled={!canToggleStatus || busyUid === u.uid}
-                                  onClick={() => handleToggleDisableUser(u)}
+                                  onClick={() => requestToggleDisableUser(u)}
                                   title={
                                     isSelf
                                       ? 'You cannot disable your own account'
@@ -825,7 +905,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <button
                                     type="button"
                                     disabled={!health.adminSdkConfigured || busyUid === u.uid}
-                                    onClick={() => setConfirmDeleteUser(u)}
+                                    onClick={() => requestDeleteUser(u)}
                                     title="Permanently delete user (Super Admin only)"
                                     className="p-1.5 rounded border border-[var(--nl-border)] hover:border-red-500 disabled:opacity-30 text-red-400"
                                   >
@@ -945,7 +1025,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   }
                                   value={currentRole}
                                   onChange={(e) =>
-                                    handleChangeUserRole(
+                                    requestChangeUserRole(
                                       u,
                                       e.target.value as 'student' | 'admin' | 'super_admin'
                                     )
@@ -1344,42 +1424,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </main>
 
-      {/* Super Admin Delete User Confirmation Modal */}
-      {confirmDeleteUser && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-red-400">
-              Permanently Delete User Account
-            </h3>
-            <p className="text-xs text-[var(--nl-text-muted)] leading-relaxed">
-              This will delete <span className="font-mono text-[var(--nl-text-primary)]">{confirmDeleteUser.email}</span>{' '}
-              from Firebase Authentication and recursively remove their Firestore profile and
-              projects. This cannot be undone.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteUser(null)}
-                className="px-3.5 py-1.5 text-xs text-[var(--nl-text-muted)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyUid === confirmDeleteUser.uid}
-                onClick={() => handleDeleteUser(confirmDeleteUser)}
-                className="px-3.5 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-500 text-white rounded-lg"
-              >
-                Delete Permanently
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Reusable Admin Confirmation Modal */}
+      <AdminConfirmModal
+        config={confirmConfig}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmConfig(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </div>
   );
 };

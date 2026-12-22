@@ -16,6 +16,11 @@ import { LEVEL_7_COURSE } from './level7';
 import { LEVEL_8_COURSE } from './level8';
 import { LEVEL_9_COURSE } from './level9';
 import { LEVEL_10_COURSE } from './level10';
+import { LEVEL_11_COURSE } from './level11';
+import { LEVEL_12_COURSE } from './level12';
+import { LEVEL_13_COURSE } from './level13';
+import { CCTV_1_COURSE } from './cctv1';
+import { CCTV_2_COURSE } from './cctv2';
 
 export const ACADEMY_COURSES: CourseLevel[] = [
   LEVEL_1_COURSE,
@@ -28,6 +33,11 @@ export const ACADEMY_COURSES: CourseLevel[] = [
   LEVEL_8_COURSE,
   LEVEL_9_COURSE,
   LEVEL_10_COURSE,
+  LEVEL_11_COURSE,
+  LEVEL_12_COURSE,
+  LEVEL_13_COURSE,
+  CCTV_1_COURSE,
+  CCTV_2_COURSE,
 ];
 
 export const ALL_LESSONS: Lesson[] = ACADEMY_COURSES.flatMap((c) => c.lessons);
@@ -70,6 +80,32 @@ function managedLessonToLesson(ml: ManagedLessonRecord, courseLevel: number, exi
       en: ml.practicalExerciseEn || existing?.practicalDemo.en || '',
       si: ml.practicalExerciseSi || existing?.practicalDemo.si || ml.practicalExerciseEn || '',
     },
+    ...(ml.commonMistakesEn || existing?.commonMistakes
+      ? {
+          commonMistakes: {
+            en: ml.commonMistakesEn || existing?.commonMistakes?.en || '',
+            si:
+              ml.commonMistakesSi ||
+              existing?.commonMistakes?.si ||
+              ml.commonMistakesEn ||
+              existing?.commonMistakes?.en ||
+              '',
+          },
+        }
+      : {}),
+    ...(ml.troubleshootingTipsEn || existing?.troubleshootingTips
+      ? {
+          troubleshootingTips: {
+            en: ml.troubleshootingTipsEn || existing?.troubleshootingTips?.en || '',
+            si:
+              ml.troubleshootingTipsSi ||
+              existing?.troubleshootingTips?.si ||
+              ml.troubleshootingTipsEn ||
+              existing?.troubleshootingTips?.en ||
+              '',
+          },
+        }
+      : {}),
     keyTerms:
       ml.keyTerms && ml.keyTerms.length > 0
         ? ml.keyTerms.map((k) => ({
@@ -122,6 +158,7 @@ export function mergeAcademyCatalog(
       courseMap.set(mc.courseId, {
         ...existing,
         level: mc.level || existing.level,
+        category: mc.category || existing.category || 'networking',
         title: {
           en: mc.titleEn || existing.title.en,
           si: mc.titleSi || existing.title.si,
@@ -145,6 +182,7 @@ export function mergeAcademyCatalog(
       courseMap.set(mc.courseId, {
         id: mc.courseId,
         level: mc.level || courseMap.size + 1,
+        category: mc.category || (mc.courseId.toLowerCase().includes('cctv') ? 'cctv' : 'networking'),
         title: { en: mc.titleEn || mc.courseId, si: mc.titleSi || mc.titleEn || mc.courseId },
         subtitle: {
           en: mc.subtitleEn || 'Custom Academy Module',

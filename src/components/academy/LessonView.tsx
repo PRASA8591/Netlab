@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bookmark,
@@ -13,6 +14,7 @@ import {
   NotebookPen,
   Play,
   Terminal,
+  Wrench,
 } from 'lucide-react';
 import { UI_TRANSLATIONS, pickText } from '../../i18n/translations';
 import type { ServerQuizGradeResponse } from '../../services/adminService';
@@ -294,6 +296,34 @@ export const LessonView: React.FC<LessonViewProps> = ({
             </dl>
           </div>
         </section>
+
+        {/* 9b. Common Mistakes & Troubleshooting Tips (12-Section Quality Standard) */}
+        {(lesson.commonMistakes || lesson.troubleshootingTips) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {lesson.commonMistakes && (
+              <section className="p-5 rounded-xl bg-amber-500/5 border border-amber-500/25 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-500 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {t.commonMistakes}
+                </h3>
+                <p className="text-sm text-[var(--nl-text-secondary)] leading-relaxed">
+                  {renderFormattedText(pickText(lesson.commonMistakes, lang))}
+                </p>
+              </section>
+            )}
+            {lesson.troubleshootingTips && (
+              <section className="p-5 rounded-xl bg-cyan-500/5 border border-cyan-500/25 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-500 flex items-center gap-1.5">
+                  <Wrench className="w-3.5 h-3.5" />
+                  {t.troubleshootingTips}
+                </h3>
+                <p className="text-sm text-[var(--nl-text-secondary)] leading-relaxed">
+                  {renderFormattedText(pickText(lesson.troubleshootingTips, lang))}
+                </p>
+              </section>
+            )}
+          </div>
+        )}
 
         {/* 10. Lesson Summary */}
         <section className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20">

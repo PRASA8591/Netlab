@@ -103,6 +103,7 @@ export interface ManagedCourseRecord {
   estimatedHours: number;
   passingScorePercent: number;
   published: boolean;
+  category?: 'networking' | 'cctv';
   updatedAt: number;
   updatedBy?: string;
 }
@@ -122,6 +123,10 @@ export interface ManagedLessonRecord {
   realWorldSi: string;
   practicalExerciseEn: string;
   practicalExerciseSi: string;
+  commonMistakesEn?: string;
+  commonMistakesSi?: string;
+  troubleshootingTipsEn?: string;
+  troubleshootingTipsSi?: string;
   summaryEn: string;
   summarySi: string;
   keyTerms: Array<{ term: string; definitionEn: string; definitionSi: string }>;
@@ -264,6 +269,8 @@ export interface Lesson {
   realWorldExample: BilingualText;
   technicalExample: BilingualText;
   practicalDemo: BilingualText;
+  commonMistakes?: BilingualText;
+  troubleshootingTips?: BilingualText;
   keyTerms: Array<{ term: string; definition: BilingualText }>;
   summary: BilingualText;
   knowledgeCheck: QuizQuestion;
@@ -274,6 +281,7 @@ export interface Lesson {
 export interface CourseLevel {
   id: string;
   level: number;
+  category?: 'networking' | 'cctv';
   title: BilingualText;
   subtitle: BilingualText;
   description: BilingualText;

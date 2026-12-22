@@ -27,6 +27,10 @@ export interface LessonDraft {
   techSi: string;
   demoEn: string;
   demoSi: string;
+  commonMistakesEn?: string;
+  commonMistakesSi?: string;
+  troubleshootingTipsEn?: string;
+  troubleshootingTipsSi?: string;
   terms: Array<{ term: string; defEn: string; defSi: string }>;
   sumEn: string;
   sumSi: string;
@@ -72,6 +76,17 @@ export function buildLesson(courseId: string, level: number, d: LessonDraft): Le
     realWorldExample: { en: d.realEn, si: d.realSi },
     technicalExample: { en: d.techEn, si: d.techSi },
     practicalDemo: { en: d.demoEn, si: d.demoSi },
+    ...(d.commonMistakesEn
+      ? { commonMistakes: { en: d.commonMistakesEn, si: d.commonMistakesSi || d.commonMistakesEn } }
+      : {}),
+    ...(d.troubleshootingTipsEn
+      ? {
+          troubleshootingTips: {
+            en: d.troubleshootingTipsEn,
+            si: d.troubleshootingTipsSi || d.troubleshootingTipsEn,
+          },
+        }
+      : {}),
     keyTerms: d.terms.map((t) => ({
       term: t.term,
       definition: { en: t.defEn, si: t.defSi },

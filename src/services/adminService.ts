@@ -403,6 +403,7 @@ export async function loadManagedCourses(isAdmin = false): Promise<ManagedCourse
         estimatedHours: Number(d.estimatedHours || 2),
         passingScorePercent: Number(d.passingScorePercent || 70),
         published: typeof d.published === 'boolean' ? d.published : true,
+        category: d.category === 'cctv' ? 'cctv' : d.category === 'networking' ? 'networking' : undefined,
         updatedAt: timestampToMillis(d.updatedAt, Date.now()),
         updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : undefined,
       });
@@ -487,6 +488,12 @@ export async function loadManagedLessons(isAdmin = false): Promise<ManagedLesson
         realWorldSi: String(d.realWorldSi || ''),
         practicalExerciseEn: String(d.practicalExerciseEn || ''),
         practicalExerciseSi: String(d.practicalExerciseSi || ''),
+        commonMistakesEn: typeof d.commonMistakesEn === 'string' ? d.commonMistakesEn : undefined,
+        commonMistakesSi: typeof d.commonMistakesSi === 'string' ? d.commonMistakesSi : undefined,
+        troubleshootingTipsEn:
+          typeof d.troubleshootingTipsEn === 'string' ? d.troubleshootingTipsEn : undefined,
+        troubleshootingTipsSi:
+          typeof d.troubleshootingTipsSi === 'string' ? d.troubleshootingTipsSi : undefined,
         summaryEn: String(d.summaryEn || ''),
         summarySi: String(d.summarySi || ''),
         keyTerms: Array.isArray(d.keyTerms)

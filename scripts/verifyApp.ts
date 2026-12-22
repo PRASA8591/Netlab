@@ -115,11 +115,27 @@ test('firestore.rules enforces Custom Claim RBAC, subcollections, and password b
   assert.match(rules, /match \/quizzes\/\{quizId\}/);
 });
 
-// 2. Bilingual 10-Level 90-Lesson Curriculum Integrity Tests
-test('Curriculum contains exactly 10 levels and 90 complete bilingual lessons', () => {
-  assert.equal(ACADEMY_COURSES.length, 10);
-  assert.equal(ALL_LESSONS.length, 90);
+// 2. Bilingual 15-Course 139-Lesson Curriculum Integrity Tests (10 original + 3 Networking + 2 CCTV)
+test('Curriculum preserves original 10 levels (90 lessons) and adds 5 expanded courses (49 lessons)', () => {
+  assert.equal(ACADEMY_COURSES.length, 15);
+  assert.equal(ALL_LESSONS.length, 139);
 
+  const networkingCourses = ACADEMY_COURSES.filter((c) => (c.category || 'networking') === 'networking');
+  const cctvCourses = ACADEMY_COURSES.filter((c) => c.category === 'cctv');
+  assert.equal(networkingCourses.length, 13);
+  assert.equal(cctvCourses.length, 2);
+
+  for (let lvl = 1; lvl <= 10; lvl += 1) {
+    assert.ok(
+      ACADEMY_COURSES.some((c) => c.id === `level-${lvl}`),
+      `Original course level-${lvl} must remain preserved`
+    );
+  }
+  const originalLessonCount = ACADEMY_COURSES.filter((c) => /^level-([1-9]|10)$/.test(c.id))
+    .flatMap((c) => c.lessons).length;
+  assert.equal(originalLessonCount, 90);
+
+  const newCourseIds = new Set(['level-11', 'level-12', 'level-13', 'cctv-1', 'cctv-2']);
   const seenIds = new Set<string>();
   for (const lesson of ALL_LESSONS) {
     assert.ok(!seenIds.has(lesson.id), `Duplicate lesson id: ${lesson.id}`);
@@ -131,6 +147,13 @@ test('Curriculum contains exactly 10 levels and 90 complete bilingual lessons', 
     assert.ok(lesson.explanationSi.length > 30);
     assert.ok(lesson.keyTerms.length >= 1);
     assert.ok(lesson.quiz.length >= 1);
+    if (newCourseIds.has(lesson.courseId)) {
+      assert.ok(lesson.commonMistakes?.en && lesson.commonMistakes.en.length > 10, `Missing commonMistakes on ${lesson.id}`);
+      assert.ok(lesson.commonMistakes?.si && lesson.commonMistakes.si.length > 5, `Missing commonMistakes SI on ${lesson.id}`);
+      assert.ok(lesson.troubleshootingTips?.en && lesson.troubleshootingTips.en.length > 10, `Missing troubleshootingTips on ${lesson.id}`);
+      assert.ok(lesson.troubleshootingTips?.si && lesson.troubleshootingTips.si.length > 5, `Missing troubleshootingTips SI on ${lesson.id}`);
+      assert.ok(lesson.quiz.length >= 2, `Expected >=2 quiz questions on new lesson ${lesson.id}`);
+    }
   }
 });
 
@@ -398,9 +421,10 @@ test('mergeAcademyCatalog preserves built-in 10 levels while merging admin cours
     ],
     false
   );
-  assert.equal(merged.length, 11);
-  assert.equal(merged[10].lessons.length, 1);
-  assert.equal(merged[10].lessons[0].title.en, 'Control vs Data Plane');
+  assert.equal(merged.length, 16);
+  const custom = merged.find((c) => c.id === 'custom-l11')!;
+  assert.equal(custom.lessons.length, 1);
+  assert.equal(custom.lessons[0].title.en, 'Control vs Data Plane');
 });
 
 test('firestore.rules protects superAdmin, quizKeys, auditLogs, system/bootstrap, and self-escalation', () => {

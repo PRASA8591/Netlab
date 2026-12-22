@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -14,8 +15,11 @@ import {
   Plus,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
 import { LessonDiagram } from '../academy/LessonDiagram';
+import { ACADEMY_COURSES } from '../../data/curriculum';
+import { AdminConfirmModal, type AdminConfirmConfig } from './AdminConfirmModal';
 import {
   deleteAnnouncement,
   deleteManagedCourse,
@@ -85,18 +89,24 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [confirmConfig, setConfirmConfig] = useState<AdminConfirmConfig | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Course editor state
   const [editingCourse, setEditingCourse] = useState<Omit<ManagedCourseRecord, 'updatedAt'> | null>(
     null
   );
 
-  // Lesson editor state
+  // Lesson editor & preview state
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || 'level-1');
   const [editingLesson, setEditingLesson] = useState<Omit<ManagedLessonRecord, 'updatedAt'> | null>(
     null
   );
   const [keyTermsText, setKeyTermsText] = useState('');
+  const [previewLesson, setPreviewLesson] = useState<Omit<ManagedLessonRecord, 'updatedAt'> | null>(
+    null
+  );
+  const [previewLang, setPreviewLang] = useState<LanguageCode>(lang);
 
   // Quiz editor state
   const [editingQuiz, setEditingQuiz] = useState<Omit<ManagedQuizWithKeys, 'updatedAt'> | null>(
@@ -126,6 +136,40 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setSuccessMsg(null);
   };
 
+  const builtInCourseIds = useMemo(() => new Set(ACADEMY_COURSES.map((c) => c.id)), []);
+  const builtInLessonIds = useMemo(
+    () => new Set(ACADEMY_COURSES.flatMap((c) => c.lessons.map((l) => l.id))),
+    []
+  );
+
+  const runConfirmedAction = async () => {
+    if (!confirmConfig || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      await confirmConfig.onConfirm();
+      setConfirmConfig(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const getLessonMissingFields = (lesson: CourseLevel['lessons'][number]): string[] => {
+    const missing: string[] = [];
+    if (!lesson.title.en?.trim()) missing.push('EN title');
+    if (!lesson.title.si?.trim()) missing.push('SI title');
+    if (!lesson.explanationEn?.trim() || lesson.explanationEn.trim().length < 80) missing.push('EN body');
+    if (!lesson.explanationSi?.trim() || lesson.explanationSi.trim().length < 60) missing.push('SI body');
+    if (!lesson.practicalDemo.en?.trim()) missing.push('exercise');
+    if (!lesson.summary.en?.trim()) missing.push('summary');
+    if (!lesson.quiz || lesson.quiz.length === 0) missing.push('quiz');
+    return missing;
+  };
+
+  const incompleteLessonsCount = useMemo(() => {
+    if (!selectedCourse) return 0;
+    return selectedCourse.lessons.filter((l) => getLessonMissingFields(l).length > 0).length;
+  }, [selectedCourse]);
+
   // ---------- Course Handlers ----------
 
   const openCourseEditor = (course?: CourseLevel) => {
@@ -147,6 +191,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         estimatedHours: ov?.estimatedHours ?? course.estimatedHours,
         passingScorePercent: ov?.passingScorePercent ?? course.passingScorePercent,
         published: ov?.published ?? course.published,
+        category: ov?.category || course.category || 'networking',
       });
     } else {
       const nextNum = courses.length + 1;
@@ -165,19 +210,18 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         estimatedHours: 3,
         passingScorePercent: 70,
         published: false,
+        category: 'networking',
       });
     }
   };
 
-  const handleSaveCourse = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingCourse) return;
+  const executeSaveCourse = async (draft: Omit<ManagedCourseRecord, 'updatedAt'>) => {
     clearFeedback();
-    setBusyId(editingCourse.courseId);
+    setBusyId(draft.courseId);
     try {
-      await saveManagedCourse(user, editingCourse, lang);
+      await saveManagedCourse(user, draft, lang);
       await onRefreshContent();
-      setSuccessMsg(`Saved course "${editingCourse.titleEn || editingCourse.courseId}".`);
+      setSuccessMsg(`Saved course "${draft.titleEn || draft.courseId}" to /courses/${draft.courseId}.`);
       setEditingCourse(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save course.');
@@ -186,7 +230,25 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleToggleCoursePublish = async (course: CourseLevel) => {
+  const handleSaveCourse = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCourse) return;
+    const isBuiltIn = builtInCourseIds.has(editingCourse.courseId);
+    const displayName = editingCourse.titleEn || editingCourse.courseId;
+    setConfirmConfig({
+      variant: 'edit',
+      title: 'Confirm Changes',
+      message: `Are you sure you want to save these changes to "${displayName}"?`,
+      itemName: `${displayName} (courses/${editingCourse.courseId})`,
+      warning: isBuiltIn
+        ? 'This writes a Firestore metadata override for a built-in course. Original lesson files remain safely preserved in the codebase.'
+        : 'This course will be saved to Firestore under /courses and updated in the Academy catalog.',
+      confirmLabel: 'Confirm Changes',
+      onConfirm: () => executeSaveCourse(editingCourse),
+    });
+  };
+
+  const executeToggleCoursePublish = async (course: CourseLevel) => {
     clearFeedback();
     setBusyId(course.id);
     try {
@@ -208,10 +270,14 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
           estimatedHours: ov?.estimatedHours ?? course.estimatedHours,
           passingScorePercent: ov?.passingScorePercent ?? course.passingScorePercent,
           published: !course.published,
+          category: ov?.category || course.category || 'networking',
         },
         lang
       );
       await onRefreshContent();
+      setSuccessMsg(
+        `Course "${course.title.en}" is now ${!course.published ? 'Published' : 'Unpublished (Draft)'}.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle publish.');
     } finally {
@@ -219,18 +285,54 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleDeleteCustomCourse = async (courseId: string) => {
+  const handleToggleCoursePublish = (course: CourseLevel) => {
+    const nextAction = course.published ? 'unpublish' : 'publish';
+    setConfirmConfig({
+      variant: 'change',
+      title: 'Confirm Change',
+      message: `Are you sure you want to ${nextAction} "${course.title.en}"?`,
+      itemName: `${course.title.en} (${course.id})`,
+      warning: course.published
+        ? 'Unpublishing hides this course from students immediately without deleting lessons or progress.'
+        : 'Publishing makes this course and its published lessons visible to all students.',
+      confirmLabel: 'Confirm Change',
+      onConfirm: () => executeToggleCoursePublish(course),
+    });
+  };
+
+  const executeDeleteCustomCourse = async (courseId: string, displayName: string, isBuiltIn: boolean) => {
     clearFeedback();
     setBusyId(courseId);
     try {
       await deleteManagedCourse(user, courseId, lang);
       await onRefreshContent();
-      setSuccessMsg(`Removed Firestore override/course "${courseId}".`);
+      setSuccessMsg(
+        isBuiltIn
+          ? `Removed Firestore override at courses/${courseId}. Built-in "${displayName}" and its original lessons remain intact and are restored to default.`
+          : `Permanently deleted custom course "${displayName}" (courses/${courseId}).`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete course.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleDeleteCustomCourse = (course: CourseLevel) => {
+    const isBuiltIn = builtInCourseIds.has(course.id);
+    setConfirmConfig({
+      variant: 'delete',
+      title: isBuiltIn ? 'Remove Firestore Override?' : 'Are you sure you want to delete?',
+      message: isBuiltIn
+        ? `Are you sure you want to remove the Firestore override for "${course.title.en}"? The built-in course and all original lessons will remain safe and revert to default values.`
+        : `Are you sure you want to delete "${course.title.en}"? This action may permanently remove this custom course from Firestore.`,
+      itemName: `${course.title.en} (courses/${course.id})`,
+      warning: isBuiltIn
+        ? 'Only the Firestore override document is removed — no built-in lessons or student progress records are deleted.'
+        : 'Custom Firestore course metadata will be removed immediately.',
+      confirmLabel: isBuiltIn ? 'Remove Override' : 'Confirm Delete',
+      onConfirm: () => executeDeleteCustomCourse(course.id, course.title.en, isBuiltIn),
+    });
   };
 
   // ---------- Lesson Handlers ----------
@@ -266,6 +368,10 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         realWorldSi: ml?.realWorldSi || existing!.realWorldExample.si,
         practicalExerciseEn: ml?.practicalExerciseEn || existing!.practicalDemo.en,
         practicalExerciseSi: ml?.practicalExerciseSi || existing!.practicalDemo.si,
+        commonMistakesEn: ml?.commonMistakesEn || existing?.commonMistakes?.en || '',
+        commonMistakesSi: ml?.commonMistakesSi || existing?.commonMistakes?.si || '',
+        troubleshootingTipsEn: ml?.troubleshootingTipsEn || existing?.troubleshootingTips?.en || '',
+        troubleshootingTipsSi: ml?.troubleshootingTipsSi || existing?.troubleshootingTips?.si || '',
         summaryEn: ml?.summaryEn || existing!.summary.en,
         summarySi: ml?.summarySi || existing!.summary.si,
         keyTerms: terms,
@@ -289,6 +395,10 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         realWorldSi: '',
         practicalExerciseEn: '',
         practicalExerciseSi: '',
+        commonMistakesEn: '',
+        commonMistakesSi: '',
+        troubleshootingTipsEn: '',
+        troubleshootingTipsSi: '',
         summaryEn: '',
         summarySi: '',
         keyTerms: [],
@@ -297,13 +407,46 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleSaveLesson = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingLesson) return;
+  const buildLessonToPreview = (
+    course: CourseLevel,
+    lesson: CourseLevel['lessons'][number]
+  ): Omit<ManagedLessonRecord, 'updatedAt'> => {
+    const ml = managedLessons.find((m) => m.lessonId === lesson.id);
+    return {
+      lessonId: lesson.id,
+      courseId: course.id,
+      order: lesson.order,
+      titleEn: lesson.title.en,
+      titleSi: lesson.title.si,
+      introEn: lesson.intro.en,
+      introSi: lesson.intro.si,
+      explanationEn: lesson.explanationEn,
+      explanationSi: lesson.explanationSi,
+      diagramKind: lesson.diagramKind,
+      realWorldEn: lesson.realWorldExample.en,
+      realWorldSi: lesson.realWorldExample.si,
+      practicalExerciseEn: lesson.practicalDemo.en,
+      practicalExerciseSi: lesson.practicalDemo.si,
+      commonMistakesEn: lesson.commonMistakes?.en || ml?.commonMistakesEn || '',
+      commonMistakesSi: lesson.commonMistakes?.si || ml?.commonMistakesSi || '',
+      troubleshootingTipsEn: lesson.troubleshootingTips?.en || ml?.troubleshootingTipsEn || '',
+      troubleshootingTipsSi: lesson.troubleshootingTips?.si || ml?.troubleshootingTipsSi || '',
+      summaryEn: lesson.summary.en,
+      summarySi: lesson.summary.si,
+      keyTerms: lesson.keyTerms.map((k) => ({
+        term: k.term,
+        definitionEn: k.definition.en,
+        definitionSi: k.definition.si,
+      })),
+      published: ml ? ml.published : true,
+    };
+  };
+
+  const executeSaveLesson = async (draft: Omit<ManagedLessonRecord, 'updatedAt'>, rawTerms: string) => {
     clearFeedback();
-    setBusyId(editingLesson.lessonId);
+    setBusyId(draft.lessonId);
     try {
-      const parsedTerms = keyTermsText
+      const parsedTerms = rawTerms
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean)
@@ -313,9 +456,9 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         })
         .filter((k) => k.term.length > 0);
 
-      await saveManagedLesson(user, { ...editingLesson, keyTerms: parsedTerms }, lang);
+      await saveManagedLesson(user, { ...draft, keyTerms: parsedTerms }, lang);
       await onRefreshContent();
-      setSuccessMsg(`Saved lesson "${editingLesson.titleEn || editingLesson.lessonId}".`);
+      setSuccessMsg(`Saved lesson "${draft.titleEn || draft.lessonId}" to /lessons/${draft.lessonId}.`);
       setEditingLesson(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save lesson.');
@@ -324,7 +467,64 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleMoveLessonOrder = async (course: CourseLevel, idx: number, dir: -1 | 1) => {
+  const handleSaveLesson = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLesson) return;
+    const displayName = editingLesson.titleEn || editingLesson.lessonId;
+    setConfirmConfig({
+      variant: 'edit',
+      title: 'Confirm Changes',
+      message: `Are you sure you want to save these changes to lesson "${displayName}"?`,
+      itemName: `${displayName} (lessons/${editingLesson.lessonId})`,
+      warning: editingLesson.published
+        ? 'This lesson will be published and visible to students immediately.'
+        : 'This lesson will be saved as a draft (hidden from students).',
+      confirmLabel: 'Confirm Changes',
+      onConfirm: () => executeSaveLesson(editingLesson, keyTermsText),
+    });
+  };
+
+  const executeToggleLessonPublish = async (
+    course: CourseLevel,
+    lesson: CourseLevel['lessons'][number],
+    currentlyPublished: boolean
+  ) => {
+    clearFeedback();
+    setBusyId(lesson.id);
+    try {
+      const patch = buildLessonToPreview(course, lesson);
+      await saveManagedLesson(user, { ...patch, published: !currentlyPublished }, lang);
+      await onRefreshContent();
+      setSuccessMsg(
+        `Lesson "${lesson.title.en}" is now ${!currentlyPublished ? 'Published' : 'Unpublished (Hidden)'}.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update lesson visibility.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleLessonPublish = (
+    course: CourseLevel,
+    lesson: CourseLevel['lessons'][number],
+    currentlyPublished: boolean
+  ) => {
+    const actionLabel = currentlyPublished ? 'unpublish' : 'publish';
+    setConfirmConfig({
+      variant: 'change',
+      title: 'Confirm Change',
+      message: `Are you sure you want to ${actionLabel} "${lesson.title.en}"?`,
+      itemName: `${lesson.title.en} (${lesson.id})`,
+      warning: currentlyPublished
+        ? 'Existing student progress records remain preserved when a lesson is hidden.'
+        : 'Students will immediately be able to view this lesson.',
+      confirmLabel: 'Confirm Change',
+      onConfirm: () => executeToggleLessonPublish(course, lesson, currentlyPublished),
+    });
+  };
+
+  const executeMoveLessonOrder = async (course: CourseLevel, idx: number, dir: -1 | 1) => {
     const targetIdx = idx + dir;
     if (targetIdx < 0 || targetIdx >= course.lessons.length) return;
     const current = course.lessons[idx];
@@ -332,35 +532,14 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     clearFeedback();
     setBusyId(current.id);
     try {
-      const buildPatch = (lesson: typeof current, newOrder: number) => ({
-        lessonId: lesson.id,
-        courseId: course.id,
-        order: newOrder,
-        titleEn: lesson.title.en,
-        titleSi: lesson.title.si,
-        introEn: lesson.intro.en,
-        introSi: lesson.intro.si,
-        explanationEn: lesson.explanationEn,
-        explanationSi: lesson.explanationSi,
-        diagramKind: lesson.diagramKind,
-        realWorldEn: lesson.realWorldExample.en,
-        realWorldSi: lesson.realWorldExample.si,
-        practicalExerciseEn: lesson.practicalDemo.en,
-        practicalExerciseSi: lesson.practicalDemo.si,
-        summaryEn: lesson.summary.en,
-        summarySi: lesson.summary.si,
-        keyTerms: lesson.keyTerms.map((k) => ({
-          term: k.term,
-          definitionEn: k.definition.en,
-          definitionSi: k.definition.si,
-        })),
-        published: true,
-      });
+      const currentPatch = buildLessonToPreview(course, current);
+      const swapPatch = buildLessonToPreview(course, swapWith);
       await Promise.all([
-        saveManagedLesson(user, buildPatch(current, swapWith.order), lang),
-        saveManagedLesson(user, buildPatch(swapWith, current.order), lang),
+        saveManagedLesson(user, { ...currentPatch, order: swapWith.order }, lang),
+        saveManagedLesson(user, { ...swapPatch, order: current.order }, lang),
       ]);
       await onRefreshContent();
+      setSuccessMsg(`Reordered "${current.title.en}" with "${swapWith.title.en}".`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to reorder lessons.');
     } finally {
@@ -368,18 +547,51 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleDeleteLesson = async (lessonId: string) => {
+  const handleMoveLessonOrder = (course: CourseLevel, idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= course.lessons.length) return;
+    const current = course.lessons[idx];
+    const swapWith = course.lessons[targetIdx];
+    setConfirmConfig({
+      variant: 'change',
+      title: 'Confirm Change',
+      message: `Are you sure you want to reorder "${current.title.en}" (${dir === -1 ? 'move up' : 'move down'} past "${swapWith.title.en}")?`,
+      itemName: `${current.title.en} (#${current.order} ↔ #${swapWith.order})`,
+      confirmLabel: 'Confirm Change',
+      onConfirm: () => executeMoveLessonOrder(course, idx, dir),
+    });
+  };
+
+  const executeDeleteLesson = async (lessonId: string, titleEn: string, isBuiltIn: boolean) => {
     clearFeedback();
     setBusyId(lessonId);
     try {
       await deleteManagedLesson(user, lessonId, lang);
       await onRefreshContent();
-      setSuccessMsg(`Deleted Firestore lesson override/entry "${lessonId}".`);
+      setSuccessMsg(
+        isBuiltIn
+          ? `Removed Firestore override for lesson "${titleEn}" (lessons/${lessonId}). Built-in lesson content is restored.`
+          : `Deleted custom Firestore lesson "${titleEn}" (lessons/${lessonId}).`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete lesson.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleDeleteLesson = (lesson: CourseLevel['lessons'][number]) => {
+    const isBuiltIn = builtInLessonIds.has(lesson.id);
+    setConfirmConfig({
+      variant: 'delete',
+      title: isBuiltIn ? 'Remove Lesson Override?' : 'Are you sure you want to delete?',
+      message: isBuiltIn
+        ? `Are you sure you want to remove the Firestore override for "${lesson.title.en}"? The original built-in lesson will remain intact.`
+        : `Are you sure you want to delete "${lesson.title.en}"? This action may permanently remove this lesson.`,
+      itemName: `${lesson.title.en} (lessons/${lesson.id})`,
+      confirmLabel: isBuiltIn ? 'Remove Override' : 'Confirm Delete',
+      onConfirm: () => executeDeleteLesson(lesson.id, lesson.title.en, isBuiltIn),
+    });
   };
 
   // ---------- Quiz Handlers ----------
@@ -445,16 +657,14 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleSaveQuiz = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingQuiz) return;
+  const executeSaveQuiz = async (draft: Omit<ManagedQuizWithKeys, 'updatedAt'>) => {
     clearFeedback();
-    setBusyId(editingQuiz.quizId);
+    setBusyId(draft.quizId);
     try {
-      await saveManagedQuiz(user, editingQuiz, lang);
+      await saveManagedQuiz(user, draft, lang);
       await onRefreshContent();
       setSuccessMsg(
-        `Saved quiz "${editingQuiz.titleEn || editingQuiz.quizId}" (public prompts in /quizzes, answer keys secured in /quizKeys).`
+        `Saved quiz "${draft.titleEn || draft.quizId}" (public prompts in /quizzes, answer keys secured in /quizKeys).`
       );
       setEditingQuiz(null);
     } catch (err) {
@@ -464,18 +674,44 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleDeleteQuiz = async (quizId: string) => {
+  const handleSaveQuiz = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingQuiz) return;
+    const displayName = editingQuiz.titleEn || editingQuiz.quizId;
+    setConfirmConfig({
+      variant: 'edit',
+      title: 'Confirm Changes',
+      message: `Are you sure you want to save quiz "${displayName}" and its protected answer keys?`,
+      itemName: `${displayName} (${editingQuiz.questions.length} questions)`,
+      warning: 'Public prompts are stored in /quizzes; answer keys are stored securely in Admin-only /quizKeys.',
+      confirmLabel: 'Confirm Changes',
+      onConfirm: () => executeSaveQuiz(editingQuiz),
+    });
+  };
+
+  const executeDeleteQuiz = async (quizId: string, titleEn: string) => {
     clearFeedback();
     setBusyId(quizId);
     try {
       await deleteManagedQuiz(user, quizId, lang);
       await onRefreshContent();
-      setSuccessMsg(`Deleted quiz "${quizId}" and its answer keys.`);
+      setSuccessMsg(`Deleted quiz "${titleEn}" and its answer keys.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete quiz.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleDeleteQuiz = (quiz: ManagedQuizWithKeys) => {
+    setConfirmConfig({
+      variant: 'delete',
+      title: 'Are you sure you want to delete?',
+      message: `Are you sure you want to delete "${quiz.titleEn || quiz.quizId}"? This action will permanently remove both the quiz and its answer keys.`,
+      itemName: `${quiz.titleEn || quiz.quizId} (quizzes/${quiz.quizId})`,
+      confirmLabel: 'Confirm Delete',
+      onConfirm: () => executeDeleteQuiz(quiz.quizId, quiz.titleEn || quiz.quizId),
+    });
   };
 
   // ---------- Announcement Handlers ----------
@@ -508,38 +744,75 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const handleSaveAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingAnnouncement) return;
+  const executeSaveAnnouncement = async (draft: NonNullable<typeof editingAnnouncement>) => {
     clearFeedback();
-    setBusyId(editingAnnouncement.id);
+    setBusyId(draft.id);
     try {
-      const expiresAt = editingAnnouncement.expiresDate
-        ? new Date(`${editingAnnouncement.expiresDate}T23:59:59`).getTime()
+      const expiresAt = draft.expiresDate
+        ? new Date(`${draft.expiresDate}T23:59:59`).getTime()
         : null;
       await saveAnnouncement(
         user,
         {
-          id: editingAnnouncement.id,
-          titleEn: editingAnnouncement.titleEn,
-          titleSi: editingAnnouncement.titleSi,
-          bodyEn: editingAnnouncement.bodyEn,
-          bodySi: editingAnnouncement.bodySi,
-          severity: editingAnnouncement.severity,
-          published: editingAnnouncement.published,
+          id: draft.id,
+          titleEn: draft.titleEn,
+          titleSi: draft.titleSi,
+          bodyEn: draft.bodyEn,
+          bodySi: draft.bodySi,
+          severity: draft.severity,
+          published: draft.published,
           expiresAt,
-          createdAt: editingAnnouncement.createdAt,
+          createdAt: draft.createdAt,
         },
         lang
       );
       await onRefreshContent();
-      setSuccessMsg(`Announcement saved.`);
+      setSuccessMsg(`Saved announcement "${draft.titleEn || draft.id}".`);
       setEditingAnnouncement(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save announcement.');
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleSaveAnnouncement = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAnnouncement) return;
+    const displayName = editingAnnouncement.titleEn || editingAnnouncement.id;
+    setConfirmConfig({
+      variant: 'apply',
+      title: 'Confirm Action',
+      message: `Are you sure you want to save and apply announcement "${displayName}"?`,
+      itemName: `${displayName} (${editingAnnouncement.severity} · ${editingAnnouncement.published ? 'Published' : 'Draft'})`,
+      confirmLabel: 'Confirm',
+      onConfirm: () => executeSaveAnnouncement(editingAnnouncement),
+    });
+  };
+
+  const executeDeleteAnnouncement = async (ann: AnnouncementRecord) => {
+    clearFeedback();
+    setBusyId(ann.id);
+    try {
+      await deleteAnnouncement(user, ann.id, lang);
+      await onRefreshContent();
+      setSuccessMsg(`Deleted announcement "${ann.titleEn || ann.id}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete announcement.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteAnnouncement = (ann: AnnouncementRecord) => {
+    setConfirmConfig({
+      variant: 'delete',
+      title: 'Are you sure you want to delete?',
+      message: `Are you sure you want to delete "${ann.titleEn || ann.id}"? This action may permanently remove this announcement.`,
+      itemName: `${ann.titleEn || ann.id} (announcements/${ann.id})`,
+      confirmLabel: 'Confirm Delete',
+      onConfirm: () => executeDeleteAnnouncement(ann),
+    });
   };
 
   return (
@@ -640,6 +913,22 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                         {k}
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[var(--nl-text-muted)] mb-1">Academy Track</label>
+                  <select
+                    value={editingCourse.category || 'networking'}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        category: e.target.value as 'networking' | 'cctv',
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                  >
+                    <option value="networking">Networking Track</option>
+                    <option value="cctv">CCTV Academy</option>
                   </select>
                 </div>
                 <div className="md:col-span-1">
@@ -839,9 +1128,13 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                               <button
                                 type="button"
                                 disabled={busyId === c.id}
-                                onClick={() => handleDeleteCustomCourse(c.id)}
+                                onClick={() => handleDeleteCustomCourse(c)}
                                 className="p-1.5 rounded border border-[var(--nl-border)] hover:border-red-500 text-red-400"
-                                title="Delete Firestore course / revert override"
+                                title={
+                                  builtInCourseIds.has(c.id)
+                                    ? 'Remove Firestore override (built-in course stays safe)'
+                                    : 'Delete custom Firestore course'
+                                }
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1078,6 +1371,58 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                     />
                   </div>
                   <div>
+                    <label className="block text-[var(--nl-text-muted)] mb-1">
+                      Common Mistakes (EN)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingLesson.commonMistakesEn || ''}
+                      onChange={(e) =>
+                        setEditingLesson({ ...editingLesson, commonMistakesEn: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[var(--nl-text-muted)] mb-1">
+                      Common Mistakes (SI)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingLesson.commonMistakesSi || ''}
+                      onChange={(e) =>
+                        setEditingLesson({ ...editingLesson, commonMistakesSi: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[var(--nl-text-muted)] mb-1">
+                      Troubleshooting Tips (EN)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingLesson.troubleshootingTipsEn || ''}
+                      onChange={(e) =>
+                        setEditingLesson({ ...editingLesson, troubleshootingTipsEn: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[var(--nl-text-muted)] mb-1">
+                      Troubleshooting Tips (SI)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingLesson.troubleshootingTipsSi || ''}
+                      onChange={(e) =>
+                        setEditingLesson({ ...editingLesson, troubleshootingTipsSi: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-[var(--nl-text-muted)] mb-1">Summary (EN)</label>
                     <input
                       type="text"
@@ -1118,7 +1463,29 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewLang(lang);
+                    setPreviewLesson({
+                      ...editingLesson,
+                      keyTerms: keyTermsText
+                        .split('\n')
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const [term = '', defEn = '', defSi = ''] = line.split('|').map((s) => s.trim());
+                          return { term, definitionEn: defEn, definitionSi: defSi || defEn };
+                        })
+                        .filter((k) => k.term.length > 0),
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)] hover:border-sky-500 text-[var(--nl-text-primary)] font-medium"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Preview Lesson
+                </button>
                 <button
                   type="submit"
                   disabled={busyId === editingLesson.lessonId}
@@ -1135,6 +1502,15 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
             </form>
           )}
 
+          {selectedCourse && incompleteLessonsCount > 0 && (
+            <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                Audit notice: <strong>{incompleteLessonsCount}</strong> lesson(s) in this course are missing required bilingual fields or quiz items.
+              </span>
+            </div>
+          )}
+
           {selectedCourse && (
             <div className="bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl overflow-hidden">
               <div className="overflow-x-auto">
@@ -1144,6 +1520,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                       <th className="py-3 px-4">#</th>
                       <th className="py-3 px-4">Lesson Title (EN / SI)</th>
                       <th className="py-3 px-4">Diagram</th>
+                      <th className="py-3 px-4">Audit</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
@@ -1151,6 +1528,8 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                   <tbody className="divide-y divide-[var(--nl-border)]">
                     {selectedCourse.lessons.map((l, idx) => {
                       const override = managedLessons.find((m) => m.lessonId === l.id);
+                      const isPublished = override ? override.published : true;
+                      const missingFields = getLessonMissingFields(l);
                       return (
                         <tr key={l.id} className="hover:bg-slate-500/5">
                           <td className="py-3 px-4 font-mono tabular-nums text-[var(--nl-text-muted)]">
@@ -1165,17 +1544,36 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                           <td className="py-3 px-4 font-mono text-[11px] text-[var(--nl-text-muted)]">
                             {l.diagramKind}
                           </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {missingFields.length === 0 ? (
+                              <span className="text-emerald-500 font-medium">Complete</span>
+                            ) : (
+                              <span
+                                className="text-amber-500 font-medium"
+                                title={`Missing: ${missingFields.join(', ')}`}
+                              >
+                                Missing {missingFields.length}
+                              </span>
+                            )}
+                          </td>
                           <td className="py-3 px-4">
-                            <span
-                              className={
-                                override && !override.published ? 'text-amber-400' : 'text-emerald-400'
-                              }
-                            >
-                              {override && !override.published ? 'Hidden' : 'Published'}
+                            <span className={!isPublished ? 'text-amber-400' : 'text-emerald-400'}>
+                              {!isPublished ? 'Hidden' : 'Published'}
                             </span>
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreviewLang(lang);
+                                  setPreviewLesson(buildLessonToPreview(selectedCourse, l));
+                                }}
+                                className="p-1.5 rounded border border-[var(--nl-border)] hover:border-sky-500 text-[var(--nl-text-muted)]"
+                                title="Preview Lesson"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 disabled={idx === 0 || busyId === l.id}
@@ -1198,6 +1596,21 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={busyId === l.id}
+                                onClick={() =>
+                                  handleToggleLessonPublish(selectedCourse, l, isPublished)
+                                }
+                                className="p-1.5 rounded border border-[var(--nl-border)] hover:border-amber-500 text-[var(--nl-text-muted)]"
+                                title={isPublished ? 'Unpublish Lesson' : 'Publish Lesson'}
+                              >
+                                {isPublished ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openLessonEditor(selectedCourse, l.id)}
                                 className="px-2.5 py-1 rounded border border-[var(--nl-border)] hover:border-sky-500 text-[var(--nl-text-primary)]"
                               >
@@ -1207,9 +1620,13 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                                 <button
                                   type="button"
                                   disabled={busyId === l.id}
-                                  onClick={() => handleDeleteLesson(l.id)}
+                                  onClick={() => handleDeleteLesson(l)}
                                   className="p-1.5 rounded border border-[var(--nl-border)] hover:border-red-500 text-red-400"
-                                  title="Delete Firestore lesson"
+                                  title={
+                                    builtInLessonIds.has(l.id)
+                                      ? 'Remove Firestore override (built-in lesson stays safe)'
+                                      : 'Delete Firestore lesson'
+                                  }
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1663,8 +2080,9 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                             <button
                               type="button"
                               disabled={busyId === qz.quizId}
-                              onClick={() => handleDeleteQuiz(qz.quizId)}
+                              onClick={() => handleDeleteQuiz(qz)}
                               className="p-1.5 rounded border border-[var(--nl-border)] hover:border-red-500 text-red-400"
+                              title="Delete quiz and answer keys"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1861,16 +2279,9 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                       <button
                         type="button"
                         disabled={busyId === ann.id}
-                        onClick={async () => {
-                          setBusyId(ann.id);
-                          try {
-                            await deleteAnnouncement(user, ann.id, lang);
-                            await onRefreshContent();
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
+                        onClick={() => handleDeleteAnnouncement(ann)}
                         className="p-1.5 rounded border border-[var(--nl-border)] hover:border-red-500 text-red-400"
+                        title="Delete announcement"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1882,6 +2293,113 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
           </div>
         </div>
       )}
+
+      {/* Lesson Preview Modal */}
+      {previewLesson && (
+        <div
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewLesson(null)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[88vh] overflow-y-auto bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] rounded-xl shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--nl-border)]">
+              <div className="min-w-0">
+                <div className="font-mono text-[11px] text-sky-500">
+                  Lesson Preview · {previewLesson.courseId} · #{previewLesson.order}
+                </div>
+                <h3 className="text-base font-bold text-[var(--nl-text-primary)] truncate">
+                  {previewLang === 'si'
+                    ? previewLesson.titleSi || previewLesson.titleEn
+                    : previewLesson.titleEn}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="inline-flex rounded-lg border border-[var(--nl-border)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewLang('en')}
+                    className={`px-2 py-1 rounded ${previewLang === 'en' ? 'bg-sky-600 text-white' : ''}`}
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewLang('si')}
+                    className={`px-2 py-1 rounded ${previewLang === 'si' ? 'bg-sky-600 text-white' : ''}`}
+                  >
+                    සිං
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewLesson(null)}
+                  className="p-1.5 rounded-md border border-[var(--nl-border)] hover:border-sky-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 leading-relaxed">
+              <div className="p-3 rounded-lg bg-sky-500/5 border border-sky-500/20">
+                <div className="font-semibold text-sky-500 mb-1">Beginner Introduction</div>
+                <p>{previewLang === 'si' ? previewLesson.introSi || previewLesson.introEn : previewLesson.introEn}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] whitespace-pre-line">
+                <div className="font-semibold text-[var(--nl-text-primary)] mb-1">Detailed Explanation</div>
+                <p>{previewLang === 'si' ? previewLesson.explanationSi || previewLesson.explanationEn : previewLesson.explanationEn}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                <LessonDiagram kind={previewLesson.diagramKind} lang={previewLang} />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="font-semibold text-amber-500 mb-1">Real-World Example</div>
+                  <p>{previewLang === 'si' ? previewLesson.realWorldSi || previewLesson.realWorldEn : previewLesson.realWorldEn}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                  <div className="font-semibold text-emerald-500 mb-1">Practical Exercise</div>
+                  <p>{previewLang === 'si' ? previewLesson.practicalExerciseSi || previewLesson.practicalExerciseEn : previewLesson.practicalExerciseEn}</p>
+                </div>
+              </div>
+              {(previewLesson.commonMistakesEn || previewLesson.troubleshootingTipsEn) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {previewLesson.commonMistakesEn && (
+                    <div className="p-3 rounded-lg bg-red-500/5 border border-red-500/20">
+                      <div className="font-semibold text-red-400 mb-1">Common Mistakes</div>
+                      <p>{previewLang === 'si' ? previewLesson.commonMistakesSi || previewLesson.commonMistakesEn : previewLesson.commonMistakesEn}</p>
+                    </div>
+                  )}
+                  {previewLesson.troubleshootingTipsEn && (
+                    <div className="p-3 rounded-lg bg-cyan-500/5 border border-cyan-500/20">
+                      <div className="font-semibold text-cyan-400 mb-1">Troubleshooting Tips</div>
+                      <p>{previewLang === 'si' ? previewLesson.troubleshootingTipsSi || previewLesson.troubleshootingTipsEn : previewLesson.troubleshootingTipsEn}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="p-3 rounded-lg bg-emerald-500/5 border border-emerald-500/20">
+                <div className="font-semibold text-emerald-500 mb-1">Summary</div>
+                <p>{previewLang === 'si' ? previewLesson.summarySi || previewLesson.summaryEn : previewLesson.summaryEn}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reusable Admin Confirmation Modal */}
+      <AdminConfirmModal
+        config={confirmConfig}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmConfig(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </div>
   );
 };

@@ -3,11 +3,13 @@ import {
   Award,
   Bookmark,
   BookOpen,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Flame,
   FlaskConical,
+  Network,
   NotebookPen,
   Play,
   Search,
@@ -62,6 +64,7 @@ export const AcademyHome: React.FC<AcademyHomeProps> = ({
   const [activeCourseQuiz, setActiveCourseQuiz] = useState<ManagedQuizRecord | null>(null);
   const t = UI_TRANSLATIONS[lang].academy;
   const [tab, setTab] = useState<'courses' | 'bookmarks' | 'notes' | 'certificates'>('courses');
+  const [trackFilter, setTrackFilter] = useState<'all' | 'networking' | 'cctv'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedCourseId, setExpandedCourseId] = useState<string>('level-1');
 
@@ -69,6 +72,21 @@ export const AcademyHome: React.FC<AcademyHomeProps> = ({
     () => courses.filter((c) => c.published),
     [courses]
   );
+
+  const networkingCoursesCount = useMemo(
+    () => publishedCourses.filter((c) => (c.category || 'networking') === 'networking').length,
+    [publishedCourses]
+  );
+
+  const cctvCoursesCount = useMemo(
+    () => publishedCourses.filter((c) => c.category === 'cctv').length,
+    [publishedCourses]
+  );
+
+  const filteredTrackCourses = useMemo(() => {
+    if (trackFilter === 'all') return publishedCourses;
+    return publishedCourses.filter((c) => (c.category || 'networking') === trackFilter);
+  }, [publishedCourses, trackFilter]);
 
   const totalLessonsCount = useMemo(
     () => publishedCourses.reduce((acc, c) => acc + c.lessons.length, 0),
@@ -310,7 +328,38 @@ export const AcademyHome: React.FC<AcademyHomeProps> = ({
         {/* Courses Catalog Tab */}
         {tab === 'courses' && !searchQuery.trim() && (
           <div className="space-y-4">
-            {publishedCourses.map((course) => {
+            {/* Academy Track Switcher */}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all' as const, label: `${t.allTracks} (${publishedCourses.length})`, icon: BookOpen },
+                  { id: 'networking' as const, label: `${t.networkingTrack} (${networkingCoursesCount})`, icon: Network },
+                  { id: 'cctv' as const, label: `${t.cctvTrack} (${cctvCoursesCount})`, icon: Camera },
+                ]
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = trackFilter === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTrackFilter(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors ${
+                      active
+                        ? item.id === 'cctv'
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-sky-600 text-white border-sky-500'
+                        : 'bg-[var(--nl-bg-surface)] text-[var(--nl-text-secondary)] border-[var(--nl-border)] hover:text-[var(--nl-text-primary)] hover:border-sky-500/50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredTrackCourses.map((course) => {
               const completedInCourse = course.lessons.filter((l) =>
                 progress.completedLessons.includes(l.id)
               ).length;
@@ -341,11 +390,18 @@ export const AcademyHome: React.FC<AcademyHomeProps> = ({
                     className="w-full text-left p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[var(--nl-bg-surface-2)]/60 transition-colors"
                   >
                     <div className="space-y-1.5 flex-1 min-w-0">
-                      <div className="text-xs font-mono text-sky-500 font-semibold">
-                        Level {course.level} · {course.lessons.length}{' '}
-                        {lang === 'si' ? 'පාඩම්' : 'Lessons'} · ~{course.estimatedHours}h
-                        {labsInCourse.length > 0 &&
-                          ` · ${labsCompleted}/${labsInCourse.length} Labs`}
+                      <div
+                        className={`text-xs font-mono font-semibold flex flex-wrap items-center gap-2 ${
+                          course.category === 'cctv' ? 'text-emerald-500' : 'text-sky-500'
+                        }`}
+                      >
+                        <span>
+                          {course.category === 'cctv' ? 'CCTV Track' : `Level ${course.level}`} ·{' '}
+                          {course.lessons.length} {lang === 'si' ? 'පාඩම්' : 'Lessons'} · ~
+                          {course.estimatedHours}h
+                          {labsInCourse.length > 0 &&
+                            ` · ${labsCompleted}/${labsInCourse.length} Labs`}
+                        </span>
                       </div>
                       <h2 className="text-base sm:text-lg font-bold text-[var(--nl-text-primary)]">
                         {pickText(course.title, lang)}
