@@ -57,6 +57,7 @@ import {
   saveGuestCareerProgress,
   saveGuestChallengeResult,
   saveGuestOfficeProjectComponent,
+  type OfficeSaveContext,
 } from './services/itWorldService';
 import type { CctvSystemMode, CctvTopologyState } from './types/cctv';
 import type {
@@ -265,6 +266,10 @@ export default function App() {
   } | null>(null);
   const activeOfficeProjectRef = useRef<VirtualOfficeProject>(activeOfficeProject);
   activeOfficeProjectRef.current = activeOfficeProject;
+  const officeProjectsRef = useRef<VirtualOfficeProject[]>(officeProjects);
+  officeProjectsRef.current = officeProjects;
+  const officeReturnContextRef = useRef(officeReturnContext);
+  officeReturnContextRef.current = officeReturnContext;
 
   // Strictly validated floor-plan contexts (null for all standalone Network/CCTV projects)
   const activeOfficeNetContext = useMemo(() => {
@@ -477,7 +482,15 @@ export default function App() {
               : Promise.resolve([]),
             loadCloudQuizAttempts(firebaseUser.uid, currentLang).catch(() => []),
             loadCloudCertificates(firebaseUser.uid, currentLang).catch(() => []),
-            loadCloudOfficeProjects(firebaseUser.uid).catch(() => []),
+            loadCloudOfficeProjects(firebaseUser.uid).catch((err) => {
+              console.error('[PrasaTek Office Load Error]', {
+                code: (err as { code?: string })?.code || 'unknown',
+                message: err instanceof Error ? err.message : String(err),
+                operation: 'list',
+                path: `users/${firebaseUser.uid}/officeProjects`,
+              });
+              return [] as VirtualOfficeProject[];
+            }),
             loadCloudChallengeResults(firebaseUser.uid).catch(() => ({})),
             loadCloudCareerProgress(firebaseUser.uid).catch(() => ({})),
           ]);
@@ -491,7 +504,17 @@ export default function App() {
         setCertificates(certs);
         const normalizedOffice = cOffice.map(normalizeOfficeProject);
         setOfficeProjects(normalizedOffice);
-        if (normalizedOffice.length > 0) setActiveOfficeProject(normalizedOffice[0]);
+        if (normalizedOffice.length > 0 && !officeReturnContextRef.current) {
+          setActiveOfficeProject((curr) => {
+            const matched = normalizedOffice.find((p) => p.id === curr.id);
+            if (matched) {
+              activeOfficeProjectRef.current = matched;
+              return matched;
+            }
+            activeOfficeProjectRef.current = normalizedOffice[0];
+            return normalizedOffice[0];
+          });
+        }
         setChallengeResults(cChallenges);
         setCareerProgress(cCareer);
         return claims;
@@ -746,93 +769,177 @@ export default function App() {
   };
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
-    const currentOffice = activeOfficeProjectRef.current;
+    const isOfficeNet = updatedProject.id.startsWith('office_net_');
+    const isOfficeCctv = updatedProject.id.startsWith('office_cctv_');
 
     // Sync integrated Network Office edits back into ONLY networkTopology (+ department equipment placements)
-    if (updatedProject.id === `office_net_${currentOffice.id}`) {
+    if (isOfficeNet) {
+      const targetOfficeId = updatedProject.id.slice('office_net_'.length);
+      const retCtx = officeReturnContextRef.current;
+      const targetOffice =
+        activeOfficeProjectRef.current.id === targetOfficeId
+          ? activeOfficeProjectRef.current
+          : officeProjectsRef.current.find((p) => p.id === targetOfficeId) || null;
+
       setSaveStatus('saving');
       setSaveError(null);
       try {
+        if (!targetOfficeId || !targetOffice) {
+          throw Object.assign(
+            new Error(
+              `Invalid project context: Virtual Office project "${targetOfficeId || 'missing'}" could not be found. Reopen the department from Virtual Office Builder.`
+            ),
+            { code: 'invalid-context' }
+          );
+        }
         const netCtx =
-          officeReturnContext?.officeProjectId === currentOffice.id
+          retCtx?.officeProjectId === targetOffice.id
             ? buildValidatedOfficeSimulatorContext(
-                currentOffice,
-                officeReturnContext.floorId,
-                officeReturnContext.departmentId,
+                targetOffice,
+                retCtx.floorId,
+                retCtx.departmentId,
                 'network'
               )
             : null;
-        if (netCtx) {
-          const merged = mergeDepartmentNetworkIntoOffice(
-            currentOffice,
-            netCtx.floorId,
-            netCtx.departmentId,
-            updatedProject.topology
-          );
-          await handleSaveOfficeProject(merged, ['network', 'equipment']);
-        } else {
-          await handleSaveOfficeProject(
-            { ...currentOffice, networkTopology: updatedProject.topology },
-            ['network']
+        if (!netCtx) {
+          throw Object.assign(
+            new Error(
+              `Invalid project context: Department "${retCtx?.departmentId || 'missing'}" on floor "${retCtx?.floorId || 'missing'}" was not found in "${targetOffice.name}". Refusing to overwrite building-wide network data.`
+            ),
+            { code: 'invalid-context' }
           );
         }
+        const merged = mergeDepartmentNetworkIntoOffice(
+          targetOffice,
+          netCtx.floorId,
+          netCtx.departmentId,
+          updatedProject.topology
+        );
+        const savedOffice = await handleSaveOfficeProject(merged, ['network', 'equipment'], {
+          officeProjectId: targetOffice.id,
+          floorId: netCtx.floorId,
+          departmentId: netCtx.departmentId,
+          workspaceType: 'network',
+          scopes: ['network', 'equipment'],
+        });
         setActiveProject({
           ...updatedProject,
+          projectId: updatedProject.id,
           storageType: user ? 'cloud' : 'local',
-          updatedAt: Date.now(),
+          updatedAt: savedOffice?.lastSavedAt || Date.now(),
         });
         setSaveStatus('saved');
       } catch (err) {
-        const msg = formatFirestoreError(err, lang);
+        const errCode = (err as { code?: string })?.code;
+        const msg =
+          err instanceof Error &&
+          (errCode ||
+            /^(Permission denied|Project not found|Invalid project context|Invalid data structure|Network connection problem|Authentication required|Firestore write failed|Firestore quota exceeded)/.test(
+              err.message
+            ))
+            ? err.message
+            : formatFirestoreError(err, lang);
+        console.error('[PrasaTek Integrated Network Save Failed]', {
+          code: errCode || 'unknown',
+          message: err instanceof Error ? err.message : String(err),
+          operation: 'saveIntegratedNetwork',
+          path: user
+            ? `users/${user.uid}/officeProjects/${targetOfficeId}`
+            : `localStorage/officeProjects/${targetOfficeId}`,
+          officeProjectId: targetOfficeId,
+          floorId: retCtx?.floorId,
+          departmentId: retCtx?.departmentId,
+          workspaceType: 'network',
+        });
         setSaveStatus('error');
         setSaveError(msg);
-        throw new Error(msg);
+        throw Object.assign(new Error(msg), { code: errCode || 'unknown' });
       }
       return;
     }
 
     // Sync integrated CCTV Office edits back into ONLY cctvTopology (+ department equipment placements)
-    if (
-      updatedProject.id === `office_cctv_${currentOffice.id}` &&
-      updatedProject.cctvTopology
-    ) {
+    if (isOfficeCctv && updatedProject.cctvTopology) {
+      const targetOfficeId = updatedProject.id.slice('office_cctv_'.length);
+      const retCtx = officeReturnContextRef.current;
+      const targetOffice =
+        activeOfficeProjectRef.current.id === targetOfficeId
+          ? activeOfficeProjectRef.current
+          : officeProjectsRef.current.find((p) => p.id === targetOfficeId) || null;
+
       setSaveStatus('saving');
       setSaveError(null);
       try {
+        if (!targetOfficeId || !targetOffice) {
+          throw Object.assign(
+            new Error(
+              `Invalid project context: Virtual Office project "${targetOfficeId || 'missing'}" could not be found. Reopen the department from Virtual Office Builder.`
+            ),
+            { code: 'invalid-context' }
+          );
+        }
         const cctvCtx =
-          officeReturnContext?.officeProjectId === currentOffice.id
+          retCtx?.officeProjectId === targetOffice.id
             ? buildValidatedOfficeSimulatorContext(
-                currentOffice,
-                officeReturnContext.floorId,
-                officeReturnContext.departmentId,
+                targetOffice,
+                retCtx.floorId,
+                retCtx.departmentId,
                 'cctv'
               )
             : null;
-        if (cctvCtx) {
-          const merged = mergeDepartmentCctvIntoOffice(
-            currentOffice,
-            cctvCtx.floorId,
-            cctvCtx.departmentId,
-            updatedProject.cctvTopology
-          );
-          await handleSaveOfficeProject(merged, ['cctv', 'equipment']);
-        } else {
-          await handleSaveOfficeProject(
-            { ...currentOffice, cctvTopology: updatedProject.cctvTopology },
-            ['cctv']
+        if (!cctvCtx) {
+          throw Object.assign(
+            new Error(
+              `Invalid project context: Department "${retCtx?.departmentId || 'missing'}" on floor "${retCtx?.floorId || 'missing'}" was not found in "${targetOffice.name}". Refusing to overwrite building-wide CCTV data.`
+            ),
+            { code: 'invalid-context' }
           );
         }
+        const merged = mergeDepartmentCctvIntoOffice(
+          targetOffice,
+          cctvCtx.floorId,
+          cctvCtx.departmentId,
+          updatedProject.cctvTopology
+        );
+        const savedOffice = await handleSaveOfficeProject(merged, ['cctv', 'equipment'], {
+          officeProjectId: targetOffice.id,
+          floorId: cctvCtx.floorId,
+          departmentId: cctvCtx.departmentId,
+          workspaceType: 'cctv',
+          scopes: ['cctv', 'equipment'],
+        });
         setActiveProject({
           ...updatedProject,
+          projectId: updatedProject.id,
           storageType: user ? 'cloud' : 'local',
-          updatedAt: Date.now(),
+          updatedAt: savedOffice?.lastSavedAt || Date.now(),
         });
         setSaveStatus('saved');
       } catch (err) {
-        const msg = formatFirestoreError(err, lang);
+        const errCode = (err as { code?: string })?.code;
+        const msg =
+          err instanceof Error &&
+          (errCode ||
+            /^(Permission denied|Project not found|Invalid project context|Invalid data structure|Network connection problem|Authentication required|Firestore write failed|Firestore quota exceeded)/.test(
+              err.message
+            ))
+            ? err.message
+            : formatFirestoreError(err, lang);
+        console.error('[PrasaTek Integrated CCTV Save Failed]', {
+          code: errCode || 'unknown',
+          message: err instanceof Error ? err.message : String(err),
+          operation: 'saveIntegratedCctv',
+          path: user
+            ? `users/${user.uid}/officeProjects/${targetOfficeId}`
+            : `localStorage/officeProjects/${targetOfficeId}`,
+          officeProjectId: targetOfficeId,
+          floorId: retCtx?.floorId,
+          departmentId: retCtx?.departmentId,
+          workspaceType: 'cctv',
+        });
         setSaveStatus('error');
         setSaveError(msg);
-        throw new Error(msg);
+        throw Object.assign(new Error(msg), { code: errCode || 'unknown' });
       }
       return;
     }
@@ -1268,43 +1375,53 @@ export default function App() {
 
   const handleSaveOfficeProject = async (
     proj: VirtualOfficeProject,
-    scopes: OfficeSaveScope[] = ['full']
-  ) => {
+    scopes: OfficeSaveScope[] = ['full'],
+    context?: OfficeSaveContext
+  ): Promise<VirtualOfficeProject> => {
     const normalized = normalizeOfficeProject(proj);
     if (user) {
       const saved = normalizeOfficeProject(
-        await saveCloudOfficeProjectComponent(user.uid, normalized, scopes)
+        await saveCloudOfficeProjectComponent(user.uid, normalized, scopes, context)
       );
-      setActiveOfficeProject((curr) => {
-        if (curr.id !== saved.id) return saved;
-        // Preserve any newer local edits made while the async cloud write was in flight
-        if ((curr.updatedAt || 0) > (normalized.updatedAt || 0)) {
-          return {
-            ...curr,
-            ownerId: saved.ownerId,
-            storageType: saved.storageType,
-            version: saved.version,
-            lastSavedAt: saved.lastSavedAt,
-          };
-        }
-        return saved;
+      if (activeOfficeProjectRef.current.id !== saved.id) {
+        activeOfficeProjectRef.current = saved;
+      } else if ((activeOfficeProjectRef.current.updatedAt || 0) > (normalized.updatedAt || 0)) {
+        activeOfficeProjectRef.current = {
+          ...activeOfficeProjectRef.current,
+          ownerId: saved.ownerId,
+          storageType: saved.storageType,
+          version: saved.version,
+          lastSavedAt: saved.lastSavedAt,
+        };
+      } else {
+        activeOfficeProjectRef.current = saved;
+      }
+      setActiveOfficeProject(activeOfficeProjectRef.current);
+      setOfficeProjects((prev) => {
+        const next = [saved, ...prev.filter((p) => p.id !== saved.id)];
+        officeProjectsRef.current = next;
+        return next;
       });
-      setOfficeProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+      return saved;
     } else {
       const saved = normalizeOfficeProject(saveGuestOfficeProjectComponent(normalized, scopes));
-      setActiveOfficeProject((curr) => {
-        if (curr.id !== saved.id) return saved;
-        if ((curr.updatedAt || 0) > (normalized.updatedAt || 0)) {
-          return {
-            ...curr,
-            storageType: saved.storageType,
-            version: saved.version,
-            lastSavedAt: saved.lastSavedAt,
-          };
-        }
-        return saved;
-      });
-      setOfficeProjects(loadGuestOfficeProjects().map(normalizeOfficeProject));
+      if (activeOfficeProjectRef.current.id !== saved.id) {
+        activeOfficeProjectRef.current = saved;
+      } else if ((activeOfficeProjectRef.current.updatedAt || 0) > (normalized.updatedAt || 0)) {
+        activeOfficeProjectRef.current = {
+          ...activeOfficeProjectRef.current,
+          storageType: saved.storageType,
+          version: saved.version,
+          lastSavedAt: saved.lastSavedAt,
+        };
+      } else {
+        activeOfficeProjectRef.current = saved;
+      }
+      setActiveOfficeProject(activeOfficeProjectRef.current);
+      const next = loadGuestOfficeProjects().map(normalizeOfficeProject);
+      officeProjectsRef.current = next;
+      setOfficeProjects(next);
+      return saved;
     }
   };
 
@@ -1679,7 +1796,9 @@ export default function App() {
               ? officeReturnContext.subView
               : undefined
           }
-          onSaveProject={handleSaveOfficeProject}
+          onSaveProject={async (proj, scopes) => {
+            await handleSaveOfficeProject(proj, scopes);
+          }}
           onDeleteProject={handleDeleteOfficeProject}
           onSelectProject={(proj) => setActiveOfficeProject(normalizeOfficeProject(proj))}
           onNewProject={() => setActiveOfficeProject(createFourFloorStarterProject())}
@@ -1692,12 +1811,14 @@ export default function App() {
               ctx?.departmentId,
               'network'
             );
-            setOfficeReturnContext({
+            const nextReturnCtx = {
               officeProjectId: currentOffice.id,
               floorId: netCtx?.floorId ?? ctx?.floorId,
               departmentId: netCtx?.departmentId ?? ctx?.departmentId,
-              subView: ctx?.subView || 'network',
-            });
+              subView: ctx?.subView || ('network' as const),
+            };
+            officeReturnContextRef.current = nextReturnCtx;
+            setOfficeReturnContext(nextReturnCtx);
             const deptTopology = netCtx
               ? extractDepartmentNetworkTopology(currentOffice, netCtx.departmentId)
               : currentOffice.networkTopology;
@@ -1713,6 +1834,7 @@ export default function App() {
               'network'
             );
             netProj.id = `office_net_${currentOffice.id}`;
+            netProj.projectId = netProj.id;
             netProj.updatedAt = currentOffice.lastSavedAt || currentOffice.updatedAt;
             setSaveStatus('idle');
             setSaveError(null);
@@ -1727,12 +1849,14 @@ export default function App() {
               ctx?.departmentId,
               'cctv'
             );
-            setOfficeReturnContext({
+            const nextReturnCtx = {
               officeProjectId: currentOffice.id,
               floorId: cctvCtx?.floorId ?? ctx?.floorId,
               departmentId: cctvCtx?.departmentId ?? ctx?.departmentId,
-              subView: ctx?.subView || 'cctv',
-            });
+              subView: ctx?.subView || ('cctv' as const),
+            };
+            officeReturnContextRef.current = nextReturnCtx;
+            setOfficeReturnContext(nextReturnCtx);
             const deptCctv = cctvCtx
               ? extractDepartmentCctvTopology(currentOffice, cctvCtx.departmentId)
               : currentOffice.cctvTopology;
@@ -1749,6 +1873,7 @@ export default function App() {
               deptCctv
             );
             cctvProj.id = `office_cctv_${currentOffice.id}`;
+            cctvProj.projectId = cctvProj.id;
             cctvProj.updatedAt = currentOffice.lastSavedAt || currentOffice.updatedAt;
             setSaveStatus('idle');
             setSaveError(null);

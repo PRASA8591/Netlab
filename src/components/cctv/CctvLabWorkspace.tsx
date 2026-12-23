@@ -613,9 +613,33 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
         </div>
       )}
 
+      {effectiveSaveError && !returnBlockError && (
+        <div
+          role="alert"
+          className="shrink-0 px-3 py-1.5 bg-red-600/15 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200"
+        >
+          <span className="break-words">
+            <strong>Save failed:</strong> {effectiveSaveError}
+          </span>
+          <button
+            type="button"
+            disabled={saving || saveStatus === 'saving'}
+            onClick={() => {
+              void handleSaveManual();
+            }}
+            className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white font-semibold text-[11px] shrink-0"
+          >
+            Retry Save
+          </button>
+        </div>
+      )}
+
       {returnBlockError && (
-        <div className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
-          <span>
+        <div
+          role="alert"
+          className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200"
+        >
+          <span className="break-words">
             <strong>Save failed before returning:</strong> {returnBlockError}
           </span>
           <div className="flex items-center gap-2 shrink-0">

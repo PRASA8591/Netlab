@@ -168,6 +168,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [localSaveError, setLocalSaveError] = useState<string | null>(null);
   const [returningToOffice, setReturningToOffice] = useState(false);
   const [returnBlockError, setReturnBlockError] = useState<string | null>(null);
+  const [confirmLeaveDirty, setConfirmLeaveDirty] = useState(false);
   const [showFloorPlanRulers, setShowFloorPlanRulers] = useState(true);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [saveAsName, setSaveAsName] = useState(`${project.name} Copy`);
@@ -249,11 +250,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
 
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
-  const loadedProjectIdRef = useRef<string>(project.id);
+  const workspaceIdentityKey = `${project.id}:${officeFloorPlan?.departmentId || ''}`;
+  const loadedProjectIdRef = useRef<string>(workspaceIdentityKey);
 
   useEffect(() => {
-    if (loadedProjectIdRef.current !== project.id) {
-      loadedProjectIdRef.current = project.id;
+    if (loadedProjectIdRef.current !== workspaceIdentityKey) {
+      loadedProjectIdRef.current = workspaceIdentityKey;
       resetHistory(project.topology);
       setProjectName(project.name);
       setSelectedDeviceIds([]);
@@ -266,7 +268,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       replacePresentSilent(project.topology);
       setProjectName(project.name);
     }
-  }, [project.id, project.name, project.topology, readOnly, resetHistory, replacePresentSilent]);
+  }, [workspaceIdentityKey, project.name, project.topology, readOnly, resetHistory, replacePresentSilent]);
 
   // Keep latest snapshot ref always current for autosave, Ctrl+S, and Return to Office Builder
   const latestSnapshotRef = useRef<NetLabProject>({
@@ -328,8 +330,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setIsDirty(false);
     setLocalSaveError(null);
     setReturnBlockError(null);
+    setConfirmLeaveDirty(false);
     setLastSavedAt(project.updatedAt || null);
-  }, [project.id]);
+  }, [workspaceIdentityKey]);
 
   useEffect(() => {
     const serialized = JSON.stringify(topology);
@@ -1319,10 +1322,40 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </div>
       )}
 
+      {/* Save-failed diagnostic banner showing exact actionable reason (never hides error) */}
+      {effectiveSaveError && !returnBlockError && (
+        <div
+          role="alert"
+          className="shrink-0 px-3 py-1.5 bg-red-600/15 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200"
+        >
+          <span className="flex items-start gap-1.5 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+            <span className="break-words">
+              <strong>Save failed:</strong> {effectiveSaveError}
+            </span>
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={saving || saveStatus === 'saving'}
+              onClick={() => {
+                void handleSave();
+              }}
+              className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white font-semibold text-[11px]"
+            >
+              Retry Save
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Save-blocked inline warning before leaving */}
       {returnBlockError && (
-        <div className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
-          <span>
+        <div
+          role="alert"
+          className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200"
+        >
+          <span className="break-words">
             <strong>Save failed before returning:</strong> {returnBlockError}
           </span>
           <div className="flex items-center gap-2 shrink-0">
@@ -1344,13 +1377,71 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </div>
       )}
 
+      {/* Inline unsaved-changes confirmation before exiting via Projects button */}
+      {confirmLeaveDirty && (
+        <div
+          role="alert"
+          className="shrink-0 px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200"
+        >
+          <span>
+            <strong>Unsaved changes:</strong> Leaving now will skip syncing your latest edits to{' '}
+            {project.storageType === 'cloud' ? 'Cloud Firestore' : 'local storage'}.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                setConfirmLeaveDirty(false);
+                await handleSave();
+                if (!latestSnapshotRef.current || JSON.stringify(latestSnapshotRef.current.topology) === lastSavedTopologyJsonRef.current) {
+                  onBackToDashboard();
+                }
+              }}
+              className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px]"
+            >
+              Save &amp; Leave
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmLeaveDirty(false);
+                onBackToDashboard();
+              }}
+              className="px-2 py-0.5 rounded bg-amber-600/80 hover:bg-amber-600 text-white font-semibold text-[11px]"
+            >
+              Leave Without Saving
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmLeaveDirty(false)}
+              className="px-2 py-0.5 rounded border border-amber-400/40 text-amber-200 text-[11px]"
+            >
+              Stay
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Workspace Toolbar */}
       <div className="shrink-0 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
         {/* Left: Back & Project Name */}
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            onClick={onBackToDashboard}
+            onClick={() => {
+              const hasUnsaved =
+                !readOnly &&
+                (isDirty ||
+                  Boolean(effectiveSaveError) ||
+                  JSON.stringify(latestSnapshotRef.current.topology) !==
+                    lastSavedTopologyJsonRef.current);
+              if (hasUnsaved) {
+                setConfirmLeaveDirty(true);
+              } else {
+                onBackToDashboard();
+              }
+            }}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/50 rounded-lg transition-colors whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1753,9 +1844,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               {(effectiveSaveError || saveStatus === 'error') && (
                 <button
                   type="button"
-                  onClick={() => (onRetrySave || handleSave)(latestSnapshotRef.current)}
+                  disabled={saving || saveStatus === 'saving'}
+                  onClick={() => {
+                    void handleSave();
+                  }}
                   title={effectiveSaveError || saveError || tw.saveFailed}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700/60 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 rounded-lg whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700/60 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 disabled:opacity-60 rounded-lg whitespace-nowrap"
                 >
                   <AlertCircle className="w-3.5 h-3.5" />
                   <span>{tw.retry}</span>

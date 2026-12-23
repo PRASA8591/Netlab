@@ -3425,11 +3425,128 @@ async function runIntegratedSimulatorTests() {
   }
 }
 
+async function runOfficeSaveDiagnosticsTests() {
+  const {
+    validateOfficeFirestorePayload,
+    saveCloudOfficeProjectComponent,
+  } = await import('../src/services/itWorldService');
+  const { classifyFirebaseError } = await import('../src/services/firebase');
+  const {
+    createFourFloorStarterProject,
+    extractDepartmentNetworkTopology,
+    mergeDepartmentNetworkIntoOffice,
+  } = await import('../src/engine/officeBuildingEngine');
+  const { createDevice } = await import('../src/models/deviceFactory');
+
+  // 8a: Full multi-device HR network topology passes Firestore payload validation & size limits
+  const proj = createFourFloorStarterProject();
+  const hrDept = proj.floors![1].departments.find((d) => d.id === 'd-hrd')!;
+  const net = extractDepartmentNetworkTopology(proj, hrDept.id);
+  const pc = createDevice('pc', 140, 140, net.devices);
+  pc.interfaces[0].ipAddress = '192.168.22.40';
+  pc.interfaces[0].subnetMask = '255.255.255.0';
+  pc.defaultGateway = '192.168.22.1';
+  const sw = createDevice('switch-l2', 320, 140, [...net.devices, pc]);
+  sw.vlans = [{ id: 1, name: 'default' }, { id: 22, name: 'HR' }];
+  const rtr = createDevice('router', 500, 140, [...net.devices, pc, sw]);
+  rtr.interfaces[0].ipAddress = '192.168.22.1';
+  rtr.interfaces[0].subnetMask = '255.255.255.0';
+  const srv = createDevice('server', 640, 220, [...net.devices, pc, sw, rtr]);
+  srv.interfaces[0].ipAddress = '192.168.22.10';
+  srv.interfaces[0].subnetMask = '255.255.255.0';
+  net.devices.push(pc, sw, rtr, srv);
+  net.connections.push({
+    id: 'conn_hr_diag_1',
+    sourceDeviceId: pc.id,
+    sourceInterfaceId: pc.interfaces[0].id,
+    targetDeviceId: sw.id,
+    targetInterfaceId: sw.interfaces[0].id,
+    cableType: 'straight-through',
+  });
+  const merged = mergeDepartmentNetworkIntoOffice(proj, 'fl-1', hrDept.id, net);
+  const cleanPatch = validateOfficeFirestorePayload(
+    {
+      ownerId: 'uid_test',
+      id: merged.id,
+      name: merged.name,
+      storageType: 'cloud',
+      version: 2,
+      lastSavedAt: Date.now(),
+      updatedAt: Date.now(),
+      networkTopology: merged.networkTopology,
+      equipment: merged.equipment,
+    },
+    `users/uid_test/officeProjects/${merged.id}`
+  );
+  assert.ok(cleanPatch.networkTopology && cleanPatch.equipment);
+  const restoredHr = extractDepartmentNetworkTopology(merged, hrDept.id);
+  assert.equal(restoredHr.devices.find((d) => d.id === pc.id)?.interfaces[0].ipAddress, '192.168.22.40');
+  assert.equal(restoredHr.devices.find((d) => d.id === pc.id)?.defaultGateway, '192.168.22.1');
+  assert.equal(restoredHr.devices.find((d) => d.id === rtr.id)?.interfaces[0].ipAddress, '192.168.22.1');
+  assert.equal(restoredHr.devices.find((d) => d.id === sw.id)?.vlans?.some((v) => v.id === 22), true);
+  assert.equal(restoredHr.devices.find((d) => d.id === srv.id)?.serverServices?.dns.enabled, true);
+  assert.equal(restoredHr.connections.some((c) => c.id === 'conn_hr_diag_1'), true);
+  // Ensure walls, rooms, CCTV, other depts & server room preserved
+  assert.equal(merged.floors!.length, proj.floors!.length);
+  assert.equal(merged.serverRoom!.id, proj.serverRoom!.id);
+  assert.equal(merged.cctvTopology.devices.length, proj.cctvTopology.devices.length);
+  assert.equal(
+    merged.floors![1].departments.find((d) => d.id === 'd-hrd')!.walls!.length,
+    proj.floors![1].departments.find((d) => d.id === 'd-hrd')!.walls!.length
+  );
+  passedCount += 1;
+  console.log('PASS: Test 8 — Full HR network config validates for Firestore & preserves walls/CCTV/floors/server room');
+
+  // 8b: Invalid payloads (NaN, nested array, >1MB) rejected with exact diagnostic codes
+  assert.throws(
+    () => validateOfficeFirestorePayload({ bad: Number.NaN }, 'users/u/officeProjects/p'),
+    (e: unknown) => (e as { code?: string }).code === 'invalid-payload'
+  );
+  assert.throws(
+    () => validateOfficeFirestorePayload({ matrix: [[1, 2]] }, 'users/u/officeProjects/p'),
+    (e: unknown) => (e as { code?: string }).code === 'invalid-payload'
+  );
+  assert.throws(
+    () => validateOfficeFirestorePayload({ huge: 'x'.repeat(1_050_000) }, 'users/u/officeProjects/p'),
+    (e: unknown) => (e as { code?: string }).code === 'document-too-large'
+  );
+
+  // 8c: Invalid context / name / unauthenticated write rejected with clear diagnostic messages
+  await assert.rejects(
+    () => saveCloudOfficeProjectComponent('uid_test', { ...proj, id: 'bad/id' }, ['network', 'equipment']),
+    (e: unknown) =>
+      (e as { code?: string }).code === 'invalid-context' &&
+      (e as Error).message.includes('Invalid project context')
+  );
+  await assert.rejects(
+    () => saveCloudOfficeProjectComponent('uid_test', { ...proj, name: '   ' }, ['network', 'equipment']),
+    (e: unknown) =>
+      (e as { code?: string }).code === 'invalid-payload' &&
+      (e as Error).message.includes('Invalid data structure')
+  );
+  await assert.rejects(
+    () => saveCloudOfficeProjectComponent('uid_test', proj, ['network', 'equipment']),
+    (e: unknown) =>
+      (e as { code?: string }).code === 'unauthenticated' &&
+      (e as Error).message.includes('Authentication required')
+  );
+
+  // 8d: Diagnostic error classification messages are specific and actionable
+  assert.match(classifyFirebaseError({ code: 'permission-denied' }, 'en', 'users/u/officeProjects/p'), /Permission denied/);
+  assert.match(classifyFirebaseError({ code: 'not-found' }, 'en', 'users/u/officeProjects/p'), /Project not found/);
+  assert.match(classifyFirebaseError({ code: 'invalid-context', message: 'Missing department' }, 'en'), /Invalid project context/);
+  assert.match(classifyFirebaseError({ code: 'unavailable' }, 'en'), /Network connection problem/);
+  assert.match(classifyFirebaseError({ code: 'invalid-argument', message: 'bad field' }, 'en'), /Invalid data structure/);
+  passedCount += 1;
+  console.log('PASS: Test 9 — Save diagnostics catch invalid IDs/names/payloads/size/auth & classify errors cleanly');
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
   .then(() => runMultiFloorOfficeBuilderTests())
   .then(() => runDepartmentLayoutAndPersistenceTests())
   .then(() => runIntegratedSimulatorTests())
+  .then(() => runOfficeSaveDiagnosticsTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

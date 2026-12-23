@@ -175,49 +175,81 @@ export function classifyFirebaseError(
   const message = errObj.message || '';
   const targetLabel = path ? ` (${path})` : '';
 
+  if (code === 'invalid-context') {
+    return message
+      ? `Invalid project context${targetLabel}: ${message}`
+      : `Invalid project context${targetLabel}. Reopen the department from Virtual Office Builder and try again.`;
+  }
+  if (code === 'invalid-payload') {
+    return message
+      ? `Invalid data structure${targetLabel}: ${message}`
+      : `Invalid data structure${targetLabel}: Please verify device fields and retry.`;
+  }
+  if (code === 'document-too-large') {
+    return message
+      ? `Firestore write failed (size limit)${targetLabel}: ${message}`
+      : `Firestore write failed${targetLabel}: Project exceeds Firestore's 1 MB document size limit.`;
+  }
   if (code === 'permission-denied' || message.includes('Missing or insufficient permissions')) {
     return lang === 'si'
       ? `අවසරය ප්‍රතික්ෂේප විය${targetLabel}: කරුණාකර Firebase Console හි යාවත්කාලීන කළ firestore.rules ප්‍රකාශයට පත් කර ඇති බව තහවුරු කරන්න.`
-      : `Permission denied${targetLabel}: Verify you are signed in as the resource owner and that the updated firestore.rules are published in Firebase Console.`;
+      : `Permission denied${targetLabel}: Verify you are signed in as the project owner and that the current firestore.rules are published in Firebase Console.`;
   }
   if (code === 'unauthenticated') {
     return lang === 'si'
       ? 'ඔබගේ පිවිසුම් සැසිය අවලංගු වී ඇත. කරුණාකර නැවත Sign In වන්න.'
-      : 'Authentication required: Please sign in again to sync with Cloud Firestore.';
+      : 'Authentication required: Please sign in again to save to Cloud Firestore.';
   }
-  if (code === 'unavailable' || message.includes('offline')) {
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    message.toLowerCase().includes('offline') ||
+    message.toLowerCase().includes('network')
+  ) {
     return lang === 'si'
-      ? 'Cloud Firestore වෙත සම්බන්ධ විය නොහැක (Offline/Network Error). වෙනස්කම් තාවකාලිකව Local ලෙස සුරැකේ.'
-      : 'Cloud Firestore is offline or unreachable. Changes are preserved locally until reconnected.';
+      ? 'Cloud Firestore වෙත සම්බන්ධ විය නොහැක (Network Connection Error). වෙනස්කම් තාවකාලිකව Local ලෙස සුරැකේ.'
+      : 'Network connection problem: Cloud Firestore is offline, unreachable, or timed out. Changes are kept locally until reconnected.';
   }
   if (code === 'invalid-argument' || message.includes('Unsupported field value')) {
     return lang === 'si'
       ? 'වලංගු නොවන දත්ත ආකෘතියක් හඳුනාගත්තේය. කරුණාකර නැවත උත්සාහ කරන්න.'
-      : 'Invalid Firestore payload rejected by SDK. Please verify fields and retry.';
+      : `Invalid data structure${targetLabel}: Firestore rejected the payload (${message || 'unsupported field value'}).`;
   }
   if (code === 'not-found') {
     return lang === 'si'
       ? `ඉල්ලූ Cloud ලේඛනය හමු නොවීය${targetLabel}.`
-      : `Requested Cloud Firestore document was not found${targetLabel}.`;
+      : `Project not found${targetLabel}: Target Cloud Firestore document does not exist.`;
   }
   if (code === 'resource-exhausted') {
     return lang === 'si'
       ? 'Firebase දත්ත සීමාව (Quota) ඉක්මවා ඇත. මඳ වේලාවකින් නැවත උත්සාහ කරන්න.'
       : 'Firestore quota exceeded. Please wait briefly before retrying.';
   }
+  if (code === 'failed-precondition') {
+    return `Firestore write failed (precondition)${targetLabel}: Refresh the project and retry.`;
+  }
+  if (code === 'aborted' || code === 'cancelled') {
+    return `Firestore write failed (interrupted)${targetLabel}: Conflicting update interrupted the save. Please retry.`;
+  }
 
-  return message || (lang === 'si' ? 'Cloud දෝෂයක් ඇති විය.' : 'Failed to sync with Cloud Firestore.');
+  return message
+    ? `Firestore write failed${targetLabel}: ${message}`
+    : lang === 'si'
+    ? 'Cloud දෝෂයක් ඇති විය.'
+    : `Firestore write failed${targetLabel}.`;
 }
 
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'en',
+  context?: Record<string, unknown>
 ): Error {
-  const errInfo: FirestoreErrorInfo = {
+  const errCode = (error as { code?: string })?.code || 'unknown';
+  const errInfo: FirestoreErrorInfo & { context?: Record<string, unknown> } = {
     error: error instanceof Error ? error.message : String(error),
-    code: (error as { code?: string })?.code || 'unknown',
+    code: errCode,
     operationType,
     path,
     authInfo: {
@@ -225,11 +257,12 @@ export function handleFirestoreError(
       email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
     },
+    ...(context ? { context } : {}),
   };
   if (typeof console !== 'undefined' && console.error) {
     console.error('[PrasaTek Firestore Error]', errInfo);
   }
-  return new Error(classifyFirebaseError(error, lang, path));
+  return Object.assign(new Error(classifyFirebaseError(error, lang, path)), { code: errCode });
 }
 
 export async function testFirestoreConnection(): Promise<{

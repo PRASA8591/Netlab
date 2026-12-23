@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -10,7 +11,13 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { db, sanitizeForFirestore } from './firebase';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  sanitizeForFirestore,
+  waitForAuthenticatedUser,
+} from './firebase';
 import type {
   CareerJobProgress,
   ChallengeCompletionRecord,
@@ -29,6 +36,97 @@ export interface OfficeRecoveryDraft {
   project: VirtualOfficeProject;
   pendingScopes: OfficeSaveScope[];
   savedAt: number;
+}
+
+export interface OfficeSaveContext {
+  officeProjectId?: string;
+  floorId?: string;
+  departmentId?: string;
+  workspaceType?: 'network' | 'cctv' | 'office';
+  scopes?: OfficeSaveScope[];
+}
+
+const FIRESTORE_SAFE_DOC_BYTE_LIMIT = 1_000_000;
+const inFlightOfficeSaves = new Map<string, Promise<VirtualOfficeProject>>();
+
+function isValidFirestoreDocId(id: unknown): id is string {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (!trimmed || trimmed.length > 1500) return false;
+  if (trimmed === '.' || trimmed === '..' || trimmed.includes('/')) return false;
+  return true;
+}
+
+function measureUtf8Bytes(value: unknown): number {
+  const json = JSON.stringify(value);
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(json).length;
+  }
+  return json.length;
+}
+
+/** Validates a sanitized payload has zero nested arrays, non-finite numbers, or functions. */
+function findInvalidFirestoreValue(value: unknown, path = 'root'): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? null : `Non-finite number (${String(value)}) at ${path}`;
+  }
+  if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') {
+    return `Unsupported value type (${typeof value}) at ${path}`;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (Array.isArray(item)) {
+        return `Nested array is not supported by Firestore at ${path}[${i}]`;
+      }
+      const nestedErr = findInvalidFirestoreValue(item, `${path}[${i}]`);
+      if (nestedErr) return nestedErr;
+    }
+    return null;
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return null; // Preserve Firestore FieldValue / Date instances
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.includes('__')) {
+        return `Reserved field name "${k}" at ${path}`;
+      }
+      const nestedErr = findInvalidFirestoreValue(v, `${path}.${k}`);
+      if (nestedErr) return nestedErr;
+    }
+  }
+  return null;
+}
+
+export function validateOfficeFirestorePayload(
+  payload: Record<string, unknown>,
+  targetPath: string
+): Record<string, unknown> {
+  const sanitized = sanitizeForFirestore(payload);
+  const invalidReason = findInvalidFirestoreValue(sanitized);
+  if (invalidReason) {
+    throw Object.assign(new Error(invalidReason), {
+      code: 'invalid-payload',
+      path: targetPath,
+    });
+  }
+  const bytes = measureUtf8Bytes(sanitized);
+  if (bytes > FIRESTORE_SAFE_DOC_BYTE_LIMIT) {
+    throw Object.assign(
+      new Error(
+        `Serialized size ${(bytes / 1024).toFixed(1)} KB exceeds Firestore's 1 MB document limit.`
+      ),
+      { code: 'document-too-large', path: targetPath }
+    );
+  }
+  return sanitized;
+}
+
+function makeOfficeError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
 }
 
 // ─── Virtual IT Office Persistence ───────────────────────────────
@@ -195,114 +293,216 @@ export function saveGuestOfficeProjectComponent(
 
 export async function saveCloudOfficeProject(
   uid: string,
-  project: VirtualOfficeProject
+  project: VirtualOfficeProject,
+  context?: OfficeSaveContext
 ): Promise<VirtualOfficeProject> {
-  return saveCloudOfficeProjectComponent(uid, project, ['full']);
+  return saveCloudOfficeProjectComponent(uid, project, ['full'], context);
 }
 
 /**
  * Saves ONLY the specified component scopes to Firestore using updateDoc when the document
  * already exists (so saving CCTV never overwrites Network, saving Layout never overwrites
  * device configs, and stale drafts cannot silently overwrite a newer cloud version).
+ * Serializes concurrent writes per user/project and validates auth, IDs, payload & size.
  */
 export async function saveCloudOfficeProjectComponent(
   uid: string,
   project: VirtualOfficeProject,
-  scopes: OfficeSaveScope[] = ['full']
+  scopes: OfficeSaveScope[] = ['full'],
+  context?: OfficeSaveContext
 ): Promise<VirtualOfficeProject> {
-  const now = Date.now();
-  const ref = doc(db, 'users', uid, 'officeProjects', project.id);
-  const snap = await getDoc(ref);
-  const existingData = snap.exists() ? (snap.data() as VirtualOfficeProject) : null;
-
-  // Guard against stale overwrites when another tab/device saved a newer revision
-  const remoteVersion = typeof existingData?.version === 'number' ? existingData.version : 0;
-  const localVersion = typeof project.version === 'number' ? project.version : 0;
-  if (existingData && !scopes.includes('full') && remoteVersion > localVersion) {
-    // Merge ONLY our changed scopes onto the newer remote snapshot instead of overwriting unrelated scopes
-    const merged = applyOfficeScopePatch(existingData, project, scopes);
-    const nextVersion = remoteVersion + 1;
-    const patchPayload: Record<string, unknown> = {
-      ownerId: uid,
-      id: project.id,
-      name: merged.name,
-      storageType: 'cloud',
-      version: nextVersion,
-      lastSavedAt: now,
-      updatedAt: now,
-    };
-    if (scopes.includes('network')) patchPayload.networkTopology = merged.networkTopology;
-    if (scopes.includes('cctv')) patchPayload.cctvTopology = merged.cctvTopology;
-    if (scopes.includes('layout')) {
-      patchPayload.floors = merged.floors;
-      patchPayload.serverRoom = merged.serverRoom;
-      patchPayload.rooms = merged.rooms;
-      patchPayload.equipment = merged.equipment;
-      patchPayload.pixelsPerMeter = merged.pixelsPerMeter;
-    } else if (scopes.includes('equipment')) {
-      patchPayload.equipment = merged.equipment;
-    }
-    if (scopes.includes('metadata')) {
-      patchPayload.name = merged.name;
-      patchPayload.description = merged.description;
-      patchPayload.infrastructureMode = merged.infrastructureMode;
-      patchPayload.cctvArchitecture = merged.cctvArchitecture;
-      patchPayload.vlanPlan = merged.vlanPlan;
-    }
-    await updateDoc(ref, sanitizeForFirestore(patchPayload));
-    return {
-      ...merged,
-      ownerId: uid,
-      storageType: 'cloud',
-      version: nextVersion,
-      lastSavedAt: now,
-      updatedAt: now,
-    };
+  if (!isValidFirestoreDocId(project?.id)) {
+    const err = makeOfficeError(
+      'invalid-context',
+      `Invalid office project ID "${String(project?.id || '')}".`
+    );
+    throw handleFirestoreError(err, OperationType.WRITE, `users/${uid}/officeProjects/${String(project?.id || '')}`, 'en', {
+      operation: 'validateContext',
+      officeProjectId: project?.id,
+      floorId: context?.floorId,
+      departmentId: context?.departmentId,
+      workspaceType: context?.workspaceType || 'office',
+      scopes,
+    });
   }
 
-  const nextVersion = Math.max(remoteVersion, localVersion) + 1;
-  const updated: VirtualOfficeProject = {
-    ...project,
-    ownerId: uid,
-    storageType: 'cloud',
-    version: nextVersion,
-    lastSavedAt: now,
-    updatedAt: now,
+  const safeName = typeof project.name === 'string' ? project.name.trim() : '';
+  if (!safeName || safeName.length > 200) {
+    const err = makeOfficeError(
+      'invalid-payload',
+      safeName
+        ? `Project name must be 200 characters or fewer (got ${safeName.length}).`
+        : 'Project name cannot be empty.'
+    );
+    throw handleFirestoreError(err, OperationType.WRITE, `users/${uid}/officeProjects/${project.id}`, 'en', {
+      operation: 'validateMetadata',
+      officeProjectId: project.id,
+      floorId: context?.floorId,
+      departmentId: context?.departmentId,
+      workspaceType: context?.workspaceType || 'office',
+      scopes,
+    });
+  }
+
+  const saveKey = `${uid}:${project.id}`;
+  const docPath = `users/${uid}/officeProjects/${project.id}`;
+  const diagContext = {
+    officeProjectId: context?.officeProjectId || project.id,
+    floorId: context?.floorId,
+    departmentId: context?.departmentId,
+    workspaceType: context?.workspaceType || 'office',
+    scopes,
   };
 
-  if (!existingData || scopes.includes('full')) {
-    await setDoc(ref, sanitizeForFirestore(updated), { merge: true });
-    return updated;
-  }
+  const previous = inFlightOfficeSaves.get(saveKey);
+  const executeSave = async (): Promise<VirtualOfficeProject> => {
+    let failedOperation: 'authCheck' | 'getDoc' | 'validatePayload' | 'setDoc' | 'updateDoc' | 'getDocFromServer' =
+      'authCheck';
+    try {
+      await waitForAuthenticatedUser(uid);
 
-  const patchPayload: Record<string, unknown> = {
-    ownerId: uid,
-    id: updated.id,
-    name: updated.name,
-    storageType: 'cloud',
-    version: nextVersion,
-    lastSavedAt: now,
-    updatedAt: now,
+      const now = Date.now();
+      const ref = doc(db, 'users', uid, 'officeProjects', project.id);
+
+      failedOperation = 'getDoc';
+      const snap = await getDoc(ref);
+      const existingData = snap.exists() ? (snap.data() as VirtualOfficeProject) : null;
+
+      if (existingData?.ownerId && existingData.ownerId !== uid) {
+        throw makeOfficeError(
+          'permission-denied',
+          `Document owner mismatch (expected ${uid}, found ${existingData.ownerId}).`
+        );
+      }
+
+      const remoteVersion = typeof existingData?.version === 'number' ? existingData.version : 0;
+      const localVersion = typeof project.version === 'number' ? project.version : 0;
+
+      // Build safe full document fallback in case the document does not yet exist on the server
+      const buildFullDoc = (baseProj: VirtualOfficeProject, version: number): VirtualOfficeProject => ({
+        ...baseProj,
+        id: project.id,
+        name: (baseProj.name || safeName).trim().slice(0, 200) || safeName,
+        ownerId: uid,
+        storageType: 'cloud',
+        version,
+        lastSavedAt: now,
+        updatedAt: now,
+      });
+
+      const buildScopedPatch = (
+        baseProj: VirtualOfficeProject,
+        version: number
+      ): Record<string, unknown> => {
+        const patch: Record<string, unknown> = {
+          ownerId: uid,
+          id: project.id,
+          name: (baseProj.name || safeName).trim().slice(0, 200) || safeName,
+          storageType: 'cloud',
+          version,
+          lastSavedAt: now,
+          updatedAt: now,
+        };
+        if (scopes.includes('network')) patch.networkTopology = baseProj.networkTopology;
+        if (scopes.includes('cctv')) patch.cctvTopology = baseProj.cctvTopology;
+        if (scopes.includes('layout')) {
+          patch.floors = baseProj.floors;
+          patch.serverRoom = baseProj.serverRoom;
+          patch.rooms = baseProj.rooms;
+          patch.equipment = baseProj.equipment;
+          patch.pixelsPerMeter = baseProj.pixelsPerMeter;
+        } else if (scopes.includes('equipment')) {
+          patch.equipment = baseProj.equipment;
+        }
+        if (scopes.includes('metadata')) {
+          patch.description = baseProj.description;
+          patch.infrastructureMode = baseProj.infrastructureMode;
+          patch.cctvArchitecture = baseProj.cctvArchitecture;
+          patch.vlanPlan = baseProj.vlanPlan;
+        }
+        return patch;
+      };
+
+      // Guard against stale overwrites when another tab/device saved a newer revision
+      const isStaleRemoteMerge = Boolean(
+        existingData && !scopes.includes('full') && remoteVersion > localVersion
+      );
+      const nextVersion = isStaleRemoteMerge
+        ? remoteVersion + 1
+        : Math.max(remoteVersion, localVersion) + 1;
+      const targetDoc = isStaleRemoteMerge
+        ? buildFullDoc(applyOfficeScopePatch(existingData!, project, scopes), nextVersion)
+        : buildFullDoc(project, nextVersion);
+
+      if (!existingData || scopes.includes('full')) {
+        failedOperation = 'validatePayload';
+        const cleanFull = validateOfficeFirestorePayload(
+          targetDoc as unknown as Record<string, unknown>,
+          docPath
+        );
+        failedOperation = 'setDoc';
+        await setDoc(ref, cleanFull, { merge: true });
+        return targetDoc;
+      }
+
+      failedOperation = 'validatePayload';
+      const cleanPatch = validateOfficeFirestorePayload(
+        buildScopedPatch(targetDoc, nextVersion),
+        docPath
+      );
+
+      failedOperation = 'updateDoc';
+      try {
+        await updateDoc(ref, cleanPatch);
+      } catch (updateErr) {
+        const updateCode = ((updateErr as { code?: string })?.code || '').toLowerCase();
+        // If local cache reported exists() but document is absent on server, create full doc safely
+        if (updateCode === 'not-found') {
+          failedOperation = 'getDocFromServer';
+          const serverSnap = await getDocFromServer(ref).catch(() => null);
+          if (!serverSnap || !serverSnap.exists()) {
+            failedOperation = 'validatePayload';
+            const cleanFull = validateOfficeFirestorePayload(
+              targetDoc as unknown as Record<string, unknown>,
+              docPath
+            );
+            failedOperation = 'setDoc';
+            await setDoc(ref, cleanFull, { merge: true });
+          } else {
+            throw updateErr;
+          }
+        } else {
+          throw updateErr;
+        }
+      }
+      return targetDoc;
+    } catch (err) {
+      const opName: string = failedOperation;
+      const opType =
+        opName === 'getDoc' || opName === 'getDocFromServer'
+          ? OperationType.GET
+          : opName === 'updateDoc'
+          ? OperationType.UPDATE
+          : OperationType.WRITE;
+      throw handleFirestoreError(err, opType, docPath, 'en', {
+        ...diagContext,
+        operation: opName,
+      });
+    }
   };
-  if (scopes.includes('network')) patchPayload.networkTopology = updated.networkTopology;
-  if (scopes.includes('cctv')) patchPayload.cctvTopology = updated.cctvTopology;
-  if (scopes.includes('layout')) {
-    patchPayload.floors = updated.floors;
-    patchPayload.serverRoom = updated.serverRoom;
-    patchPayload.rooms = updated.rooms;
-    patchPayload.equipment = updated.equipment;
-    patchPayload.pixelsPerMeter = updated.pixelsPerMeter;
-  } else if (scopes.includes('equipment')) {
-    patchPayload.equipment = updated.equipment;
+
+  const chainedPromise = previous
+    ? previous.catch(() => undefined).then(executeSave)
+    : executeSave();
+
+  inFlightOfficeSaves.set(saveKey, chainedPromise);
+  try {
+    return await chainedPromise;
+  } finally {
+    if (inFlightOfficeSaves.get(saveKey) === chainedPromise) {
+      inFlightOfficeSaves.delete(saveKey);
+    }
   }
-  if (scopes.includes('metadata')) {
-    patchPayload.description = updated.description;
-    patchPayload.infrastructureMode = updated.infrastructureMode;
-    patchPayload.cctvArchitecture = updated.cctvArchitecture;
-    patchPayload.vlanPlan = updated.vlanPlan;
-  }
-  await updateDoc(ref, sanitizeForFirestore(patchPayload));
-  return updated;
 }
 
 export async function deleteCloudOfficeProject(uid: string, projectId: string): Promise<void> {
