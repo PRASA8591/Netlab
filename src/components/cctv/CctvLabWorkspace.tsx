@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -41,6 +41,11 @@ import {
 } from '../../data/cctvGuidedCatalog';
 import { evaluateCctvSystem } from '../../engine/cctvEngine';
 import {
+  formatDeptArea,
+  formatDeptMeasure,
+  getDepartmentBoundaryPx,
+} from '../../engine/officeBuildingEngine';
+import {
   CCTV_CABLE_TYPES,
   CCTV_TEMPLATES,
   createCctvDevice,
@@ -55,6 +60,7 @@ import type {
   CctvSystemMode,
   CctvTopologyState,
 } from '../../types/cctv';
+import type { OfficeSimulatorContext } from '../../types/itWorld';
 import type { NetLabProject } from '../../types/network';
 import { CctvCanvas, type CctvTool } from './CctvCanvas';
 import { CctvDeviceSidebar } from './CctvDeviceSidebar';
@@ -73,6 +79,9 @@ interface CctvLabWorkspaceProps {
   readOnly?: boolean;
   saveStatus: SaveSyncStatus;
   saveError?: string | null;
+  isOnline?: boolean;
+  officeFloorPlan?: OfficeSimulatorContext | null;
+  onReturnToOfficeBuilder?: (latestProject: NetLabProject) => Promise<void>;
   onSaveProject: (updated: NetLabProject) => Promise<void>;
   onExportProject: (project: NetLabProject) => void;
   onExportSvg: (project: NetLabProject) => void;
@@ -87,6 +96,9 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   readOnly = false,
   saveStatus,
   saveError,
+  isOnline = true,
+  officeFloorPlan = null,
+  onReturnToOfficeBuilder,
   onSaveProject,
   onExportProject,
   onExportSvg,
@@ -116,6 +128,14 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   const [pan, setPan] = useState({ x: 30, y: 20 });
   const [clipboardDevice, setClipboardDevice] = useState<CctvDevice | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(project.updatedAt || null);
+  const [localSaveError, setLocalSaveError] = useState<string | null>(null);
+  const [returningToOffice, setReturningToOffice] = useState(false);
+  const [returnBlockError, setReturnBlockError] = useState<string | null>(null);
+  const [showFloorPlanRulers, setShowFloorPlanRulers] = useState(true);
+  const [showFovOverlay, setShowFovOverlay] = useState(true);
 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [hasOpenedPreview, setHasOpenedPreview] = useState(false);
@@ -170,20 +190,183 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
     }
   }, [project.id, guidedOn, guidedTaskId, guidedIndex]);
 
+  const latestSnapshotRef = useRef<NetLabProject>({
+    ...project,
+    projectType: 'cctv',
+    cctvTopology,
+  });
+  latestSnapshotRef.current = {
+    ...project,
+    projectType: 'cctv',
+    cctvTopology,
+  };
+  const onSaveProjectRef = useRef(onSaveProject);
+  onSaveProjectRef.current = onSaveProject;
+  const lastSavedCctvJsonRef = useRef<string>(
+    JSON.stringify(project.cctvTopology || { systemMode: 'ip', devices: [], connections: [] })
+  );
+  const skipFirstAutoSaveRef = useRef(true);
+
   useEffect(() => {
-    setCctvTopology(project.cctvTopology || { systemMode: 'ip', devices: [], connections: [] });
+    const initial = project.cctvTopology || { systemMode: 'ip', devices: [], connections: [] };
+    setCctvTopology(initial);
     setUndoStack([]);
     setRedoStack([]);
     setSelectedDeviceId(null);
+    lastSavedCctvJsonRef.current = JSON.stringify(initial);
+    skipFirstAutoSaveRef.current = true;
+    setIsDirty(false);
+    setLocalSaveError(null);
+    setReturnBlockError(null);
+    setLastSavedAt(project.updatedAt || null);
   }, [project.id]);
 
-  // Background auto-save draft
+  // Auto-fit viewport to department boundary when launched from Virtual Office Builder
+  const didFitDeptRef = useRef<string | null>(null);
   useEffect(() => {
-    const timer = setTimeout(() => {
+    if (!officeFloorPlan) return;
+    const key = `${project.id}:${officeFloorPlan.departmentId}`;
+    if (didFitDeptRef.current === key) return;
+    didFitDeptRef.current = key;
+    const b = getDepartmentBoundaryPx(officeFloorPlan.department, officeFloorPlan.pixelsPerMeter);
+    const padX = 110;
+    const padY = 120;
+    const availW = Math.max(440, window.innerWidth - 580);
+    const availH = Math.max(300, window.innerHeight - 300);
+    const fitZoom = Math.min(
+      1.15,
+      Math.max(0.45, Number(Math.min(availW / (b.widthPx + padX), availH / (b.heightPx + padY)).toFixed(2)))
+    );
+    setZoom(fitZoom);
+    setPan({
+      x: Math.round(Math.max(48, (availW - b.widthPx * fitZoom) / 2)),
+      y: Math.round(Math.max(52, (availH - b.heightPx * fitZoom) / 2)),
+    });
+  }, [officeFloorPlan, project.id]);
+
+  // Warn before closing tab with unsaved changes
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty || saving) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, saving]);
+
+  // Local recovery draft + honest debounced cloud/guest autosave
+  useEffect(() => {
+    const serialized = JSON.stringify(cctvTopology);
+    const changed = serialized !== lastSavedCctvJsonRef.current;
+    if (changed) setIsDirty(true);
+
+    const draftTimer = setTimeout(() => {
       saveAutoSaveDraft(project.id, project.topology, cctvTopology);
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [project.id, project.topology, cctvTopology]);
+    }, 600);
+
+    let persistTimer: ReturnType<typeof setTimeout> | undefined;
+    if (!readOnly && !skipFirstAutoSaveRef.current && changed && isOnline) {
+      persistTimer = setTimeout(async () => {
+        const snap = latestSnapshotRef.current;
+        const snapJson = JSON.stringify(snap.cctvTopology);
+        setSaving(true);
+        setLocalSaveError(null);
+        try {
+          await onSaveProjectRef.current(snap);
+          lastSavedCctvJsonRef.current = snapJson;
+          setLastSavedAt(Date.now());
+          if (JSON.stringify(latestSnapshotRef.current.cctvTopology) === snapJson) {
+            setIsDirty(false);
+          }
+        } catch (err) {
+          setLocalSaveError(err instanceof Error ? err.message : 'Failed to save CCTV changes.');
+        } finally {
+          setSaving(false);
+        }
+      }, 1500);
+    }
+    skipFirstAutoSaveRef.current = false;
+
+    return () => {
+      clearTimeout(draftTimer);
+      if (persistTimer) clearTimeout(persistTimer);
+    };
+  }, [project.id, project.topology, cctvTopology, readOnly, isOnline]);
+
+  const handleSaveManual = useCallback(async () => {
+    const snap = latestSnapshotRef.current;
+    if (readOnly) return;
+    if (!isOnline && snap.storageType === 'cloud') {
+      saveAutoSaveDraft(snap.id, snap.topology, snap.cctvTopology);
+      setLocalSaveError('Offline — changes cached locally pending synchronization.');
+      return;
+    }
+    const snapJson = JSON.stringify(snap.cctvTopology);
+    setSaving(true);
+    setLocalSaveError(null);
+    setReturnBlockError(null);
+    try {
+      await onSaveProjectRef.current(snap);
+      lastSavedCctvJsonRef.current = snapJson;
+      setLastSavedAt(Date.now());
+      if (JSON.stringify(latestSnapshotRef.current.cctvTopology) === snapJson) {
+        setIsDirty(false);
+      }
+    } catch (err) {
+      setLocalSaveError(err instanceof Error ? err.message : 'Failed to save CCTV changes.');
+    } finally {
+      setSaving(false);
+    }
+  }, [readOnly, isOnline]);
+
+  // Ctrl+S shortcut for reliable saving
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSaveManual();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSaveManual]);
+
+  const handleReturnToOfficeClick = useCallback(async () => {
+    if (!onReturnToOfficeBuilder) return;
+    const snap = latestSnapshotRef.current;
+    setReturningToOffice(true);
+    setReturnBlockError(null);
+    setLocalSaveError(null);
+    try {
+      if (
+        !readOnly &&
+        (isDirty || JSON.stringify(snap.cctvTopology) !== lastSavedCctvJsonRef.current)
+      ) {
+        if (!isOnline && snap.storageType === 'cloud') {
+          saveAutoSaveDraft(snap.id, snap.topology, snap.cctvTopology);
+          setReturnBlockError(
+            'You are offline. Changes are cached locally and have not synced to Cloud Firestore yet.'
+          );
+          setReturningToOffice(false);
+          return;
+        }
+        await onReturnToOfficeBuilder(snap);
+        lastSavedCctvJsonRef.current = JSON.stringify(snap.cctvTopology);
+        setLastSavedAt(Date.now());
+        setIsDirty(false);
+      } else {
+        await onReturnToOfficeBuilder(snap);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save changes before returning.';
+      setLocalSaveError(msg);
+      setReturnBlockError(msg);
+    } finally {
+      setReturningToOffice(false);
+    }
+  }, [onReturnToOfficeBuilder, readOnly, isDirty, isOnline]);
 
   const diagnostics = useMemo(() => evaluateCctvSystem(cctvTopology), [cctvTopology]);
 
@@ -253,6 +436,23 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
   };
 
   const handleFitToScreen = useCallback(() => {
+    if (officeFloorPlan) {
+      const b = getDepartmentBoundaryPx(officeFloorPlan.department, officeFloorPlan.pixelsPerMeter);
+      const padX = 110;
+      const padY = 120;
+      const availW = Math.max(440, window.innerWidth - 580);
+      const availH = Math.max(300, window.innerHeight - 300);
+      const fitZoom = Math.min(
+        1.25,
+        Math.max(0.45, Number(Math.min(availW / (b.widthPx + padX), availH / (b.heightPx + padY)).toFixed(2)))
+      );
+      setZoom(fitZoom);
+      setPan({
+        x: Math.round(Math.max(48, (availW - b.widthPx * fitZoom) / 2)),
+        y: Math.round(Math.max(52, (availH - b.heightPx * fitZoom) / 2)),
+      });
+      return;
+    }
     if (cctvTopology.devices.length === 0) {
       setZoom(1);
       setPan({ x: 30, y: 20 });
@@ -270,7 +470,7 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
       x: Math.round(40 - minX * z),
       y: Math.round(40 - minY * z),
     });
-  }, [cctvTopology.devices]);
+  }, [cctvTopology.devices, officeFloorPlan]);
 
   const activeGuidedTask: CctvGuidedTask =
     CCTV_GUIDED_CATALOG.find((t) => t.id === guidedTaskId) || CCTV_GUIDED_CATALOG[0];
@@ -298,8 +498,145 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
     cctvTopology,
   };
 
+  const effectiveSaveError = localSaveError || (saveStatus === 'error' ? saveError : null);
+  const saveStatusText = saving || saveStatus === 'saving'
+    ? 'Saving...'
+    : !isOnline && project.storageType === 'cloud' && isDirty
+    ? 'Offline changes pending sync'
+    : effectiveSaveError
+    ? 'Save failed'
+    : isDirty
+    ? 'Unsaved changes'
+    : saveStatus === 'saved' || lastSavedAt
+    ? `All changes saved${
+        lastSavedAt
+          ? ` · ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          : ''
+      }`
+    : '';
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-[var(--background)]">
+      {/* Integrated Virtual Office Builder Context Bar (rendered ONLY when launched from Office Builder) */}
+      {officeFloorPlan && (
+        <div className="shrink-0 px-3 py-1.5 bg-teal-600/15 border-b border-teal-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-teal-200">
+            <span className="font-semibold text-white truncate">
+              {officeFloorPlan.officeProjectName}
+            </span>
+            <span className="text-teal-400/70">/</span>
+            <span className="truncate">{officeFloorPlan.floorName}</span>
+            <span className="text-teal-400/70">/</span>
+            <span className="font-semibold text-teal-300 truncate">
+              {officeFloorPlan.departmentName}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-900/70 border border-teal-500/35 font-mono text-[10px] text-teal-300">
+              {formatDeptMeasure(
+                officeFloorPlan.department.widthMeters ?? 20,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}{' '}
+              ×{' '}
+              {formatDeptMeasure(
+                officeFloorPlan.department.heightMeters ?? 15,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}{' '}
+              (
+              {formatDeptArea(
+                officeFloorPlan.department.widthMeters ?? 20,
+                officeFloorPlan.department.heightMeters ?? 15,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}
+              )
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowFloorPlanRulers((v) => !v)}
+              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                showFloorPlanRulers
+                  ? 'border-teal-500/60 bg-teal-500/20 text-teal-200'
+                  : 'border-slate-600 bg-slate-900/50 text-slate-300'
+              }`}
+            >
+              Rulers
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFovOverlay((v) => !v)}
+              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                showFovOverlay
+                  ? 'border-teal-500/60 bg-teal-500/20 text-teal-200'
+                  : 'border-slate-600 bg-slate-900/50 text-slate-300'
+              }`}
+            >
+              FOV
+            </button>
+            {saveStatusText && (
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                  effectiveSaveError
+                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                    : !isOnline && isDirty
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : saving || saveStatus === 'saving'
+                    ? 'bg-teal-500/15 border-teal-500/40 text-teal-300'
+                    : isDirty
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                }`}
+              >
+                {saveStatusText}
+              </span>
+            )}
+            {effectiveSaveError && (
+              <button
+                type="button"
+                onClick={handleSaveManual}
+                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-semibold"
+              >
+                Retry Save
+              </button>
+            )}
+            {onReturnToOfficeBuilder && (
+              <button
+                type="button"
+                disabled={returningToOffice}
+                onClick={handleReturnToOfficeClick}
+                className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white font-semibold text-[11px] flex items-center gap-1"
+              >
+                {returningToOffice && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>← Return to Office Builder</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {returnBlockError && (
+        <div className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
+          <span>
+            <strong>Save failed before returning:</strong> {returnBlockError}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleReturnToOfficeClick}
+              className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white font-semibold text-[11px]"
+            >
+              Retry &amp; Return
+            </button>
+            <button
+              type="button"
+              onClick={() => setReturnBlockError(null)}
+              className="px-2 py-0.5 rounded border border-red-400/50 text-red-200 text-[11px]"
+            >
+              Stay Here
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Adaptive 2-Row CCTV Toolbar — zero clipped controls on laptop, tablet, or mobile */}
       <div className="shrink-0 bg-[var(--surface-secondary)] border-b border-[var(--border)]">
         {/* Row 1: Navigation, Project, Prominent Guided Mode, Preview, Export, Save */}
@@ -457,21 +794,56 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
             </div>
 
             {!readOnly && (
-              <button
-                type="button"
-                disabled={saveStatus === 'saving'}
-                onClick={() => onSaveProject(currentProjectSnapshot)}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold"
-              >
-                {saveStatus === 'saving' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : saveStatus === 'saved' ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
+              <div className="flex items-center gap-1.5">
+                {!officeFloorPlan && saveStatusText && (
+                  <span
+                    className={`hidden xl:inline-flex px-2 py-1 rounded text-[10px] font-medium border ${
+                      effectiveSaveError
+                        ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                        : !isOnline && isDirty
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : saving || saveStatus === 'saving'
+                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                        : isDirty
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                        : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    }`}
+                  >
+                    {saveStatusText}
+                  </span>
                 )}
-                <span>{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
-              </button>
+                {(effectiveSaveError || saveStatus === 'error') && (
+                  <button
+                    type="button"
+                    onClick={handleSaveManual}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700/60 text-red-800 dark:text-red-300 text-[11px] font-medium"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>Retry</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={saving || saveStatus === 'saving'}
+                  onClick={handleSaveManual}
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold"
+                >
+                  {saving || saveStatus === 'saving' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : !isDirty && (saveStatus === 'saved' || lastSavedAt) ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {saving || saveStatus === 'saving'
+                      ? 'Saving...'
+                      : !isDirty && (saveStatus === 'saved' || lastSavedAt)
+                      ? 'Saved'
+                      : 'Save'}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -893,6 +1265,9 @@ export const CctvLabWorkspace: React.FC<CctvLabWorkspaceProps> = ({
           lang={lang}
           highlightedDeviceId={guidedTargetId}
           canPaste={Boolean(clipboardDevice)}
+          officeFloorPlan={officeFloorPlan}
+          showFloorPlanRulers={showFloorPlanRulers}
+          showFovOverlay={showFovOverlay}
           onZoomChange={setZoom}
           onPanChange={setPan}
           onFitToScreen={handleFitToScreen}

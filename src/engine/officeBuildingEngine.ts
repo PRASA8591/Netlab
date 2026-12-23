@@ -25,6 +25,7 @@ import type {
   OfficeRoom,
   OfficeRoomType,
   OfficeServerRoom,
+  OfficeSimulatorContext,
   OfficeValidationIssue,
   OfficeWall,
   OfficeWallOpening,
@@ -274,6 +275,400 @@ export function removeOpeningFromWall(
           : d
       ),
     })),
+    updatedAt: Date.now(),
+  };
+}
+
+export const NETWORK_NODE_HALF_W = 56;
+export const NETWORK_NODE_HALF_H = 38;
+export const CCTV_NODE_HALF_W = 66;
+export const CCTV_NODE_HALF_H = 44;
+
+/**
+ * Validates that an Office integration context maps to a real floor and department inside
+ * the active VirtualOfficeProject. Returns null for invalid/missing/standalone contexts so
+ * standalone simulators never display a floor plan.
+ */
+export function buildValidatedOfficeSimulatorContext(
+  officeProject: VirtualOfficeProject | null | undefined,
+  floorId: string | undefined,
+  departmentId: string | undefined,
+  workspaceType: 'network' | 'cctv'
+): OfficeSimulatorContext | null {
+  if (!officeProject || !floorId || !departmentId) return null;
+  const norm = normalizeOfficeProject(officeProject);
+  const floor = (norm.floors || []).find((f) => f.id === floorId);
+  if (!floor) return null;
+  const department = floor.departments.find((d) => d.id === departmentId);
+  if (!department) return null;
+
+  return {
+    officeProjectId: norm.id,
+    officeProjectName: norm.name,
+    floorId: floor.id,
+    floorName: floor.name,
+    departmentId: department.id,
+    departmentName: department.name,
+    departmentCode: department.code,
+    vlanId: department.vlanId,
+    subnet: department.subnet,
+    gateway: department.gateway,
+    workspaceType,
+    department: deepClone(department),
+    pixelsPerMeter: DEPT_PIXELS_PER_METER,
+  };
+}
+
+/**
+ * Extracts ONLY the network devices and internal links belonging to one department, aligning
+ * each TopologyCanvas node center directly onto its shared OfficeDepartmentCanvas (eq.x, eq.y) coordinate.
+ */
+export function extractDepartmentNetworkTopology(
+  officeProject: VirtualOfficeProject,
+  departmentId: string,
+  nodeHalfW = NETWORK_NODE_HALF_W,
+  nodeHalfH = NETWORK_NODE_HALF_H
+): TopologyState {
+  const norm = normalizeOfficeProject(officeProject);
+  const deptEq = norm.equipment.filter(
+    (e) =>
+      e.kind === 'network' &&
+      e.scope === 'department' &&
+      e.departmentId === departmentId &&
+      Boolean(e.deviceRefId)
+  );
+  const eqByRef = new Map<string, OfficeEquipmentPlacement>();
+  for (const eq of deptEq) {
+    if (eq.deviceRefId) eqByRef.set(eq.deviceRefId, eq);
+  }
+  const devices = norm.networkTopology.devices
+    .filter((d) => eqByRef.has(d.id))
+    .map((d) => {
+      const eq = eqByRef.get(d.id)!;
+      return {
+        ...deepClone(d),
+        x: Math.round(eq.x - nodeHalfW),
+        y: Math.round(eq.y - nodeHalfH),
+      };
+    });
+  const idSet = new Set(devices.map((d) => d.id));
+  const connections = norm.networkTopology.connections
+    .filter((c) => idSet.has(c.sourceDeviceId) && idSet.has(c.targetDeviceId))
+    .map((c) => deepClone(c));
+  const groups = (norm.networkTopology.groups || [])
+    .filter((g) => devices.some((d) => d.groupId === g.id))
+    .map((g) => deepClone(g));
+  return { devices, connections, groups };
+}
+
+/**
+ * Safely merges edits made inside the integrated department Network Simulator back into the
+ * parent VirtualOfficeProject:
+ *  - Updates/adds/deletes ONLY network devices belonging to `departmentId`.
+ *  - Keeps equipment placements (center coords) in sync with Layout & CCTV views.
+ *  - Never touches floors, rooms, walls, CCTV topology, server room, or other departments!
+ */
+export function mergeDepartmentNetworkIntoOffice(
+  officeProject: VirtualOfficeProject,
+  floorId: string,
+  departmentId: string,
+  nextDeptTopology: TopologyState,
+  nodeHalfW = NETWORK_NODE_HALF_W,
+  nodeHalfH = NETWORK_NODE_HALF_H
+): VirtualOfficeProject {
+  const norm = normalizeOfficeProject(officeProject);
+  const floor = (norm.floors || []).find((f) => f.id === floorId);
+  const dept = floor?.departments.find((d) => d.id === departmentId);
+
+  const prevDeptPlacements = norm.equipment.filter(
+    (e) =>
+      e.kind === 'network' &&
+      e.scope === 'department' &&
+      e.departmentId === departmentId &&
+      Boolean(e.deviceRefId)
+  );
+  const prevDeptIds = new Set(prevDeptPlacements.map((e) => e.deviceRefId!));
+  const prevPlacementByRef = new Map<string, OfficeEquipmentPlacement>();
+  for (const p of prevDeptPlacements) {
+    if (p.deviceRefId) prevPlacementByRef.set(p.deviceRefId, p);
+  }
+
+  const incomingIds = new Set(nextDeptTopology.devices.map((d) => d.id));
+  const removedIds = new Set<string>();
+  prevDeptIds.forEach((id) => {
+    if (!incomingIds.has(id)) removedIds.add(id);
+  });
+
+  // Preserve all devices owned by other departments, floors, or server room
+  const otherDevices = norm.networkTopology.devices.filter(
+    (d) => !prevDeptIds.has(d.id) && !incomingIds.has(d.id)
+  );
+  const mergedDevices = [
+    ...otherDevices,
+    ...nextDeptTopology.devices.map((d) => deepClone(d)),
+  ];
+
+  // Preserve external/uplink & other-department connections; replace only links strictly inside this dept
+  const preservedConns = norm.networkTopology.connections.filter((c) => {
+    if (removedIds.has(c.sourceDeviceId) || removedIds.has(c.targetDeviceId)) return false;
+    const srcInside = incomingIds.has(c.sourceDeviceId) || prevDeptIds.has(c.sourceDeviceId);
+    const dstInside = incomingIds.has(c.targetDeviceId) || prevDeptIds.has(c.targetDeviceId);
+    return !(srcInside && dstInside);
+  });
+  const mergedConnections = [
+    ...preservedConns,
+    ...nextDeptTopology.connections
+      .filter((c) => incomingIds.has(c.sourceDeviceId) && incomingIds.has(c.targetDeviceId))
+      .map((c) => deepClone(c)),
+  ];
+
+  // Merge groups preserving groups belonging to other departments
+  const deptGroupIds = new Set(
+    (nextDeptTopology.groups || []).map((g) => g.id)
+  );
+  const otherGroups = (norm.networkTopology.groups || []).filter(
+    (g) => !deptGroupIds.has(g.id) && otherDevices.some((d) => d.groupId === g.id)
+  );
+  const mergedGroups = [
+    ...otherGroups,
+    ...(nextDeptTopology.groups || []).map((g) => deepClone(g)),
+  ];
+
+  // Sync equipment[] placements for this department's network devices (never touch CCTV/infra/other depts)
+  const keptEquipment = norm.equipment.filter(
+    (e) => !(e.kind === 'network' && e.scope === 'department' && e.departmentId === departmentId)
+  );
+  const updatedDeptEquipment: OfficeEquipmentPlacement[] = nextDeptTopology.devices.map((d) => {
+    const existing = prevPlacementByRef.get(d.id);
+    const cx = Math.round(d.x + nodeHalfW);
+    const cy = Math.round(d.y + nodeHalfH);
+    if (existing) {
+      return {
+        ...existing,
+        label: d.name,
+        deviceType: d.type,
+        x: cx,
+        y: cy,
+      };
+    }
+    return {
+      id: uid('eq'),
+      kind: 'network',
+      deviceRefId: d.id,
+      label: d.name,
+      deviceType: d.type,
+      scope: 'department',
+      floorId,
+      departmentId,
+      x: cx,
+      y: cy,
+      rotationDeg: 0,
+      vlanId: dept?.vlanId,
+    };
+  });
+
+  return {
+    ...norm,
+    equipment: [...keptEquipment, ...updatedDeptEquipment],
+    networkTopology: {
+      devices: mergedDevices,
+      connections: mergedConnections,
+      groups: mergedGroups,
+    },
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Extracts ONLY the CCTV devices and internal links belonging to one department, aligning
+ * node centers and hydrating camera FOV / direction / range from OfficeEquipmentPlacement.
+ */
+export function extractDepartmentCctvTopology(
+  officeProject: VirtualOfficeProject,
+  departmentId: string,
+  nodeHalfW = CCTV_NODE_HALF_W,
+  nodeHalfH = CCTV_NODE_HALF_H
+): CctvTopologyState {
+  const norm = normalizeOfficeProject(officeProject);
+  const deptEq = norm.equipment.filter(
+    (e) =>
+      e.kind === 'cctv' &&
+      e.scope === 'department' &&
+      e.departmentId === departmentId &&
+      Boolean(e.deviceRefId)
+  );
+  const eqByRef = new Map<string, OfficeEquipmentPlacement>();
+  for (const eq of deptEq) {
+    if (eq.deviceRefId) eqByRef.set(eq.deviceRefId, eq);
+  }
+  const devices = norm.cctvTopology.devices
+    .filter((d) => eqByRef.has(d.id))
+    .map((d) => {
+      const eq = eqByRef.get(d.id)!;
+      const cloned = deepClone(d);
+      cloned.x = Math.round(eq.x - nodeHalfW);
+      cloned.y = Math.round(eq.y - nodeHalfH);
+      if (cloned.cameraConfig) {
+        cloned.cameraConfig.viewAngleDeg =
+          eq.cameraAngleDeg ?? cloned.cameraConfig.viewAngleDeg ?? eq.rotationDeg ?? 35;
+        cloned.cameraConfig.fovDeg =
+          eq.fovDeg ?? cloned.cameraConfig.fovDeg ?? (cloned.type === 'ptz-camera' ? 95 : 82);
+        cloned.cameraConfig.viewDistanceM =
+          eq.rangeMeters ??
+          cloned.cameraConfig.viewDistanceM ??
+          (cloned.type === 'outdoor-camera' || cloned.type === 'ptz-camera' ? 18 : 11);
+      }
+      return cloned;
+    });
+  const idSet = new Set(devices.map((d) => d.id));
+  const connections = norm.cctvTopology.connections
+    .filter((c) => idSet.has(c.sourceDeviceId) && idSet.has(c.targetDeviceId))
+    .map((c) => deepClone(c));
+  return {
+    systemMode: norm.cctvTopology.systemMode,
+    devices,
+    connections,
+  };
+}
+
+/**
+ * Safely merges edits made inside the integrated department CCTV Lab back into the parent
+ * VirtualOfficeProject (updating coordinates, camera angle/FOV/range, and department CCTV links
+ * without touching Network topology, physical layout, or any other department).
+ */
+export function mergeDepartmentCctvIntoOffice(
+  officeProject: VirtualOfficeProject,
+  floorId: string,
+  departmentId: string,
+  nextDeptCctv: CctvTopologyState,
+  nodeHalfW = CCTV_NODE_HALF_W,
+  nodeHalfH = CCTV_NODE_HALF_H
+): VirtualOfficeProject {
+  const norm = normalizeOfficeProject(officeProject);
+  const floor = (norm.floors || []).find((f) => f.id === floorId);
+  const dept = floor?.departments.find((d) => d.id === departmentId);
+
+  const prevDeptPlacements = norm.equipment.filter(
+    (e) =>
+      e.kind === 'cctv' &&
+      e.scope === 'department' &&
+      e.departmentId === departmentId &&
+      Boolean(e.deviceRefId)
+  );
+  const prevDeptIds = new Set(prevDeptPlacements.map((e) => e.deviceRefId!));
+  const prevPlacementByRef = new Map<string, OfficeEquipmentPlacement>();
+  for (const p of prevDeptPlacements) {
+    if (p.deviceRefId) prevPlacementByRef.set(p.deviceRefId, p);
+  }
+
+  const incomingIds = new Set(nextDeptCctv.devices.map((d) => d.id));
+  const removedIds = new Set<string>();
+  prevDeptIds.forEach((id) => {
+    if (!incomingIds.has(id)) removedIds.add(id);
+  });
+
+  const otherDevices = norm.cctvTopology.devices
+    .filter((d) => !prevDeptIds.has(d.id) && !incomingIds.has(d.id))
+    .map((d) => {
+      if (d.recorderConfig && removedIds.size > 0) {
+        return {
+          ...d,
+          recorderConfig: {
+            ...d.recorderConfig,
+            registeredCameraIds: d.recorderConfig.registeredCameraIds.filter(
+              (cid) => !removedIds.has(cid)
+            ),
+          },
+        };
+      }
+      return d;
+    });
+
+  const mergedDevices = [
+    ...otherDevices,
+    ...nextDeptCctv.devices.map((d) => deepClone(d)),
+  ];
+
+  const preservedConns = norm.cctvTopology.connections.filter((c) => {
+    if (removedIds.has(c.sourceDeviceId) || removedIds.has(c.targetDeviceId)) return false;
+    const srcInside = incomingIds.has(c.sourceDeviceId) || prevDeptIds.has(c.sourceDeviceId);
+    const dstInside = incomingIds.has(c.targetDeviceId) || prevDeptIds.has(c.targetDeviceId);
+    return !(srcInside && dstInside);
+  });
+
+  const mergedConnections = [
+    ...preservedConns,
+    ...nextDeptCctv.connections
+      .filter((c) => incomingIds.has(c.sourceDeviceId) && incomingIds.has(c.targetDeviceId))
+      .map((c) => deepClone(c)),
+  ];
+
+  const keptEquipment = norm.equipment.filter(
+    (e) => !(e.kind === 'cctv' && e.scope === 'department' && e.departmentId === departmentId)
+  );
+  const updatedDeptEquipment: OfficeEquipmentPlacement[] = nextDeptCctv.devices.map((d) => {
+    const existing = prevPlacementByRef.get(d.id);
+    const cx = Math.round(d.x + nodeHalfW);
+    const cy = Math.round(d.y + nodeHalfH);
+    const isCam = d.category === 'cameras';
+    const camAngle = isCam
+      ? d.cameraConfig?.viewAngleDeg ?? existing?.cameraAngleDeg ?? 35
+      : undefined;
+    const camFov = isCam
+      ? d.cameraConfig?.fovDeg ?? existing?.fovDeg ?? (d.type === 'ptz-camera' ? 95 : 82)
+      : undefined;
+    const camRange = isCam
+      ? d.cameraConfig?.viewDistanceM ??
+        existing?.rangeMeters ??
+        (d.type === 'outdoor-camera' || d.type === 'ptz-camera' ? 18 : 11)
+      : undefined;
+    if (existing) {
+      return {
+        ...existing,
+        label: d.name,
+        deviceType: d.type,
+        x: cx,
+        y: cy,
+        ...(isCam
+          ? {
+              cameraAngleDeg: camAngle,
+              fovDeg: camFov,
+              rangeMeters: camRange,
+            }
+          : {}),
+      };
+    }
+    return {
+      id: uid('eq'),
+      kind: 'cctv',
+      deviceRefId: d.id,
+      label: d.name,
+      deviceType: d.type,
+      scope: 'department',
+      floorId,
+      departmentId,
+      x: cx,
+      y: cy,
+      rotationDeg: 0,
+      vlanId: dept?.cctvVlanId ?? 50,
+      ...(isCam
+        ? {
+            cameraAngleDeg: camAngle,
+            fovDeg: camFov,
+            rangeMeters: camRange,
+          }
+        : {}),
+    };
+  });
+
+  return {
+    ...norm,
+    equipment: [...keptEquipment, ...updatedDeptEquipment],
+    cctvTopology: {
+      systemMode: nextDeptCctv.systemMode || norm.cctvTopology.systemMode,
+      devices: mergedDevices,
+      connections: mergedConnections,
+    },
     updatedAt: Date.now(),
   };
 }

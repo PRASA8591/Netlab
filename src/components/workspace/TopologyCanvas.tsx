@@ -3,6 +3,7 @@ import { recommendConnectionBetweenDevices } from '../../engine/cableAssistant';
 import { evaluateConnectionStatus, validateCableConnection } from '../../engine/simulationEngine';
 import { computeStpTopology } from '../../engine/stpEngine';
 import type { LanguageCode } from '../../types/academy';
+import type { OfficeSimulatorContext } from '../../types/itWorld';
 import type {
   CableType,
   DeviceGroup,
@@ -13,6 +14,7 @@ import type {
   WorkspaceTool,
 } from '../../types/network';
 import { DeviceIcon } from '../DeviceIcon';
+import { DepartmentFloorPlanLayer } from '../itworld/office/DepartmentFloorPlanLayer';
 
 export interface ActivePacketAnimation {
   id: string;
@@ -38,6 +40,8 @@ interface TopologyCanvasProps {
   highlightedPortHint?: string | null;
   canPaste?: boolean;
   lang?: LanguageCode;
+  officeFloorPlan?: OfficeSimulatorContext | null;
+  showFloorPlanRulers?: boolean;
   onZoomChange: (nextZoom: number) => void;
   onPanChange: (nextPan: { x: number; y: number }) => void;
   onFitToScreen?: () => void;
@@ -88,6 +92,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   highlightedPortHint = null,
   canPaste = false,
   lang = 'en',
+  officeFloorPlan = null,
+  showFloorPlanRulers = true,
   onZoomChange,
   onPanChange,
   onFitToScreen,
@@ -597,6 +603,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
         }}
       >
+        {/* Optional Virtual Office Builder Department Floor Plan Layer (NEVER shown in standalone mode) */}
+        {officeFloorPlan && (
+          <DepartmentFloorPlanLayer
+            context={officeFloorPlan}
+            showRulers={showFloorPlanRulers}
+          />
+        )}
+
         {/* Device Groups Layer */}
         {groups.map((grp) => {
           const members = devices.filter((d) => d.groupId === grp.id);

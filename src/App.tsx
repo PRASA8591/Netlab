@@ -32,7 +32,12 @@ import {
 } from './data/curriculum';
 import { validateLabTopology } from './engine/labValidator';
 import {
+  buildValidatedOfficeSimulatorContext,
   createFourFloorStarterProject,
+  extractDepartmentCctvTopology,
+  extractDepartmentNetworkTopology,
+  mergeDepartmentCctvIntoOffice,
+  mergeDepartmentNetworkIntoOffice,
   normalizeOfficeProject,
 } from './engine/officeBuildingEngine';
 import { CCTV_TEMPLATES } from './models/cctvCatalog';
@@ -258,6 +263,43 @@ export default function App() {
     departmentId?: string;
     subView?: OfficeDepartmentSubView;
   } | null>(null);
+  const activeOfficeProjectRef = useRef<VirtualOfficeProject>(activeOfficeProject);
+  activeOfficeProjectRef.current = activeOfficeProject;
+
+  // Strictly validated floor-plan contexts (null for all standalone Network/CCTV projects)
+  const activeOfficeNetContext = useMemo(() => {
+    if (
+      !activeProject ||
+      activeProject.id !== `office_net_${activeOfficeProject.id}` ||
+      !officeReturnContext ||
+      officeReturnContext.officeProjectId !== activeOfficeProject.id
+    ) {
+      return null;
+    }
+    return buildValidatedOfficeSimulatorContext(
+      activeOfficeProject,
+      officeReturnContext.floorId,
+      officeReturnContext.departmentId,
+      'network'
+    );
+  }, [activeProject, activeOfficeProject, officeReturnContext]);
+
+  const activeOfficeCctvContext = useMemo(() => {
+    if (
+      !activeProject ||
+      activeProject.id !== `office_cctv_${activeOfficeProject.id}` ||
+      !officeReturnContext ||
+      officeReturnContext.officeProjectId !== activeOfficeProject.id
+    ) {
+      return null;
+    }
+    return buildValidatedOfficeSimulatorContext(
+      activeOfficeProject,
+      officeReturnContext.floorId,
+      officeReturnContext.departmentId,
+      'cctv'
+    );
+  }, [activeProject, activeOfficeProject, officeReturnContext]);
 
   const courses = useMemo(
     () =>
@@ -704,16 +746,41 @@ export default function App() {
   };
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
-    // Sync standalone Network/CCTV Office edits straight back into activeOfficeProject (component-scoped)
-    if (updatedProject.id === `office_net_${activeOfficeProject.id}`) {
+    const currentOffice = activeOfficeProjectRef.current;
+
+    // Sync integrated Network Office edits back into ONLY networkTopology (+ department equipment placements)
+    if (updatedProject.id === `office_net_${currentOffice.id}`) {
       setSaveStatus('saving');
       setSaveError(null);
       try {
-        await handleSaveOfficeProject(
-          { ...activeOfficeProject, networkTopology: updatedProject.topology },
-          ['network']
-        );
-        setActiveProject(updatedProject);
+        const netCtx =
+          officeReturnContext?.officeProjectId === currentOffice.id
+            ? buildValidatedOfficeSimulatorContext(
+                currentOffice,
+                officeReturnContext.floorId,
+                officeReturnContext.departmentId,
+                'network'
+              )
+            : null;
+        if (netCtx) {
+          const merged = mergeDepartmentNetworkIntoOffice(
+            currentOffice,
+            netCtx.floorId,
+            netCtx.departmentId,
+            updatedProject.topology
+          );
+          await handleSaveOfficeProject(merged, ['network', 'equipment']);
+        } else {
+          await handleSaveOfficeProject(
+            { ...currentOffice, networkTopology: updatedProject.topology },
+            ['network']
+          );
+        }
+        setActiveProject({
+          ...updatedProject,
+          storageType: user ? 'cloud' : 'local',
+          updatedAt: Date.now(),
+        });
         setSaveStatus('saved');
       } catch (err) {
         const msg = formatFirestoreError(err, lang);
@@ -723,18 +790,43 @@ export default function App() {
       }
       return;
     }
+
+    // Sync integrated CCTV Office edits back into ONLY cctvTopology (+ department equipment placements)
     if (
-      updatedProject.id === `office_cctv_${activeOfficeProject.id}` &&
+      updatedProject.id === `office_cctv_${currentOffice.id}` &&
       updatedProject.cctvTopology
     ) {
       setSaveStatus('saving');
       setSaveError(null);
       try {
-        await handleSaveOfficeProject(
-          { ...activeOfficeProject, cctvTopology: updatedProject.cctvTopology },
-          ['cctv']
-        );
-        setActiveProject(updatedProject);
+        const cctvCtx =
+          officeReturnContext?.officeProjectId === currentOffice.id
+            ? buildValidatedOfficeSimulatorContext(
+                currentOffice,
+                officeReturnContext.floorId,
+                officeReturnContext.departmentId,
+                'cctv'
+              )
+            : null;
+        if (cctvCtx) {
+          const merged = mergeDepartmentCctvIntoOffice(
+            currentOffice,
+            cctvCtx.floorId,
+            cctvCtx.departmentId,
+            updatedProject.cctvTopology
+          );
+          await handleSaveOfficeProject(merged, ['cctv', 'equipment']);
+        } else {
+          await handleSaveOfficeProject(
+            { ...currentOffice, cctvTopology: updatedProject.cctvTopology },
+            ['cctv']
+          );
+        }
+        setActiveProject({
+          ...updatedProject,
+          storageType: user ? 'cloud' : 'local',
+          updatedAt: Date.now(),
+        });
         setSaveStatus('saved');
       } catch (err) {
         const msg = formatFirestoreError(err, lang);
@@ -1450,40 +1542,22 @@ export default function App() {
       ) : currentView === 'cctv' ? (
         activeProject?.projectType === 'cctv' ? (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-            {activeProject.id === `office_cctv_${activeOfficeProject.id}` && (
-              <div className="px-3 py-1.5 bg-teal-600/15 border-b border-teal-500/35 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                <span className="text-teal-300 font-medium truncate">
-                  Editing Office: <strong>{activeOfficeProject.name}</strong>
-                  {(() => {
-                    const fl = activeOfficeProject.floors?.find((f) => f.id === officeReturnContext?.floorId);
-                    const dp = fl?.departments.find((d) => d.id === officeReturnContext?.departmentId);
-                    return fl || dp ? ` (${[fl?.name, dp?.name].filter(Boolean).join(' · ')})` : '';
-                  })()}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeProject.cctvTopology) {
-                      void handleSaveOfficeProject(
-                        { ...activeOfficeProject, cctvTopology: activeProject.cctvTopology },
-                        ['cctv']
-                      ).finally(() => navigateToView('office'));
-                    } else {
-                      navigateToView('office');
-                    }
-                  }}
-                  className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold text-[11px] shrink-0"
-                >
-                  ← Return to Office Builder
-                </button>
-              </div>
-            )}
             <CctvLabWorkspace
               project={activeProject}
               lang={lang}
               readOnly={isActiveReadOnly}
               saveStatus={saveStatus}
               saveError={saveError}
+              isOnline={isOnline}
+              officeFloorPlan={activeOfficeCctvContext}
+              onReturnToOfficeBuilder={
+                activeProject.id === `office_cctv_${activeOfficeProject.id}`
+                  ? async (latestSnap) => {
+                      await handleSaveProject(latestSnap);
+                      navigateToView('office');
+                    }
+                  : undefined
+              }
               onSaveProject={handleSaveProject}
               onExportProject={exportProjectToJson}
               onExportSvg={exportTopologyAsSvg}
@@ -1515,36 +1589,22 @@ export default function App() {
         )
       ) : currentView === 'workspace' && activeProject ? (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          {activeProject.id === `office_net_${activeOfficeProject.id}` && (
-            <div className="px-3 py-1.5 bg-sky-600/15 border-b border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-              <span className="text-sky-300 font-medium truncate">
-                Editing Office: <strong>{activeOfficeProject.name}</strong>
-                {(() => {
-                  const fl = activeOfficeProject.floors?.find((f) => f.id === officeReturnContext?.floorId);
-                  const dp = fl?.departments.find((d) => d.id === officeReturnContext?.departmentId);
-                  return fl || dp ? ` (${[fl?.name, dp?.name].filter(Boolean).join(' · ')})` : '';
-                })()}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleSaveOfficeProject(
-                    { ...activeOfficeProject, networkTopology: activeProject.topology },
-                    ['network']
-                  ).finally(() => navigateToView('office'));
-                }}
-                className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px] shrink-0"
-              >
-                ← Return to Office Builder
-              </button>
-            </div>
-          )}
           <Workspace
             project={activeProject}
             lang={lang}
             readOnly={isActiveReadOnly}
             saveStatus={saveStatus}
             saveError={saveError}
+            isOnline={isOnline}
+            officeFloorPlan={activeOfficeNetContext}
+            onReturnToOfficeBuilder={
+              activeProject.id === `office_net_${activeOfficeProject.id}`
+                ? async (latestSnap) => {
+                    await handleSaveProject(latestSnap);
+                    navigateToView('office');
+                  }
+                : undefined
+            }
             activeLabLesson={activeLabLesson}
             activeLabReport={activeLabReport}
             onValidateLab={handleValidateLab}
@@ -1625,43 +1685,73 @@ export default function App() {
           onNewProject={() => setActiveOfficeProject(createFourFloorStarterProject())}
           onUpdateProject={(proj) => setActiveOfficeProject(proj)}
           onOpenNetworkSimulator={(ctx) => {
+            const currentOffice = activeOfficeProjectRef.current;
+            const netCtx = buildValidatedOfficeSimulatorContext(
+              currentOffice,
+              ctx?.floorId,
+              ctx?.departmentId,
+              'network'
+            );
             setOfficeReturnContext({
-              officeProjectId: activeOfficeProject.id,
-              floorId: ctx?.floorId,
-              departmentId: ctx?.departmentId,
+              officeProjectId: currentOffice.id,
+              floorId: netCtx?.floorId ?? ctx?.floorId,
+              departmentId: netCtx?.departmentId ?? ctx?.departmentId,
               subView: ctx?.subView || 'network',
             });
+            const deptTopology = netCtx
+              ? extractDepartmentNetworkTopology(currentOffice, netCtx.departmentId)
+              : currentOffice.networkTopology;
             const netProj = createNewProject(
-              `${activeOfficeProject.name} — Network`,
-              activeOfficeProject.description,
-              activeOfficeProject.networkTopology,
-              'local',
+              netCtx
+                ? `${netCtx.departmentName} — Network`
+                : `${currentOffice.name} — Network`,
+              currentOffice.description,
+              deptTopology,
+              user ? 'cloud' : 'local',
               user?.uid,
               user?.email || undefined,
               'network'
             );
-            netProj.id = `office_net_${activeOfficeProject.id}`;
+            netProj.id = `office_net_${currentOffice.id}`;
+            netProj.updatedAt = currentOffice.lastSavedAt || currentOffice.updatedAt;
+            setSaveStatus('idle');
+            setSaveError(null);
             setActiveProject(netProj);
             navigateToView('workspace');
           }}
           onOpenCctvLab={(ctx) => {
+            const currentOffice = activeOfficeProjectRef.current;
+            const cctvCtx = buildValidatedOfficeSimulatorContext(
+              currentOffice,
+              ctx?.floorId,
+              ctx?.departmentId,
+              'cctv'
+            );
             setOfficeReturnContext({
-              officeProjectId: activeOfficeProject.id,
-              floorId: ctx?.floorId,
-              departmentId: ctx?.departmentId,
+              officeProjectId: currentOffice.id,
+              floorId: cctvCtx?.floorId ?? ctx?.floorId,
+              departmentId: cctvCtx?.departmentId ?? ctx?.departmentId,
               subView: ctx?.subView || 'cctv',
             });
+            const deptCctv = cctvCtx
+              ? extractDepartmentCctvTopology(currentOffice, cctvCtx.departmentId)
+              : currentOffice.cctvTopology;
             const cctvProj = createNewProject(
-              `${activeOfficeProject.name} — CCTV`,
-              activeOfficeProject.description,
+              cctvCtx
+                ? `${cctvCtx.departmentName} — CCTV`
+                : `${currentOffice.name} — CCTV`,
+              currentOffice.description,
               { devices: [], connections: [], groups: [] },
-              'local',
+              user ? 'cloud' : 'local',
               user?.uid,
               user?.email || undefined,
               'cctv',
-              activeOfficeProject.cctvTopology
+              deptCctv
             );
-            cctvProj.id = `office_cctv_${activeOfficeProject.id}`;
+            cctvProj.id = `office_cctv_${currentOffice.id}`;
+            cctvProj.updatedAt = currentOffice.lastSavedAt || currentOffice.updatedAt;
+            setSaveStatus('idle');
+            setSaveError(null);
             setActiveProject(cctvProj);
             navigateToView('cctv');
           }}

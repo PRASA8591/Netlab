@@ -58,7 +58,23 @@ export type OfficeMeasurementUnit = 'm' | 'ft';
 
 export type OfficeDepartmentSubView = 'layout' | 'network' | 'cctv';
 
-export type OfficeSaveScope = 'full' | 'metadata' | 'layout' | 'network' | 'cctv';
+export type OfficeSaveScope = 'full' | 'metadata' | 'layout' | 'network' | 'cctv' | 'equipment';
+
+export interface OfficeSimulatorContext {
+  officeProjectId: string;
+  officeProjectName: string;
+  floorId: string;
+  floorName: string;
+  departmentId: string;
+  departmentName: string;
+  departmentCode: string;
+  vlanId: number;
+  subnet: string;
+  gateway: string;
+  workspaceType: 'network' | 'cctv';
+  department: OfficeDepartment;
+  pixelsPerMeter: number;
+}
 
 export interface OfficeWallOpening {
   id: string;

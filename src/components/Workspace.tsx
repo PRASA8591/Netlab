@@ -54,6 +54,7 @@ import type {
   Lesson,
   SaveSyncStatus,
 } from '../types/academy';
+import type { OfficeSimulatorContext } from '../types/itWorld';
 import type {
   CableType,
   DeviceGroup,
@@ -67,6 +68,11 @@ import type {
   TopologyState,
   WorkspaceTool,
 } from '../types/network';
+import {
+  formatDeptArea,
+  formatDeptMeasure,
+  getDepartmentBoundaryPx,
+} from '../engine/officeBuildingEngine';
 import { useWorkspaceHistory } from '../workspace/useWorkspaceHistory';
 import { buildNetworkEquipmentChecklist } from '../engine/equipmentChecklist';
 import { DeviceConfigModal, type DesktopAppId } from './modals/DeviceConfigModal';
@@ -91,6 +97,9 @@ interface WorkspaceProps {
   readOnly?: boolean;
   saveStatus?: SaveSyncStatus;
   saveError?: string | null;
+  isOnline?: boolean;
+  officeFloorPlan?: OfficeSimulatorContext | null;
+  onReturnToOfficeBuilder?: (latestProject: NetLabProject) => Promise<void>;
   activeLabLesson?: Lesson | null;
   activeLabReport?: LabValidationReport | null;
   onValidateLab?: (lesson: Lesson, topologySnapshot: NetLabProject['topology']) => void;
@@ -113,6 +122,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   readOnly = false,
   saveStatus = 'idle',
   saveError = null,
+  isOnline = true,
+  officeFloorPlan = null,
+  onReturnToOfficeBuilder,
   activeLabLesson = null,
   activeLabReport = null,
   onValidateLab,
@@ -151,6 +163,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(project.updatedAt || null);
+  const [localSaveError, setLocalSaveError] = useState<string | null>(null);
+  const [returningToOffice, setReturningToOffice] = useState(false);
+  const [returnBlockError, setReturnBlockError] = useState<string | null>(null);
+  const [showFloorPlanRulers, setShowFloorPlanRulers] = useState(true);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [saveAsName, setSaveAsName] = useState(`${project.name} Copy`);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -250,29 +268,102 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   }, [project.id, project.name, project.topology, readOnly, resetHistory, replacePresentSilent]);
 
-  // Debounced local auto-save draft + background project persistence
+  // Keep latest snapshot ref always current for autosave, Ctrl+S, and Return to Office Builder
+  const latestSnapshotRef = useRef<NetLabProject>({
+    ...project,
+    name: projectName.trim() || project.name,
+    topology,
+    simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
+  });
+  latestSnapshotRef.current = {
+    ...project,
+    name: projectName.trim() || project.name,
+    topology,
+    simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
+  };
+  const onSaveProjectRef = useRef(onSaveProject);
+  onSaveProjectRef.current = onSaveProject;
+  const lastSavedTopologyJsonRef = useRef<string>(JSON.stringify(project.topology));
+
+  // Auto-fit viewport to department boundary when launched from Virtual Office Builder
+  const didFitDeptRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!officeFloorPlan) return;
+    const key = `${project.id}:${officeFloorPlan.departmentId}`;
+    if (didFitDeptRef.current === key) return;
+    didFitDeptRef.current = key;
+    const b = getDepartmentBoundaryPx(officeFloorPlan.department, officeFloorPlan.pixelsPerMeter);
+    const padX = 110;
+    const padY = 120;
+    const availW = Math.max(440, window.innerWidth - 580);
+    const availH = Math.max(300, window.innerHeight - 320);
+    const fitZoom = Math.min(
+      1.15,
+      Math.max(0.45, Number(Math.min(availW / (b.widthPx + padX), availH / (b.heightPx + padY)).toFixed(2)))
+    );
+    setZoom(fitZoom);
+    setPan({
+      x: Math.round(Math.max(48, (availW - b.widthPx * fitZoom) / 2)),
+      y: Math.round(Math.max(52, (availH - b.heightPx * fitZoom) / 2)),
+    });
+  }, [officeFloorPlan, project.id]);
+
+  // Warn before closing tab with unsaved changes
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty || saving) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, saving]);
+
+  // Debounced local auto-save draft + honest background project persistence (never uses stale closure)
   const skipFirstAutoSaveRef = useRef(true);
   useEffect(() => {
     skipFirstAutoSaveRef.current = true;
+    lastSavedTopologyJsonRef.current = JSON.stringify(project.topology);
+    setIsDirty(false);
+    setLocalSaveError(null);
+    setReturnBlockError(null);
+    setLastSavedAt(project.updatedAt || null);
   }, [project.id]);
 
   useEffect(() => {
+    const serialized = JSON.stringify(topology);
+    const changed = serialized !== lastSavedTopologyJsonRef.current;
+    if (changed) {
+      setIsDirty(true);
+      setSavedNotice(false);
+    }
+
     const draftTimer = window.setTimeout(() => {
       saveAutoSaveDraft(project.id, topology);
-    }, 800);
+    }, 600);
 
     let cloudTimer: number | undefined;
-    if (!readOnly && !activeLabLesson && !skipFirstAutoSaveRef.current) {
-      cloudTimer = window.setTimeout(() => {
-        onSaveProject({
-          ...project,
-          name: projectName.trim() || project.name,
-          topology,
-          simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
-        }).catch(() => {
-          // Handled via parent saveStatus & saveError state
-        });
-      }, 2200);
+    if (!readOnly && !activeLabLesson && !skipFirstAutoSaveRef.current && changed && isOnline) {
+      cloudTimer = window.setTimeout(async () => {
+        const snap = latestSnapshotRef.current;
+        const snapJson = JSON.stringify(snap.topology);
+        setSaving(true);
+        setLocalSaveError(null);
+        try {
+          await onSaveProjectRef.current(snap);
+          lastSavedTopologyJsonRef.current = snapJson;
+          setLastSavedAt(Date.now());
+          if (JSON.stringify(latestSnapshotRef.current.topology) === snapJson) {
+            setIsDirty(false);
+          }
+          setSavedNotice(true);
+        } catch (err) {
+          setLocalSaveError(err instanceof Error ? err.message : 'Failed to save changes.');
+        } finally {
+          setSaving(false);
+        }
+      }, 1500);
     }
     skipFirstAutoSaveRef.current = false;
 
@@ -280,7 +371,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       window.clearTimeout(draftTimer);
       if (cloudTimer !== undefined) window.clearTimeout(cloudTimer);
     };
-  }, [project.id, topology, readOnly, activeLabLesson]);
+  }, [project.id, topology, readOnly, activeLabLesson, isOnline]);
 
   // Step-by-step Simulation Playback Timer
   useEffect(() => {
@@ -345,39 +436,78 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     [simMode, appendLog]
   );
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
+    const snap = latestSnapshotRef.current;
     if (readOnly) {
-      setSaveAsName(`${projectName} Copy`);
+      setSaveAsName(`${snap.name} Copy`);
       setSaveAsOpen(true);
       return;
     }
+    if (!isOnline && snap.storageType === 'cloud') {
+      saveAutoSaveDraft(snap.id, snap.topology);
+      setLocalSaveError('Offline — changes cached locally pending synchronization.');
+      appendLog('warning', 'Storage', 'Offline: changes saved to local recovery cache pending sync.');
+      return;
+    }
+    const snapJson = JSON.stringify(snap.topology);
     setSaving(true);
+    setLocalSaveError(null);
+    setReturnBlockError(null);
     try {
-      await onSaveProject({
-        ...project,
-        name: projectName.trim() || project.name,
-        topology,
-        simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
-      });
+      await onSaveProjectRef.current(snap);
+      lastSavedTopologyJsonRef.current = snapJson;
+      setLastSavedAt(Date.now());
+      if (JSON.stringify(latestSnapshotRef.current.topology) === snapJson) {
+        setIsDirty(false);
+      }
       setSavedNotice(true);
       appendLog(
         'success',
         'Storage',
-        `Saved "${projectName.trim() || project.name}" to ${
-          project.storageType === 'cloud' ? 'Cloud Firestore' : 'Local Guest Storage'
+        `Saved "${snap.name}" to ${
+          snap.storageType === 'cloud' ? 'Cloud Firestore' : 'Local Guest Storage'
         }.`
       );
-      window.setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
-      appendLog(
-        'error',
-        'Storage',
-        err instanceof Error ? err.message : 'Failed to save project.'
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to save project.';
+      setLocalSaveError(msg);
+      appendLog('error', 'Storage', msg);
     } finally {
       setSaving(false);
     }
-  };
+  }, [readOnly, isOnline, appendLog]);
+
+  const handleReturnToOfficeClick = useCallback(async () => {
+    if (!onReturnToOfficeBuilder) return;
+    const snap = latestSnapshotRef.current;
+    setReturningToOffice(true);
+    setReturnBlockError(null);
+    setLocalSaveError(null);
+    try {
+      if (!readOnly && (isDirty || JSON.stringify(snap.topology) !== lastSavedTopologyJsonRef.current)) {
+        if (!isOnline && snap.storageType === 'cloud') {
+          saveAutoSaveDraft(snap.id, snap.topology);
+          setReturnBlockError(
+            'You are offline. Changes are cached locally and have not synced to Cloud Firestore yet.'
+          );
+          setReturningToOffice(false);
+          return;
+        }
+        await onReturnToOfficeBuilder(snap);
+        lastSavedTopologyJsonRef.current = JSON.stringify(snap.topology);
+        setLastSavedAt(Date.now());
+        setIsDirty(false);
+      } else {
+        await onReturnToOfficeBuilder(snap);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save changes before returning.';
+      setLocalSaveError(msg);
+      setReturnBlockError(msg);
+    } finally {
+      setReturningToOffice(false);
+    }
+  }, [onReturnToOfficeBuilder, readOnly, isDirty, isOnline]);
 
   const handleConfirmSaveAs = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -938,11 +1068,29 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     handleCopySelected,
     handlePasteClipboard,
     handleDuplicateSelected,
+    handleSave,
     undo,
     redo,
   ]);
 
   const handleFitToScreen = useCallback(() => {
+    if (officeFloorPlan) {
+      const b = getDepartmentBoundaryPx(officeFloorPlan.department, officeFloorPlan.pixelsPerMeter);
+      const padX = 110;
+      const padY = 120;
+      const availW = Math.max(440, window.innerWidth - 580);
+      const availH = Math.max(300, window.innerHeight - 320);
+      const fitZoom = Math.min(
+        1.25,
+        Math.max(0.45, Number(Math.min(availW / (b.widthPx + padX), availH / (b.heightPx + padY)).toFixed(2)))
+      );
+      setZoom(fitZoom);
+      setPan({
+        x: Math.round(Math.max(48, (availW - b.widthPx * fitZoom) / 2)),
+        y: Math.round(Math.max(52, (availH - b.heightPx * fitZoom) / 2)),
+      });
+      return;
+    }
     if (topology.devices.length === 0) {
       setZoom(1);
       setPan({ x: 0, y: 0 });
@@ -964,7 +1112,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       x: Math.round(availW / 2 - centerX * fitZoom),
       y: Math.round(availH / 2 - centerY * fitZoom),
     });
-  }, [topology.devices]);
+  }, [topology.devices, officeFloorPlan]);
 
   const handleRenameSingleDevice = useCallback(
     (deviceId: string, nextName: string) => {
@@ -1064,8 +1212,138 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     simulationSettings: { mode: simMode, speed: simSpeed, gridSnap },
   };
 
+  const effectiveSaveError = localSaveError || (saveStatus === 'error' ? saveError : null);
+  const saveStatusText = saving || saveStatus === 'saving'
+    ? 'Saving...'
+    : !isOnline && project.storageType === 'cloud' && isDirty
+    ? 'Offline changes pending sync'
+    : effectiveSaveError
+    ? 'Save failed'
+    : isDirty
+    ? 'Unsaved changes'
+    : savedNotice || saveStatus === 'saved' || lastSavedAt
+    ? `All changes saved${
+        lastSavedAt
+          ? ` · ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          : ''
+      }`
+    : '';
+
   return (
     <div ref={workspaceRootRef} className="flex-1 flex flex-col min-h-0 bg-[var(--nl-bg-app)]">
+      {/* Integrated Virtual Office Builder Context Bar (rendered ONLY when launched from Office Builder) */}
+      {officeFloorPlan && (
+        <div className="shrink-0 px-3 py-1.5 bg-sky-600/15 border-b border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-sky-200">
+            <span className="font-semibold text-white truncate">
+              {officeFloorPlan.officeProjectName}
+            </span>
+            <span className="text-sky-400/70">/</span>
+            <span className="truncate">{officeFloorPlan.floorName}</span>
+            <span className="text-sky-400/70">/</span>
+            <span className="font-semibold text-sky-300 truncate">
+              {officeFloorPlan.departmentName}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-900/70 border border-sky-500/35 font-mono text-[10px] text-sky-300">
+              {formatDeptMeasure(
+                officeFloorPlan.department.widthMeters ?? 20,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}{' '}
+              ×{' '}
+              {formatDeptMeasure(
+                officeFloorPlan.department.heightMeters ?? 15,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}{' '}
+              (
+              {formatDeptArea(
+                officeFloorPlan.department.widthMeters ?? 20,
+                officeFloorPlan.department.heightMeters ?? 15,
+                officeFloorPlan.department.measurementUnit || 'm'
+              )}
+              )
+            </span>
+            <span className="hidden md:inline font-mono text-[10px] text-slate-300">
+              VLAN {officeFloorPlan.vlanId} · {officeFloorPlan.subnet}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowFloorPlanRulers((v) => !v)}
+              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                showFloorPlanRulers
+                  ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                  : 'border-slate-600 bg-slate-900/50 text-slate-300'
+              }`}
+            >
+              Rulers
+            </button>
+            {saveStatusText && (
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                  effectiveSaveError
+                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                    : !isOnline && isDirty
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : saving || saveStatus === 'saving'
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                    : isDirty
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                }`}
+              >
+                {saveStatusText}
+              </span>
+            )}
+            {effectiveSaveError && (
+              <button
+                type="button"
+                onClick={handleSave}
+                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-semibold"
+              >
+                Retry Save
+              </button>
+            )}
+            {onReturnToOfficeBuilder && (
+              <button
+                type="button"
+                disabled={returningToOffice}
+                onClick={handleReturnToOfficeClick}
+                className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-semibold text-[11px] flex items-center gap-1"
+              >
+                {returningToOffice && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>← Return to Office Builder</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Save-blocked inline warning before leaving */}
+      {returnBlockError && (
+        <div className="shrink-0 px-3 py-1.5 bg-red-600/20 border-b border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
+          <span>
+            <strong>Save failed before returning:</strong> {returnBlockError}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleReturnToOfficeClick}
+              className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white font-semibold text-[11px]"
+            >
+              Retry &amp; Return
+            </button>
+            <button
+              type="button"
+              onClick={() => setReturnBlockError(null)}
+              className="px-2 py-0.5 rounded border border-red-400/50 text-red-200 text-[11px]"
+            >
+              Stay Here
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Workspace Toolbar */}
       <div className="shrink-0 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
         {/* Left: Back & Project Name */}
@@ -1455,11 +1733,28 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
           {!readOnly && (
             <div className="flex items-center gap-1.5">
-              {saveStatus === 'error' && (
+              {!officeFloorPlan && saveStatusText && (
+                <span
+                  className={`hidden xl:inline-flex px-2 py-1 rounded text-[10px] font-medium border ${
+                    effectiveSaveError
+                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                      : !isOnline && isDirty
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : saving || saveStatus === 'saving'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                      : isDirty
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  }`}
+                >
+                  {saveStatusText}
+                </span>
+              )}
+              {(effectiveSaveError || saveStatus === 'error') && (
                 <button
                   type="button"
-                  onClick={() => (onRetrySave || onSaveProject)(currentProjectSnapshot)}
-                  title={saveError || tw.saveFailed}
+                  onClick={() => (onRetrySave || handleSave)(latestSnapshotRef.current)}
+                  title={effectiveSaveError || saveError || tw.saveFailed}
                   className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700/60 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 rounded-lg whitespace-nowrap"
                 >
                   <AlertCircle className="w-3.5 h-3.5" />
@@ -1474,7 +1769,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               >
                 {saving || saveStatus === 'saving' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : savedNotice || saveStatus === 'saved' ? (
+                ) : !isDirty && (savedNotice || saveStatus === 'saved') ? (
                   <Check className="w-3.5 h-3.5" />
                 ) : (
                   <Save className="w-3.5 h-3.5" />
@@ -1482,7 +1777,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 <span>
                   {saving || saveStatus === 'saving'
                     ? tw.saving
-                    : savedNotice || saveStatus === 'saved'
+                    : !isDirty && (savedNotice || saveStatus === 'saved')
                     ? tw.saved
                     : tw.save}
                 </span>
@@ -1640,6 +1935,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             }
             canPaste={clipboardDevices.length > 0}
             lang={lang}
+            officeFloorPlan={officeFloorPlan}
+            showFloorPlanRulers={showFloorPlanRulers}
             onZoomChange={setZoom}
             onPanChange={setPan}
             onFitToScreen={handleFitToScreen}

@@ -108,6 +108,11 @@ export function applyOfficeScopePatch(
         equipment: incoming.equipment,
         pixelsPerMeter: incoming.pixelsPerMeter,
       };
+    } else if (sc === 'equipment') {
+      next = {
+        ...next,
+        equipment: incoming.equipment,
+      };
     } else if (sc === 'metadata') {
       next = {
         ...next,
@@ -234,6 +239,8 @@ export async function saveCloudOfficeProjectComponent(
       patchPayload.rooms = merged.rooms;
       patchPayload.equipment = merged.equipment;
       patchPayload.pixelsPerMeter = merged.pixelsPerMeter;
+    } else if (scopes.includes('equipment')) {
+      patchPayload.equipment = merged.equipment;
     }
     if (scopes.includes('metadata')) {
       patchPayload.name = merged.name;
@@ -285,6 +292,8 @@ export async function saveCloudOfficeProjectComponent(
     patchPayload.rooms = updated.rooms;
     patchPayload.equipment = updated.equipment;
     patchPayload.pixelsPerMeter = updated.pixelsPerMeter;
+  } else if (scopes.includes('equipment')) {
+    patchPayload.equipment = updated.equipment;
   }
   if (scopes.includes('metadata')) {
     patchPayload.description = updated.description;

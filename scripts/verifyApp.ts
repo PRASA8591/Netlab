@@ -3075,10 +3075,361 @@ async function runDepartmentLayoutAndPersistenceTests() {
   }
 }
 
+async function runIntegratedSimulatorTests() {
+  const {
+    CCTV_NODE_HALF_H,
+    CCTV_NODE_HALF_W,
+    DEPT_PIXELS_PER_METER,
+    NETWORK_NODE_HALF_H,
+    NETWORK_NODE_HALF_W,
+    addBuildingDevice,
+    addDepartmentToFloor,
+    addOpeningToWall,
+    addWallToDepartment,
+    buildValidatedOfficeSimulatorContext,
+    createBlankBuildingProject,
+    extractDepartmentCctvTopology,
+    extractDepartmentNetworkTopology,
+    getDepartmentBoundaryPx,
+    mergeDepartmentCctvIntoOffice,
+    mergeDepartmentNetworkIntoOffice,
+    normalizeOfficeProject,
+    updateDepartmentDimensions,
+  } = await import('../src/engine/officeBuildingEngine');
+  const {
+    applyOfficeScopePatch,
+    saveGuestOfficeProjectComponent,
+    loadGuestOfficeProjects,
+  } = await import('../src/services/itWorldService');
+  const { createDevice } = await import('../src/models/deviceFactory');
+  const { createCctvDevice } = await import('../src/models/cctvCatalog');
+
+  // Install isolated in-memory localStorage mock for Node test runner
+  const store = new Map<string, string>();
+  const hadStorage = typeof (globalThis as { localStorage?: unknown }).localStorage !== 'undefined';
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage: Storage }).localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+
+  try {
+    // Test 1: HR Department (17.5m × 11.5m = 700×460px) with external/internal walls & rooms
+    let proj = createBlankBuildingProject('Integrated Sim Test Building');
+    const fl = proj.floors![0];
+    const hrRes = addDepartmentToFloor(proj, fl.id, {
+      name: 'HR Department',
+      code: 'HRD',
+      type: 'hr',
+      color: '#8b5cf6',
+      vlanId: 22,
+    });
+    proj = hrRes.project;
+    const hrId = hrRes.department!.id;
+
+    proj = updateDepartmentDimensions(proj, hrId, {
+      widthMeters: 17.5,
+      heightMeters: 11.5,
+      measurementUnit: 'm',
+    }).project;
+
+    const extWall = addWallToDepartment(proj, hrId, {
+      x1: 0,
+      y1: 0,
+      x2: 700,
+      y2: 0,
+      kind: 'exterior',
+      thicknessMeters: 0.25,
+      label: 'North Wall',
+    });
+    proj = extWall.project;
+    const intWall = addWallToDepartment(proj, hrId, {
+      x1: 360,
+      y1: 0,
+      x2: 360,
+      y2: 460,
+      kind: 'partition',
+      thicknessMeters: 0.15,
+      label: 'HR Partition',
+    });
+    proj = intWall.project;
+    proj = addOpeningToWall(proj, hrId, intWall.wall.id, {
+      kind: 'door',
+      offsetRatio: 0.5,
+      widthMeters: 1.0,
+    });
+
+    // Add Accounts & IT departments for Test 7 multi-department independence
+    const accRes = addDepartmentToFloor(proj, fl.id, {
+      name: 'Accounts Department',
+      code: 'ACC',
+      type: 'accounts',
+      color: '#6366f1',
+      vlanId: 20,
+    });
+    proj = accRes.project;
+    const accId = accRes.department!.id;
+
+    const itRes = addDepartmentToFloor(proj, fl.id, {
+      name: 'IT Department',
+      code: 'ITD',
+      type: 'it',
+      color: '#0284c7',
+      vlanId: 30,
+    });
+    proj = itRes.project;
+    const itId = itRes.department!.id;
+
+    // Seed Accounts & IT with existing Network & CCTV devices
+    proj = addBuildingDevice(proj, {
+      kind: 'network',
+      deviceType: 'pc',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: accId,
+      x: 160,
+      y: 160,
+      label: 'ACC-PC-1',
+      ipAddress: '192.168.20.10',
+    }).project;
+    proj = addBuildingDevice(proj, {
+      kind: 'cctv',
+      deviceType: 'ip-dome',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: itId,
+      x: 200,
+      y: 140,
+      label: 'IT-CAM-1',
+      ipAddress: '192.168.50.30',
+    }).project;
+
+    const hrNetCtx = buildValidatedOfficeSimulatorContext(proj, fl.id, hrId, 'network');
+    assert.ok(hrNetCtx, 'HR Network context must validate');
+    const bPx = getDepartmentBoundaryPx(hrNetCtx!.department, hrNetCtx!.pixelsPerMeter);
+    assert.equal(hrNetCtx!.pixelsPerMeter, DEPT_PIXELS_PER_METER);
+    assert.equal(bPx.widthPx, 700);
+    assert.equal(bPx.heightPx, 460);
+    assert.equal(hrNetCtx!.department.walls!.length, 2);
+    assert.equal(hrNetCtx!.department.walls![1].openings.length, 1);
+    passedCount += 1;
+    console.log('PASS: Test 1 — HR 17.5m × 11.5m shared floor-plan context matches dimensions, walls, openings & scale');
+
+    // Test 2: Place PCs, switch, router, printer inside HR Network simulator & connect them
+    const hrSeedNet = extractDepartmentNetworkTopology(proj, hrId);
+    assert.equal(hrSeedNet.devices.length, 0);
+    const hrSw = createDevice('switch-l2', 300, 180, []);
+    hrSw.name = 'HR-SW1';
+    const hrRtr = createDevice('router', 300, 60, [hrSw]);
+    hrRtr.name = 'HR-RTR1';
+    hrRtr.interfaces[0].ipAddress = '192.168.22.1';
+    hrRtr.interfaces[0].subnetMask = '255.255.255.0';
+    const hrPc1 = createDevice('pc', 100, 220, [hrSw, hrRtr]);
+    hrPc1.name = 'HR-PC1';
+    hrPc1.interfaces[0].ipAddress = '192.168.22.10';
+    hrPc1.interfaces[0].subnetMask = '255.255.255.0';
+    hrPc1.defaultGateway = '192.168.22.1';
+    const hrPc2 = createDevice('pc', 480, 220, [hrSw, hrRtr, hrPc1]);
+    hrPc2.name = 'HR-PC2';
+    hrPc2.interfaces[0].ipAddress = '192.168.22.11';
+    hrPc2.interfaces[0].subnetMask = '255.255.255.0';
+    const hrPrt = createDevice('network-printer', 480, 340, [hrSw, hrRtr, hrPc1, hrPc2]);
+    hrPrt.name = 'HR-PRT1';
+
+    const hrNextNet = {
+      devices: [hrSw, hrRtr, hrPc1, hrPc2, hrPrt],
+      connections: [
+        {
+          id: 'hr_c1',
+          sourceDeviceId: hrPc1.id,
+          sourceInterfaceId: hrPc1.interfaces[0].id,
+          targetDeviceId: hrSw.id,
+          targetInterfaceId: hrSw.interfaces[0].id,
+          cableType: 'straight-through' as const,
+        },
+        {
+          id: 'hr_c2',
+          sourceDeviceId: hrPc2.id,
+          sourceInterfaceId: hrPc2.interfaces[0].id,
+          targetDeviceId: hrSw.id,
+          targetInterfaceId: hrSw.interfaces[1].id,
+          cableType: 'straight-through' as const,
+        },
+        {
+          id: 'hr_c3',
+          sourceDeviceId: hrRtr.id,
+          sourceInterfaceId: hrRtr.interfaces[0].id,
+          targetDeviceId: hrSw.id,
+          targetInterfaceId: hrSw.interfaces[2].id,
+          cableType: 'straight-through' as const,
+        },
+        {
+          id: 'hr_c4',
+          sourceDeviceId: hrPrt.id,
+          sourceInterfaceId: hrPrt.interfaces[0].id,
+          targetDeviceId: hrSw.id,
+          targetInterfaceId: hrSw.interfaces[3].id,
+          cableType: 'straight-through' as const,
+        },
+      ],
+      groups: [],
+    };
+
+    const afterNetMerge = mergeDepartmentNetworkIntoOffice(proj, fl.id, hrId, hrNextNet);
+    const savedAfterNet = saveGuestOfficeProjectComponent(afterNetMerge, ['network', 'equipment']);
+
+    // Verify equipment center coordinates match node top-left + half size
+    const pc1Eq = savedAfterNet.equipment.find((e) => e.deviceRefId === hrPc1.id)!;
+    assert.ok(pc1Eq, 'HR-PC1 must exist in equipment[]');
+    assert.equal(pc1Eq.x, hrPc1.x + NETWORK_NODE_HALF_W);
+    assert.equal(pc1Eq.y, hrPc1.y + NETWORK_NODE_HALF_H);
+    passedCount += 1;
+    console.log('PASS: Test 2 — HR Network devices & cables synced into shared equipment[] coordinates');
+
+    // Test 3: Save & reload roundtrip preserves HR layout, dimensions, walls, devices, IPs, ports & links
+    const reloadedAfterNet = normalizeOfficeProject(loadGuestOfficeProjects()[0]);
+    const hrReloadedNet = extractDepartmentNetworkTopology(reloadedAfterNet, hrId);
+    assert.equal(hrReloadedNet.devices.length, 5);
+    assert.equal(hrReloadedNet.connections.length, 4);
+    const rPc1 = hrReloadedNet.devices.find((d) => d.id === hrPc1.id)!;
+    assert.equal(rPc1.x, hrPc1.x, 'Extracted X coordinate must roundtrip identically');
+    assert.equal(rPc1.y, hrPc1.y, 'Extracted Y coordinate must roundtrip identically');
+    assert.equal(rPc1.interfaces[0].ipAddress, '192.168.22.10');
+    assert.equal(rPc1.defaultGateway, '192.168.22.1');
+    assert.equal(
+      reloadedAfterNet.floors![0].departments.find((d) => d.id === hrId)!.walls!.length,
+      2
+    );
+    passedCount += 1;
+    console.log('PASS: Test 3 — Save & reload roundtrip preserves HR layout, coordinates, IPs, ports & cables');
+
+    // Test 4: Open same HR department CCTV, place cameras with viewing angle/FOV/range, save & reload
+    const hrCctvCtx = buildValidatedOfficeSimulatorContext(reloadedAfterNet, fl.id, hrId, 'cctv');
+    assert.ok(hrCctvCtx, 'HR CCTV context must validate');
+    assert.equal(hrCctvCtx!.department.widthMeters, 17.5);
+    assert.equal(hrCctvCtx!.department.heightMeters, 11.5);
+    assert.equal(hrCctvCtx!.department.walls!.length, 2);
+
+    const cam1 = createCctvDevice('ip-dome', 80, 60, []);
+    cam1.name = 'HR-CAM-1';
+    cam1.cameraConfig!.viewAngleDeg = 125;
+    cam1.cameraConfig!.fovDeg = 90;
+    cam1.cameraConfig!.viewDistanceM = 14;
+    const cam2 = createCctvDevice('ip-bullet', 520, 80, [cam1]);
+    cam2.name = 'HR-CAM-2';
+    cam2.cameraConfig!.viewAngleDeg = 210;
+    cam2.cameraConfig!.fovDeg = 76;
+    cam2.cameraConfig!.viewDistanceM = 16;
+    const nvr = createCctvDevice('nvr', 320, 310, [cam1, cam2]);
+    nvr.name = 'HR-NVR-1';
+    nvr.recorderConfig!.registeredCameraIds = [cam1.id, cam2.id];
+
+    const hrNextCctv = {
+      systemMode: 'ip' as const,
+      devices: [cam1, cam2, nvr],
+      connections: [],
+    };
+    const afterCctvMerge = mergeDepartmentCctvIntoOffice(
+      reloadedAfterNet,
+      fl.id,
+      hrId,
+      hrNextCctv
+    );
+    const savedAfterCctv = saveGuestOfficeProjectComponent(afterCctvMerge, ['cctv', 'equipment']);
+    const cam1Eq = savedAfterCctv.equipment.find((e) => e.deviceRefId === cam1.id)!;
+    assert.equal(cam1Eq.x, cam1.x + CCTV_NODE_HALF_W);
+    assert.equal(cam1Eq.y, cam1.y + CCTV_NODE_HALF_H);
+    assert.equal(cam1Eq.cameraAngleDeg, 125);
+    assert.equal(cam1Eq.fovDeg, 90);
+    assert.equal(cam1Eq.rangeMeters, 14);
+
+    const reloadedAfterCctv = normalizeOfficeProject(loadGuestOfficeProjects()[0]);
+    const hrReloadedCctv = extractDepartmentCctvTopology(reloadedAfterCctv, hrId);
+    assert.equal(hrReloadedCctv.devices.length, 3);
+    const rCam1 = hrReloadedCctv.devices.find((d) => d.id === cam1.id)!;
+    assert.equal(rCam1.cameraConfig!.viewAngleDeg, 125);
+    assert.equal(rCam1.cameraConfig!.fovDeg, 90);
+    assert.equal(rCam1.cameraConfig!.viewDistanceM, 14);
+    passedCount += 1;
+    console.log('PASS: Test 4 — HR CCTV shares layout and roundtrips camera angle, FOV, range & positions');
+
+    // Test 5: Network & CCTV save independence (neither overwrites the other or physical layout)
+    assert.equal(
+      extractDepartmentNetworkTopology(reloadedAfterCctv, hrId).devices.length,
+      5,
+      'Saving CCTV must NOT erase HR Network devices'
+    );
+    assert.equal(
+      extractDepartmentNetworkTopology(reloadedAfterCctv, hrId).connections.length,
+      4,
+      'Saving CCTV must NOT erase HR Network links'
+    );
+    const stalePatch = applyOfficeScopePatch(
+      reloadedAfterCctv,
+      { ...reloadedAfterCctv, floors: [], networkTopology: { devices: [], connections: [], groups: [] } },
+      ['cctv', 'equipment']
+    );
+    assert.equal(stalePatch.floors!.length, 1, 'cctv+equipment patch must NEVER overwrite floors/walls/rooms');
+    assert.equal(stalePatch.networkTopology.devices.length, 6, 'cctv+equipment patch must NEVER overwrite networkTopology');
+    passedCount += 1;
+    console.log('PASS: Test 5 — Network and CCTV component saves are strictly independent and preserve layout');
+
+    // Test 6: Standalone simulator isolation (no office context -> null floor plan)
+    assert.equal(buildValidatedOfficeSimulatorContext(null, fl.id, hrId, 'network'), null);
+    assert.equal(buildValidatedOfficeSimulatorContext(reloadedAfterCctv, undefined, hrId, 'network'), null);
+    assert.equal(buildValidatedOfficeSimulatorContext(reloadedAfterCctv, fl.id, undefined, 'cctv'), null);
+    assert.equal(buildValidatedOfficeSimulatorContext(reloadedAfterCctv, 'wrong-floor', hrId, 'network'), null);
+    assert.equal(buildValidatedOfficeSimulatorContext(reloadedAfterCctv, fl.id, 'wrong-dept', 'cctv'), null);
+    passedCount += 1;
+    console.log('PASS: Test 6 — Standalone / invalid contexts strictly return null (no floor plan rendered)');
+
+    // Test 7: Multiple departments (HR + Accounts + IT) remain completely independent
+    const accNetAfterHrEdits = extractDepartmentNetworkTopology(reloadedAfterCctv, accId);
+    assert.equal(accNetAfterHrEdits.devices.length, 1);
+    assert.equal(accNetAfterHrEdits.devices[0].name, 'ACC-PC-1');
+    assert.equal(accNetAfterHrEdits.devices[0].interfaces[0].ipAddress, '192.168.20.10');
+
+    const itCctvAfterHrEdits = extractDepartmentCctvTopology(reloadedAfterCctv, itId);
+    assert.equal(itCctvAfterHrEdits.devices.length, 1);
+    assert.equal(itCctvAfterHrEdits.devices[0].name, 'IT-CAM-1');
+
+    // Delete HR-PC2 inside HR Network -> Accounts & IT must stay untouched!
+    const hrWithoutPc2 = mergeDepartmentNetworkIntoOffice(reloadedAfterCctv, fl.id, hrId, {
+      ...hrReloadedNet,
+      devices: hrReloadedNet.devices.filter((d) => d.id !== hrPc2.id),
+      connections: hrReloadedNet.connections.filter(
+        (c) => c.sourceDeviceId !== hrPc2.id && c.targetDeviceId !== hrPc2.id
+      ),
+    });
+    assert.equal(extractDepartmentNetworkTopology(hrWithoutPc2, hrId).devices.length, 4);
+    assert.equal(extractDepartmentNetworkTopology(hrWithoutPc2, accId).devices.length, 1);
+    assert.equal(extractDepartmentCctvTopology(hrWithoutPc2, itId).devices.length, 1);
+    passedCount += 1;
+    console.log('PASS: Test 7 — Multi-department HR/Accounts/IT edits & deletions stay strictly isolated');
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  }
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
   .then(() => runMultiFloorOfficeBuilderTests())
   .then(() => runDepartmentLayoutAndPersistenceTests())
+  .then(() => runIntegratedSimulatorTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

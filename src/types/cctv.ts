@@ -57,6 +57,7 @@ export interface CctvCameraConfig {
   username?: string;
   group?: string;
   fovDeg?: number;
+  viewAngleDeg?: number;
   viewDistanceM?: number;
   scenePreset: 'entrance' | 'parking' | 'lobby' | 'warehouse' | 'corridor' | 'perimeter';
   ptzPanDeg?: number;

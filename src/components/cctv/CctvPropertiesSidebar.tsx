@@ -517,6 +517,84 @@ export const CctvPropertiesSidebar: React.FC<CctvPropertiesSidebarProps> = ({
               </label>
             </div>
 
+            <div className="p-2.5 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-2">
+              <div className="font-semibold text-[11px] text-teal-400">
+                Camera Direction &amp; Coverage
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px]">
+                  <span>Viewing Angle</span>
+                  <span className="font-mono">{device.cameraConfig.viewAngleDeg ?? 35}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={355}
+                  step={5}
+                  disabled={readOnly}
+                  value={device.cameraConfig.viewAngleDeg ?? 35}
+                  onChange={(e) =>
+                    onUpdateDevice({
+                      ...device,
+                      cameraConfig: {
+                        ...device.cameraConfig!,
+                        viewAngleDeg: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px]">
+                  <span>Field of View (FOV)</span>
+                  <span className="font-mono">{device.cameraConfig.fovDeg ?? 82}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={30}
+                  max={140}
+                  step={2}
+                  disabled={readOnly}
+                  value={device.cameraConfig.fovDeg ?? 82}
+                  onChange={(e) =>
+                    onUpdateDevice({
+                      ...device,
+                      cameraConfig: {
+                        ...device.cameraConfig!,
+                        fovDeg: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px]">
+                  <span>Coverage Range</span>
+                  <span className="font-mono">{device.cameraConfig.viewDistanceM ?? 11} m</span>
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={45}
+                  step={1}
+                  disabled={readOnly}
+                  value={device.cameraConfig.viewDistanceM ?? 11}
+                  onChange={(e) =>
+                    onUpdateDevice({
+                      ...device,
+                      cameraConfig: {
+                        ...device.cameraConfig!,
+                        viewDistanceM: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+
             {device.type === 'ptz-camera' && (
               <div className="p-2.5 rounded-lg bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] space-y-2">
                 <div className="font-semibold text-[11px] text-sky-400">PTZ Controls</div>

@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import { CCTV_CABLE_TYPES } from '../../models/cctvCatalog';
 import { getSuggestedCctvCable, validateCctvConnection } from '../../engine/cctvEngine';
+import { buildCameraFovPath } from '../../engine/officeEngine';
 import type { LanguageCode } from '../../types/academy';
+import type { OfficeSimulatorContext } from '../../types/itWorld';
 import type {
   CctvCableType,
   CctvConnection,
@@ -20,6 +22,7 @@ import type {
   CctvPort,
   CctvSystemDiagnostics,
 } from '../../types/cctv';
+import { DepartmentFloorPlanLayer } from '../itworld/office/DepartmentFloorPlanLayer';
 import { CctvDeviceIcon } from './CctvDeviceIcon';
 
 export type CctvTool = 'select' | 'pan' | 'connect';
@@ -38,6 +41,9 @@ interface CctvCanvasProps {
   lang?: LanguageCode;
   highlightedDeviceId?: string | null;
   canPaste?: boolean;
+  officeFloorPlan?: OfficeSimulatorContext | null;
+  showFloorPlanRulers?: boolean;
+  showFovOverlay?: boolean;
   onZoomChange: (zoom: number) => void;
   onPanChange: (pan: { x: number; y: number }) => void;
   onFitToScreen: () => void;
@@ -82,6 +88,9 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
   lang = 'en',
   highlightedDeviceId = null,
   canPaste = false,
+  officeFloorPlan = null,
+  showFloorPlanRulers = true,
+  showFovOverlay = true,
   onZoomChange,
   onPanChange,
   onFitToScreen,
@@ -369,6 +378,71 @@ export const CctvCanvas: React.FC<CctvCanvasProps> = ({
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
         }}
       >
+        {/* Optional Virtual Office Builder Department Floor Plan Layer (NEVER shown in standalone mode) */}
+        {officeFloorPlan && (
+          <DepartmentFloorPlanLayer
+            context={officeFloorPlan}
+            showRulers={showFloorPlanRulers}
+          />
+        )}
+
+        {/* Camera FOV Coverage Cones (rendered ONLY when integrated with a department floor plan) */}
+        {officeFloorPlan && showFovOverlay && (
+          <svg
+            className="overflow-visible pointer-events-none"
+            width="1"
+            height="1"
+            style={{ position: 'absolute', left: 0, top: 0 }}
+            aria-hidden="true"
+          >
+            {devices
+              .filter((d) => d.category === 'cameras' && d.cameraConfig)
+              .map((cam) => {
+                const cfg = cam.cameraConfig!;
+                const cx = cam.x + NODE_W / 2;
+                const cy = cam.y + NODE_H / 2;
+                const angleDeg = cfg.viewAngleDeg ?? cfg.ptzPanDeg ?? 35;
+                const fovDeg = cfg.fovDeg ?? (cam.type === 'ptz-camera' ? 95 : 82);
+                const rangeM =
+                  cfg.viewDistanceM ??
+                  (cam.type === 'outdoor-camera' || cam.type === 'ptz-camera' ? 18 : 11);
+                const radiusPx = Math.max(48, Math.round(rangeM * officeFloorPlan.pixelsPerMeter * 0.65));
+                const diag = diagnostics.cameraDiagnostics[cam.id];
+                const isRec = Boolean(diag?.recording);
+                const isOn = Boolean(diag?.online);
+                const coneFill = isRec
+                  ? 'rgba(20, 184, 166, 0.22)'
+                  : isOn
+                  ? 'rgba(56, 189, 248, 0.16)'
+                  : 'rgba(245, 158, 11, 0.12)';
+                const coneStroke = isRec ? '#14b8a6' : isOn ? '#38bdf8' : '#f59e0b';
+                const rad = (angleDeg * Math.PI) / 180;
+                return (
+                  <g key={`fov-${cam.id}`}>
+                    <path
+                      d={buildCameraFovPath(cx, cy, angleDeg, fovDeg, radiusPx)}
+                      fill={coneFill}
+                      stroke={coneStroke}
+                      strokeWidth={1.2}
+                      strokeOpacity={0.7}
+                      strokeDasharray={isOn ? undefined : '4 3'}
+                    />
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={cx + Math.cos(rad) * radiusPx}
+                      y2={cy + Math.sin(rad) * radiusPx}
+                      stroke={coneStroke}
+                      strokeWidth={1}
+                      strokeOpacity={0.45}
+                      strokeDasharray="3 3"
+                    />
+                  </g>
+                );
+              })}
+          </svg>
+        )}
+
         {/* SVG Connections */}
         <svg className="overflow-visible pointer-events-auto" width="1" height="1">
           {connections.map((conn) => {
