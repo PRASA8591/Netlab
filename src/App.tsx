@@ -1503,12 +1503,16 @@ export default function App() {
           }}
           onOpenControlRoom={() => navigateToView('cctv-control')}
           onOpenHowToUse={() => navigateToView('guide')}
+          onOpenChallenges={() => navigateToView('challenges')}
+          onOpenCareer={() => navigateToView('career')}
+          onOpenAchievements={() => navigateToView('achievements')}
         />
       ) : currentView === 'guide' ? (
         <OfficeHowToUseView
           lang={lang}
           onChangeLang={handleChangeLanguage}
           onOpenOfficeBuilder={() => navigateToView('office')}
+          onNavigate={(v) => navigateToView(v)}
         />
       ) : currentView === 'virtual-pc' ? (
         <VirtualWindowsPcView

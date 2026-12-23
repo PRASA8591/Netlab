@@ -32,7 +32,7 @@
 - **Themes**: WCAG-AA-aware Dark & Light engineering themes (`src/index.css`)
 
 ## 3. Project Description
-**PrasaTek NetLab** transforms networking and CCTV education into an interactive, browser-based lab environment comparable in workflow to Packet Tracer. Students, technicians, and instructors can design multi-layer IP networks and analog/IP/PoE/hybrid CCTV topologies, follow **440 live-validated guided installation tasks** (212 Network + 228 CCTV), run **live multi-layer troubleshooting audits**, generate **equipment checklists and diagnostic reports**, execute Cisco IOS-inspired CLI commands, study a **10-Level, 90-Lesson bilingual Academy** in **English and Sinhala (`සිංහල`)**, and earn verified **PrasaTek NetLab Academy** completion certificates—with zero desktop software installation.
+**PrasaTek NetLab** transforms networking and CCTV education into an interactive, browser-based lab environment comparable in workflow to Packet Tracer. Students, technicians, and instructors can design multi-layer IP networks and analog/IP/PoE/hybrid CCTV topologies, build multi-floor offices inside an **Integrated Virtual IT World**, follow **440 live-validated guided installation tasks** (212 Network + 228 CCTV), run **live multi-layer troubleshooting audits**, generate **equipment checklists and diagnostic reports**, execute Cisco IOS-inspired CLI commands, study a **15-Course, 139-Lesson bilingual Academy** (10 original levels + 3 advanced networking + 2 CCTV courses) in **English and Sinhala (`සිංහල`)**, and earn verified **PrasaTek NetLab Academy** completion certificates—with zero desktop software installation.
 
 ## 4. Project Overview
 The platform runs in modern browsers as a React 19 + TypeScript Single-Page Application backed by **Firebase Authentication**, **Cloud Firestore** (`netlab-7c157`), and an **Express + Firebase Admin SDK** server API (`/api/*`). Immediate exploration is available in **Guest Mode** (`localStorage` persistence + JSON/SVG/PNG export & import), while signed-in users synchronize network and CCTV projects, Academy progress, quiz attempts, notes, bookmarks, and certificates across devices.
@@ -59,15 +59,16 @@ The platform runs in modern browsers as a React 19 + TypeScript Single-Page Appl
 - **Real Packet Forwarding & Services Engine**: `Ping`, `Traceroute`, `DNS`, `DHCP`, `HTTP :80`, `HTTPS :443 TLS`, `FTP Upload/Download`, `SMB File Sharing` (Read / Read-Write permissions), `SMTP/POP3`, `Network Print Queue`, `ARP`, `STP`, `RIPv2`, `OSPF`, `NAT/PAT`, and priority-ordered **Firewall / Router ACLs**.
 - **IP & Cable Assistants**: IPv4/IPv6 syntax validation, CIDR/subnet/usable range, duplicate IP detection, gateway subnet mismatch warnings, and cable/port recommendation with bilingual WHY explanations.
 - **Cisco IOS-Inspired CLI**: Interactive command consoles for Router, L2 Switch, L3 Switch, Firewall, and PC/Server hosts.
-- **PrasaTek NetLab Academy**: 10 progressive levels, **90 complete bilingual lessons** (EN/SI), SVG diagrams, 6-type quiz runner, real simulator labs, bookmarks, notes, streaks, achievements, and SVG completion certificates.
+- **PrasaTek NetLab Academy**: **15 courses** (original 10 networking levels / 90 lessons + 3 advanced networking + 2 CCTV courses) totaling **139 complete bilingual lessons** (EN/SI), SVG diagrams, 6-type quiz runner, real simulator labs, bookmarks, notes, streaks, achievements, and SVG completion certificates.
 - **10-in-1 Network Engineering Toolbox**: Subnet Calculator, VLSM Planner, IP Planner, Binary/Hex Converter, Protocol Reference, Bilingual Glossary, DHCP Scope Calculator, MAC Lookup, Topology Analyzer, and Platform Docs.
 - **Admin & Super Admin Console (`/admin/*`)**: Custom Claim RBAC, course/lesson/quiz management, student analytics, certificate verification, announcements, immutable audit logs, server-side quiz grading, and 5-state Admin SDK health diagnostics (`/api/admin/health`).
-- **Complete Virtual IT Office Builder (`/office`)**: Educational multi-floor, department-based building & IT infrastructure designer allowing users to **start completely blank from scratch** (or load an optional 4-floor starter template). Features:
+- **Integrated Virtual IT World & Virtual IT Office Builder (`/office`)**: Educational multi-floor, department-based building & IT infrastructure designer allowing users to **start completely blank from scratch** (**Start Blank**) or load an optional **4F Template**. Features:
   - Unlimited floors (with `widthMeters` / `heightMeters` dimensions, rename, reorder, duplicate, delete with confirmation) and independent departments per floor (move across floors, duplicate, own VLAN/subnet/gateway/rooms).
-  - 2D interactive floor plan designer with **20px grid & Snap-to-Grid**, room creation/resize handle/delete confirmation, visual doors & windows, drag-and-drop placement from a categorized **Network Device Library** (`end-user`, `network`, `server`, `infra`) and **CCTV Equipment Library** (`cameras`, `recording`, `cctv-net`, `cctv-other` — clearly labeled `SIMULATED`), camera rotation & FOV coverage cones.
+  - 2D interactive floor plan designer with **20px grid & Snap-to-Grid**, **room-wise focus filter** (`All Rooms / Room: <name>` dimming non-focused rooms & devices), room creation/resize handle/delete confirmation, visual doors & windows (horizontal & vertical wall openings), drag-and-drop placement from a categorized **Network Device Library** (`end-user`, `network`, `server`, `infra`) and **CCTV Equipment Library** (`cameras`, `recording`, `cctv-net`, `cctv-other` — clearly labeled `SIMULATED`), camera rotation & FOV coverage cones.
+  - **Embedded Live IT World Labs** running directly on the active building's live `networkTopology` & `cctvTopology` with Undo/Redo & Firestore persistence: **Virtual Windows PC** (CMD, Network, Browser, Explorer, Printer, Sharing), **Traffic Monitor**, **AI Network Engineer**, **CCTV Control Room**, and **IT Tools Center** — launched from the top tab bar or the **5-card Overview suite grid**.
   - Optional **Central Server Room** and multiple network/CCTV architectures (`centralized`, `distributed`, `hybrid`, `independent` / `floor-nvr` / `department-nvr`).
-  - Exact source/destination **free-port cabling picker**, cross-floor backbone/uplink support, real `simulatePing()` connectivity test directly inside Topology view, device-specific inspector (simulated MAC, switch interfaces, server services note, NVR HDD format & registered camera count), live building/floor/department validation, PoE budget summary, 10 printable PDF report types, Undo/Redo, and JSON export/import.
-- **40-Section Bilingual "How to Use" Help Center (`/guide`)**: Publicly accessible (no login or admin permission required) from the top Navbar **"How to Use" / "භාවිතා කරන ආකාරය"** button and inside the Office Builder toolbar. Complete **English & natural Sinhala (`සිංහල`)** guide with live search, category filters, Table of Contents, and inline SVG diagrams.
+  - Exact source/destination **free-port cabling picker**, cross-floor backbone/uplink support, real `simulatePing()` connectivity test directly inside Topology view, device-specific inspector (with quick links to **Challenges**, **Career Mode**, and **Achievements**), live building/floor/department validation, PoE budget summary, 10 printable PDF report types, Undo/Redo, and JSON export/import. All standalone IT World routes remain preserved.
+- **74-Section Application-Wide Bilingual User Guide (`/guide`)**: Publicly accessible (no login or admin permission required) from the top Navbar **"How to Use" / "භාවිතා කරන ආකාරය"** button and inside the Office Builder toolbar. Combines **34 application-wide guide sections** covering all 8 platform modules (`Dashboard`, `Network Simulator`, `CCTV Lab`, `IT World & Integrated Virtual Office`, `Academy`, `Tools Center & 10-in-1 Toolbox`, `Admin / Super Admin [Admin-only]`, `Account / Email OTP / Profile / Errors`) plus the **40-section Virtual IT Office Builder deep-dive**. Includes live global search, 9 module tabs, Table of Contents with `Admin-only` badges, 8 inline SVG diagrams, expandable `Controls` / `Tips` / `Common Mistakes` accordions, `Open <Module>` quick-jump links, Prev/Next navigation, and Back-to-Top in **English & natural Sinhala (`සිංහල`)**.
 - **Persistence & Sharing**: Guest Mode (`localStorage`), Cloud Firestore separation of `network` vs `cctv` projects (`projectType`), cloud-synced `officeProjects`, shared projects (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration.
 
 ### Planned Features (Roadmap)
@@ -158,8 +159,10 @@ Accessible from the CCTV Lab toolbar (`CctvPreviewModal.tsx`). Supports **1 / 4 
 - Instant **English (`EN`)** / **Sinhala (`සිංහල`)** switching across Navbar, Guided Assistants, Troubleshooters, Profile, and Lessons **without losing active quiz, lesson, or canvas state**.
 - Typography: `Noto Sans Sinhala`, `Plus Jakarta Sans`, `DM Sans`, and `JetBrains Mono`.
 
-## 13. Networking Curriculum (10 Levels · 90 Lessons)
-| Level | Focus Area | Lessons |
+## 13. Academy Curriculum (15 Courses · 139 Lessons)
+In addition to the original 10 Networking levels (90 lessons), the Academy includes 3 advanced Networking courses (`level-11`–`level-13`) and 2 dedicated CCTV courses (`cctv-1`–`cctv-2`), totaling **15 courses / 139 bilingual lessons**.
+
+| Level / Course | Focus Area | Lessons |
 | --- | --- | --- |
 | **Level 1** | Absolute Beginner & Networking Foundations | 10 lessons |
 | **Level 2** | Ethernet, Switching Basics, Cabling & L1/L2 Devices | 6 lessons |
@@ -171,6 +174,7 @@ Accessible from the CCTV Lab toolbar (`CctvPreviewModal.tsx`). Supports **1 / 4 
 | **Level 8** | Wireless Networking, APs, Wireless Routers & WPA2 | 7 lessons |
 | **Level 9** | Network Security, Firewalls, ACLs & NAT/PAT | 9 lessons |
 | **Level 10** | Enterprise Campus Architecture & Troubleshooting Capstone | 8 lessons |
+| **Expanded (5 Courses)** | Advanced Networking (`level-11`–`level-13`) & CCTV (`cctv-1`–`cctv-2`) | 49 lessons |
 
 ## 14. Quiz, Progress & Certificates
 - **6 Quiz Question Types** (`QuizRunner.tsx`): `mcq`, `true-false`, `fill-blank`, `ip-addressing`, `subnetting`, and `practical`, with bilingual explanations and immutable Firestore attempt logging (`users/{uid}/quizResults/{resultId}`).
@@ -298,7 +302,7 @@ npx tsc --noEmit
 npx tsx scripts/verifyApp.ts
 npm run build
 ```
-`scripts/verifyApp.ts` covers Firebase config/sanitization, `firestore.rules` RBAC, 90-lesson curriculum integrity, interactive labs L1–L10, IPv4/VLSM/HTTP/HTTPS/FTP/SMB/ACL engines, Admin SDK credential parser (BOM, double-JSON, Base64, raw newlines, secret redaction), live HTTP RBAC & `/api/admin/health` leak checks, all 14 Network Templates, all 4 CCTV architectures + PoE/HDD gates, **212 Network Guided tasks**, **228 CCTV Guided tasks**, **Network & CCTV Troubleshooters**, **Equipment Checklist PoE headroom calculations**, **Multi-Floor Virtual IT Office Builder** (`blank`/`template`, `moveDepartmentBetweenFloors`, categorized device library, `runOfficePingTest`), and the **40-section bilingual English/Sinhala How to Use guide** (`/guide`).
+`scripts/verifyApp.ts` covers Firebase config/sanitization, `firestore.rules` RBAC, 15-course / 139-lesson curriculum integrity, interactive labs L1–L10, IPv4/VLSM/HTTP/HTTPS/FTP/SMB/ACL engines, Admin SDK credential parser (BOM, double-JSON, Base64, raw newlines, secret redaction), live HTTP RBAC & `/api/admin/health` leak checks, all 14 Network Templates, all 4 CCTV architectures + PoE/HDD gates, **212 Network Guided tasks**, **228 CCTV Guided tasks**, **Network & CCTV Troubleshooters**, **Equipment Checklist PoE headroom calculations**, **Integrated Virtual IT World & Multi-Floor Virtual IT Office Builder** (`blank`/`template`, `moveDepartmentBetweenFloors`, categorized device library, `runOfficePingTest`, embedded live IT World lab tabs), and the **74-section application-wide bilingual English/Sinhala User Guide** (`34` app-wide + `40` Office Builder deep-dive at `/guide`).
 
 ## 27. Production Build
 ```bash
@@ -363,7 +367,7 @@ npm start
     │   │   └── office/       # OfficeSidebarTree, OfficeOverviewDashboard, OfficeFloorPlanView, OfficeDepartmentCanvas, OfficeTopologyView, OfficeReportModal, OfficeHowToUseView
     │   ├── modals/           # DeviceConfigModal, SwitchPortManagerPanel, ProNetworkSuiteModal, ProCctvToolsModal, GuidedTaskSelectorModal, TroubleshootModal, EquipmentChecklistModal, DiagnosticReportModal, NetworkToolsModal, NetworkTemplatesModal, ShareProjectModal
     │   └── workspace/        # TopologyCanvas, GuidedSetupPanel, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
-    ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts, officeUserGuide.ts, officeUserGuidePart2.ts
+    ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts, appUserGuidePart1.ts, appUserGuidePart2.ts, officeUserGuide.ts, officeUserGuidePart2.ts
     ├── engine/               # ipUtils, ipAssistant, cableAssistant, switchPortEngine, advancedNetworkEngine, proToolsEngine, securityAuditEngine, guidedSetupEngine, guidedTasks/, networkTroubleshooter, cctvTroubleshooter, equipmentChecklist, routingEngine, stpEngine, simulationEngine, cctvEngine, officeEngine, officeBuildingEngine, iosCliEngine, labValidator, topologyAnalyzer
     ├── i18n/                 # translations.ts (EN + SI)
     ├── models/               # deviceCatalog.ts, deviceFactory.ts, cctvCatalog.ts, starterTopologies.ts
@@ -390,7 +394,8 @@ npm start
 - **API Key Restrictions**: Restrict Firebase Web API keys in Google Cloud Console by HTTP referrer (`localhost:*`, `https://netlab.prasatek.lk/*`).
 
 ## 31. Known Limitations
-- **Simulated Hardware & Video**: Network packet flows, diagnostics, Office Builder CCTV cameras/NVRs, and CCTV preview tiles are deterministic browser simulations—not a real building management system, physical network installation tool, live RTSP/ONVIF video stream, or real physical hardware telemetry.
+- **Simulated Hardware & Video**: Network packet flows, diagnostics, Traffic Monitor, Office Builder CCTV cameras/NVRs, and CCTV preview tiles are deterministic browser simulations—not a real building management system, physical network installation tool, live RTSP/ONVIF video stream, or real physical hardware telemetry.
+- **CCTV Hardware Scope**: The verified CCTV hardware catalog contains 15 devices (`analog-bullet`, `analog-dome`, `ip-bullet`, `ip-dome`, `ptz-camera`, `indoor-camera`, `outdoor-camera`, `dvr`, `nvr`, `hybrid-dvr`, `poe-switch`, `ethernet-switch`, `cctv-router`, `cctv-monitor`, `hdd-storage`). Turret cameras are not currently modeled as a separate hardware type.
 - **Educational Scope**: The Virtual IT Office Builder is designed for learning, practice, experimentation, and infrastructure planning in an educational environment. Physical distances, PoE wattage estimates, and rack/cable calculations are approximate engineering models.
 - **PDF Export**: Diagnostic and Office Builder PDF reports use the browser's native Print / Save as PDF dialog (`window.print()`).
 - **Local Guided Progress**: Guided task step progress is stored per project in browser `localStorage` and does not yet sync across devices via Firestore.

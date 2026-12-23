@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   BookOpen,
+  Bot,
+  Briefcase,
   Building2,
   Camera,
   ChevronRight,
@@ -11,15 +14,20 @@ import {
   FileText,
   Layers,
   Menu,
+  Monitor,
   Network,
   Redo2,
   Save,
   Server,
   ShieldCheck,
   SlidersHorizontal,
+  Target,
   Trash2,
+  Trophy,
+  Tv,
   Undo2,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import type {
   OfficeCctvArchitecture,
@@ -64,6 +72,11 @@ import { OfficeFloorPlanView } from './office/OfficeFloorPlanView';
 import { OfficeDepartmentCanvas } from './office/OfficeDepartmentCanvas';
 import { OfficeTopologyView } from './office/OfficeTopologyView';
 import { OfficeReportModal } from './office/OfficeReportModal';
+import { VirtualWindowsPcView } from './VirtualWindowsPcView';
+import { TrafficMonitorView } from './TrafficMonitorView';
+import { AiNetworkEngineerView } from './AiNetworkEngineerView';
+import { CctvControlRoomView } from './CctvControlRoomView';
+import { ItToolsCenterView } from './ItToolsCenterView';
 
 interface VirtualOfficeBuilderViewProps {
   lang?: 'en' | 'si';
@@ -78,6 +91,9 @@ interface VirtualOfficeBuilderViewProps {
   onOpenCctvLab: () => void;
   onOpenControlRoom: () => void;
   onOpenHowToUse?: () => void;
+  onOpenChallenges?: () => void;
+  onOpenCareer?: () => void;
+  onOpenAchievements?: () => void;
 }
 
 const MAX_HISTORY = 25;
@@ -94,6 +110,9 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   onOpenCctvLab,
   onOpenControlRoom,
   onOpenHowToUse,
+  onOpenChallenges,
+  onOpenCareer,
+  onOpenAchievements,
 }) => {
   const project = useMemo(() => normalizeOfficeProject(rawProject), [rawProject]);
   const floors = project.floors || [];
@@ -402,7 +421,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           </nav>
         </div>
 
-        {/* Center Main View Switcher */}
+        {/* Center Main View Switcher (Building Design + Integrated IT World Live Suite) */}
         <div className="flex items-center gap-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 overflow-x-auto max-w-full">
           {[
             { id: 'overview', label: 'Overview', icon: Building2 },
@@ -425,6 +444,32 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               >
                 <Icon className="w-3 h-3" />
                 <span className="hidden sm:inline">{tab.label}</span>
+              </button>
+            );
+          })}
+          <span className="w-px h-4 bg-[var(--nl-border)] mx-0.5 shrink-0" aria-hidden="true" />
+          {[
+            { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
+            { id: 'traffic', label: 'Traffic', icon: Activity },
+            { id: 'ai-engineer', label: 'AI Eng', icon: Bot },
+            { id: 'cctv-control', label: 'CCTV Wall', icon: Tv },
+            { id: 'it-tools', label: 'IT Tools', icon: Wrench },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveView(tab.id as OfficeMainView)}
+                title={tab.label}
+                className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors ${
+                  activeView === tab.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-[var(--nl-text-secondary)] hover:text-[var(--nl-text-primary)]'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                <span className="hidden md:inline">{tab.label}</span>
               </button>
             );
           })}
@@ -790,6 +835,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 setSelectedFloorId(res.floor.id);
                 setActiveView('floor-view');
               }}
+              onNewBlankProject={() => {
+                onSelectProject(createBlankBuildingProject());
+                setActiveView('overview');
+                flash('ok', 'Started a blank virtual office building from scratch.');
+              }}
+              onNewFourFloorProject={() => {
+                onSelectProject(createFourFloorStarterProject());
+                setActiveView('overview');
+                flash('ok', 'Loaded optional 4-floor corporate template.');
+              }}
+              onOpenItWorldTab={(v) => setActiveView(v)}
               onJumpToIssue={jumpToIssue}
             />
           )}
@@ -997,9 +1053,58 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               }}
             />
           )}
+
+          {activeView === 'virtual-pc' && (
+            <VirtualWindowsPcView
+              lang={lang}
+              topology={project.networkTopology}
+              onUpdateTopology={(nextTopo) =>
+                commit({ ...project, networkTopology: nextTopo })
+              }
+            />
+          )}
+
+          {activeView === 'traffic' && (
+            <TrafficMonitorView
+              lang={lang}
+              topology={project.networkTopology}
+              sourceLabel={`Office: ${project.name}`}
+            />
+          )}
+
+          {activeView === 'ai-engineer' && (
+            <AiNetworkEngineerView
+              lang={lang}
+              networkTopology={project.networkTopology}
+              cctvTopology={project.cctvTopology}
+              sourceLabel={`Office: ${project.name}`}
+            />
+          )}
+
+          {activeView === 'cctv-control' && (
+            <CctvControlRoomView
+              lang={lang}
+              topology={project.cctvTopology}
+              sourceLabel={`Office: ${project.name}`}
+              onUpdateTopology={(nextCctv) =>
+                commit({ ...project, cctvTopology: nextCctv })
+              }
+              onOpenCctvLab={onOpenCctvLab}
+            />
+          )}
+
+          {activeView === 'it-tools' && (
+            <ItToolsCenterView
+              lang={lang}
+              networkTopology={project.networkTopology}
+              cctvTopology={project.cctvTopology}
+              sourceLabel={`Office: ${project.name}`}
+            />
+          )}
         </main>
 
-        {/* Right-Hand Properties & Diagnostics Inspector */}
+        {/* Right-Hand Properties & Diagnostics Inspector (hidden during full-width live IT World lab tabs) */}
+        {!['virtual-pc', 'traffic', 'ai-engineer', 'cctv-control', 'it-tools'].includes(activeView) && (
         <aside className="hidden xl:flex flex-col w-72 shrink-0 bg-[var(--nl-bg-surface)] border-l border-[var(--nl-border)] overflow-hidden">
           <div className="grid grid-cols-4 border-b border-[var(--nl-border)] shrink-0">
             {[
@@ -1644,9 +1749,39 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                     onClick={onOpenControlRoom}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
                   >
-                    <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-teal-400" /> CCTV Control Room</span>
+                    <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-teal-400" /> Standalone Control Room</span>
                     <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
                   </button>
+                  {onOpenChallenges && (
+                    <button
+                      type="button"
+                      onClick={onOpenChallenges}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-amber-500 text-[11px] font-medium flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-1.5"><Target className="w-3.5 h-3.5 text-amber-400" /> Network Challenges</span>
+                      <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                    </button>
+                  )}
+                  {onOpenCareer && (
+                    <button
+                      type="button"
+                      onClick={onOpenCareer}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-blue-500 text-[11px] font-medium flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-1.5"><Briefcase className="w-3.5 h-3.5 text-blue-400" /> IT Career Mode</span>
+                      <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                    </button>
+                  )}
+                  {onOpenAchievements && (
+                    <button
+                      type="button"
+                      onClick={onOpenAchievements}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-orange-500 text-[11px] font-medium flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-1.5"><Trophy className="w-3.5 h-3.5 text-orange-400" /> Badges &amp; Certificates</span>
+                      <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -1726,6 +1861,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             )}
           </div>
         </aside>
+        )}
       </div>
 
       {/* Printable PDF Report Overlay */}

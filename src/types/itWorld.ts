@@ -59,7 +59,12 @@ export type OfficeMainView =
   | 'floor-view'
   | 'department'
   | 'topology'
-  | 'server-room';
+  | 'server-room'
+  | 'virtual-pc'
+  | 'traffic'
+  | 'ai-engineer'
+  | 'cctv-control'
+  | 'it-tools';
 
 export type OfficeEquipmentKind = 'network' | 'cctv' | 'infra';
 

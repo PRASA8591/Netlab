@@ -120,6 +120,15 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   const [cableSourceId, setCableSourceId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: 'error' | 'ok' | 'info'; text: string } | null>(null);
   const [newRoomName, setNewRoomName] = useState('');
+  const [focusRoomId, setFocusRoomId] = useState<string>('all');
+
+  const focusedRoom = useMemo(
+    () => (focusRoomId !== 'all' ? rooms.find((r) => r.id === focusRoomId) || null : null),
+    [focusRoomId, rooms]
+  );
+
+  const isEqInRoom = (eq: OfficeEquipmentPlacement, rm: OfficeRoom) =>
+    eq.x >= rm.x && eq.x <= rm.x + rm.width && eq.y >= rm.y && eq.y <= rm.y + rm.height;
 
   const dragRef = useRef<{
     type: 'device' | 'room' | 'resize-room' | 'pan';
@@ -362,6 +371,25 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
           >
             Links
           </button>
+          {rooms.length > 0 && (
+            <select
+              value={focusedRoom ? focusRoomId : 'all'}
+              onChange={(e) => {
+                setFocusRoomId(e.target.value);
+                if (e.target.value !== 'all') onSelectRoom(e.target.value);
+              }}
+              aria-label="Room-wise view focus"
+              title="Focus a single room inside this workspace"
+              className="px-2 py-1 rounded text-[11px] border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-primary)] max-w-[140px]"
+            >
+              <option value="all">All Rooms ({rooms.length})</option>
+              {rooms.map((rm) => (
+                <option key={rm.id} value={rm.id}>
+                  Room: {rm.name}
+                </option>
+              ))}
+            </select>
+          )}
           {selectedPlacementId && (
             <button
               type="button"
@@ -542,9 +570,11 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
             {rooms.map((rm) => {
               const isSelected = rm.id === selectedRoomId;
               const isUncovered = coverage.uncoveredRooms.some((u) => u.id === rm.id);
+              const isDimmed = Boolean(focusedRoom && focusedRoom.id !== rm.id);
               return (
                 <g
                   key={rm.id}
+                  opacity={isDimmed ? 0.25 : 1}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     const pt = toSvgCoords(e.clientX, e.clientY);
@@ -590,7 +620,7 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
                     return (
                       <rect
                         key={op.id}
-                        x={isHoriz ? ox - op.widthPx / 2 : oy - 3}
+                        x={isHoriz ? ox - op.widthPx / 2 : ox - 3}
                         y={isHoriz ? oy - 3 : oy - op.widthPx / 2}
                         width={isHoriz ? op.widthPx : 6}
                         height={isHoriz ? 6 : op.widthPx}
@@ -707,10 +737,12 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
               const extCount = eq.deviceRefId ? externalLinkCounts[eq.deviceRefId] || 0 : 0;
               const camDiag = eq.kind === 'cctv' && eq.deviceRefId ? cctvDiag?.cameraDiagnostics[eq.deviceRefId] : undefined;
               const isOfflineCam = camDiag && !camDiag.online;
+              const isEqDimmed = Boolean(focusedRoom && !isEqInRoom(eq, focusedRoom));
 
               return (
                 <g
                   key={eq.id}
+                  opacity={isEqDimmed ? 0.25 : 1}
                   transform={`translate(${eq.x}, ${eq.y})`}
                   onPointerDown={(e) => {
                     e.stopPropagation();

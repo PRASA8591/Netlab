@@ -2525,6 +2525,8 @@ async function runMultiFloorOfficeBuilderTests() {
   } = await import('../src/engine/officeBuildingEngine');
   const { OFFICE_GUIDE_PART_1 } = await import('../src/data/officeUserGuide');
   const { OFFICE_GUIDE_PART_2 } = await import('../src/data/officeUserGuidePart2');
+  const { APP_GUIDE_MODULES, APP_GUIDE_PART_1 } = await import('../src/data/appUserGuidePart1');
+  const { APP_GUIDE_PART_2 } = await import('../src/data/appUserGuidePart2');
 
   // 1. Complete 4-floor starter corporate building verification
   const corp = createFourFloorStarterProject();
@@ -2738,6 +2740,71 @@ async function runMultiFloorOfficeBuilderTests() {
   });
   passedCount += 1;
   console.log('PASS: 40-section bilingual EN/SI How to Use guide & /guide route verified');
+
+  // 9. Application-Wide Bilingual User Guide (34 app-wide + 40 office = 74 total) & 9 modules
+  const expectedModuleIds = [
+    'dashboard',
+    'network-sim',
+    'cctv-lab',
+    'it-world',
+    'academy',
+    'tools',
+    'admin',
+    'account',
+    'office-builder',
+  ];
+  assert.equal(APP_GUIDE_MODULES.length, 9, `Expected 9 guide modules, got ${APP_GUIDE_MODULES.length}`);
+  expectedModuleIds.forEach((modId) => {
+    assert.ok(
+      APP_GUIDE_MODULES.some((m) => m.id === modId),
+      `APP_GUIDE_MODULES missing module id: ${modId}`
+    );
+  });
+
+  const allAppGuideSections = [...APP_GUIDE_PART_1, ...APP_GUIDE_PART_2];
+  assert.equal(allAppGuideSections.length, 34, `Expected 34 app-wide guide sections, got ${allAppGuideSections.length}`);
+  const seenAppGuideIds = new Set<string>();
+  allAppGuideSections.forEach((sec, idx) => {
+    assert.equal(sec.number, idx + 1, `Expected sequential app guide number ${idx + 1}, got ${sec.number}`);
+    assert.ok(!seenAppGuideIds.has(sec.id), `Duplicate app guide section id: ${sec.id}`);
+    seenAppGuideIds.add(sec.id);
+    assert.ok(sec.title.en.trim().length > 2, `Missing EN title on app guide section ${sec.number}`);
+    assert.ok(sec.title.si.trim().length > 2, `Missing SI title on app guide section ${sec.number}`);
+    assert.ok(sec.whatItDoes.en.trim().length > 10, `Missing EN whatItDoes on app guide section ${sec.number}`);
+    assert.ok(sec.whatItDoes.si.trim().length > 10, `Missing SI whatItDoes on app guide section ${sec.number}`);
+    assert.ok(sec.whyUseful.en.trim().length > 10, `Missing EN whyUseful on app guide section ${sec.number}`);
+    assert.ok(sec.whyUseful.si.trim().length > 10, `Missing SI whyUseful on app guide section ${sec.number}`);
+    assert.ok(sec.whereToFind.en.trim().length > 4, `Missing EN whereToFind on app guide section ${sec.number}`);
+    assert.ok(sec.whereToFind.si.trim().length > 4, `Missing SI whereToFind on app guide section ${sec.number}`);
+    assert.ok(sec.steps.en.length >= 1 && sec.steps.en.every((s) => s.trim().length > 3), `Missing EN steps on app guide section ${sec.number}`);
+    assert.ok(sec.steps.si.length >= 1 && sec.steps.si.every((s) => s.trim().length > 3), `Missing SI steps on app guide section ${sec.number}`);
+    assert.ok(sec.example.en.trim().length > 5, `Missing EN example on app guide section ${sec.number}`);
+    assert.ok(sec.example.si.trim().length > 5, `Missing SI example on app guide section ${sec.number}`);
+    assert.ok(sec.tips.en.length >= 1 && sec.tips.en.every((t) => t.trim().length > 3), `Missing EN tips on app guide section ${sec.number}`);
+    assert.ok(sec.tips.si.length >= 1 && sec.tips.si.every((t) => t.trim().length > 3), `Missing SI tips on app guide section ${sec.number}`);
+    if (sec.number >= 29 && sec.number <= 31) {
+      assert.equal(sec.adminOnly, true, `Admin guide section ${sec.number} must have adminOnly === true`);
+    }
+  });
+  assert.equal(allAppGuideSections.length + allGuideSections.length, 74, 'Combined User Guide must total 74 sections');
+
+  // Verify Virtual IT Office Builder integrates all 5 live IT World labs
+  const officeBuilderSrc = fs.readFileSync(path.resolve('src/components/itworld/VirtualOfficeBuilderView.tsx'), 'utf8');
+  for (const viewName of [
+    'VirtualWindowsPcView',
+    'TrafficMonitorView',
+    'AiNetworkEngineerView',
+    'CctvControlRoomView',
+    'ItToolsCenterView',
+  ]) {
+    assert.ok(officeBuilderSrc.includes(viewName), `VirtualOfficeBuilderView must integrate ${viewName}`);
+  }
+  const itWorldTypesSrc = fs.readFileSync(path.resolve('src/types/itWorld.ts'), 'utf8');
+  for (const tabId of ["'virtual-pc'", "'traffic'", "'ai-engineer'", "'cctv-control'", "'it-tools'"]) {
+    assert.ok(itWorldTypesSrc.includes(tabId), `OfficeMainView must include tab ${tabId}`);
+  }
+  passedCount += 1;
+  console.log('PASS: 74-section bilingual User Guide (34 app-wide + 40 office), adminOnly markers & integrated IT World Office labs verified');
 }
 
 runOtpAuthTests()

@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
+  Bot,
   Building2,
   Camera,
   CheckCircle2,
+  FilePlus2,
   HardDrive,
   Layers,
   Monitor,
@@ -15,10 +18,13 @@ import {
   Router,
   Server,
   ShieldCheck,
+  Tv,
   Wifi,
+  Wrench,
 } from 'lucide-react';
 import type {
   OfficeBuildingStats,
+  OfficeMainView,
   OfficeValidationIssue,
   VirtualOfficeProject,
 } from '../../../types/itWorld';
@@ -37,6 +43,9 @@ interface OfficeOverviewDashboardProps {
   onOpenServerRoom: () => void;
   onOpenTopology: () => void;
   onAddFloor: () => void;
+  onNewBlankProject?: () => void;
+  onNewFourFloorProject?: () => void;
+  onOpenItWorldTab?: (view: OfficeMainView) => void;
   onJumpToIssue: (issue: OfficeValidationIssue) => void;
 }
 
@@ -51,6 +60,9 @@ export const OfficeOverviewDashboard: React.FC<OfficeOverviewDashboardProps> = (
   onOpenServerRoom,
   onOpenTopology,
   onAddFloor,
+  onNewBlankProject,
+  onNewFourFloorProject,
+  onOpenItWorldTab,
   onJumpToIssue,
 }) => {
   const [filter, setFilter] = useState<DashboardFilter>('building');
@@ -126,6 +138,24 @@ export const OfficeOverviewDashboard: React.FC<OfficeOverviewDashboardProps> = (
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          {onNewBlankProject && (
+            <button
+              type="button"
+              onClick={onNewBlankProject}
+              className="px-3 py-1.5 rounded-lg bg-[var(--nl-bg-app)] hover:border-sky-500 border border-[var(--nl-border)] text-xs font-semibold text-[var(--nl-text-primary)] flex items-center gap-1.5"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 text-sky-400" /> Start Blank
+            </button>
+          )}
+          {onNewFourFloorProject && (
+            <button
+              type="button"
+              onClick={onNewFourFloorProject}
+              className="px-3 py-1.5 rounded-lg bg-[var(--nl-bg-app)] hover:border-indigo-500 border border-[var(--nl-border)] text-xs font-semibold text-[var(--nl-text-primary)] flex items-center gap-1.5"
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-400" /> 4F Template
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenServerRoom}
@@ -149,6 +179,45 @@ export const OfficeOverviewDashboard: React.FC<OfficeOverviewDashboardProps> = (
           </button>
         </div>
       </div>
+
+      {/* Integrated IT World Live Suite */}
+      {onOpenItWorldTab && (
+        <section className="rounded-xl bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--nl-text-muted)]">
+              Integrated Virtual IT World Live Labs (Uses This Building&apos;s Topology)
+            </h3>
+            <span className="text-[10px] text-emerald-400 font-medium">Live Synced</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {[
+              { id: 'virtual-pc' as const, label: 'Virtual Windows PC', desc: 'CMD, Browser, SMB & Printer', icon: Monitor, accent: 'text-indigo-400 border-indigo-500/30 bg-indigo-500/10' },
+              { id: 'traffic' as const, label: 'Traffic Monitor', desc: 'ICMP / TCP / DNS / HTTP packets', icon: Activity, accent: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
+              { id: 'ai-engineer' as const, label: 'AI Network Engineer', desc: 'Live building fault diagnostics', icon: Bot, accent: 'text-violet-400 border-violet-500/30 bg-violet-500/10' },
+              { id: 'cctv-control' as const, label: 'CCTV Control Room', desc: '1/4/9/16 simulated cam wall', icon: Tv, accent: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
+              { id: 'it-tools' as const, label: 'IT Tools Center', desc: 'Subnet, VLSM, Storage & Rack', icon: Wrench, accent: 'text-teal-400 border-teal-500/30 bg-teal-500/10' },
+            ].map((lab) => {
+              const Icon = lab.icon;
+              return (
+                <button
+                  key={lab.id}
+                  type="button"
+                  onClick={() => onOpenItWorldTab(lab.id)}
+                  className="text-left p-2.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 transition-colors flex items-start gap-2.5"
+                >
+                  <div className={`w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${lab.accent}`}>
+                    <Icon className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-[var(--nl-text-primary)] truncate">{lab.label}</div>
+                    <div className="text-[10px] text-[var(--nl-text-muted)] truncate">{lab.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Filter Bar + KPI Grid */}
       <section className="space-y-3">
@@ -224,6 +293,33 @@ export const OfficeOverviewDashboard: React.FC<OfficeOverviewDashboardProps> = (
         </div>
 
         <div className="space-y-2.5">
+          {floors.length === 0 && (
+            <div className="p-8 rounded-xl bg-[var(--nl-bg-surface)] border border-dashed border-[var(--nl-border)] text-center space-y-3">
+              <Building2 className="w-8 h-8 text-sky-400 mx-auto" />
+              <div className="text-sm font-bold text-[var(--nl-text-primary)]">Empty Building Workspace</div>
+              <p className="text-xs text-[var(--nl-text-secondary)] max-w-md mx-auto">
+                Start from scratch by adding your first floor, or load the optional 4-floor corporate starter template.
+              </p>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={onAddFloor}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
+                >
+                  + Add First Floor
+                </button>
+                {onNewFourFloorProject && (
+                  <button
+                    type="button"
+                    onClick={onNewFourFloorProject}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-xs font-semibold text-[var(--nl-text-primary)]"
+                  >
+                    Load 4-Floor Template
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {[...floors].reverse().map((floor) => {
             const floorEq = project.equipment.filter((e) => e.floorId === floor.id && e.scope !== 'server-room');
             const floorErrors = issues.filter((i) => i.floorId === floor.id && i.severity === 'critical').length;
