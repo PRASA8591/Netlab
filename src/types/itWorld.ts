@@ -54,6 +54,33 @@ export type OfficeCctvArchitecture =
 
 export type OfficePlacementScope = 'department' | 'floor' | 'server-room';
 
+export type OfficeMeasurementUnit = 'm' | 'ft';
+
+export type OfficeDepartmentSubView = 'layout' | 'network' | 'cctv';
+
+export type OfficeSaveScope = 'full' | 'metadata' | 'layout' | 'network' | 'cctv';
+
+export interface OfficeWallOpening {
+  id: string;
+  kind: 'door' | 'window';
+  /** Normalized 0.08..0.92 along the wall from (x1,y1) to (x2,y2) */
+  offsetRatio: number;
+  widthMeters: number;
+}
+
+export interface OfficeWall {
+  id: string;
+  /** Endpoints in shared department pixel coordinates (origin = department top-left 0,0) */
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thicknessMeters?: number;
+  kind: 'partition' | 'exterior' | 'glass';
+  label?: string;
+  openings: OfficeWallOpening[];
+}
+
 export type OfficeMainView =
   | 'overview'
   | 'floor-view'
@@ -128,6 +155,12 @@ export interface OfficeDepartment {
   zoneY: number;
   zoneWidth: number;
   zoneHeight: number;
+  /** Shared physical department dimensions (single coordinate reference for Layout, Network & CCTV) */
+  widthMeters?: number;
+  heightMeters?: number;
+  measurementUnit?: OfficeMeasurementUnit;
+  /** Independent department interior walls & openings in shared department coordinates */
+  walls?: OfficeWall[];
   /** Independent department network/CCTV plan */
   vlanId: number;
   subnet: string;
@@ -257,6 +290,9 @@ export interface VirtualOfficeProject {
     purpose: 'office' | 'cctv' | 'mgmt' | 'guest';
     departmentId?: string;
   }>;
+  /** Monotonic revision counter for safe optimistic concurrency & conflict detection */
+  version?: number;
+  lastSavedAt?: number;
   createdAt: number;
   updatedAt: number;
 }

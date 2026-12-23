@@ -2807,9 +2807,278 @@ async function runMultiFloorOfficeBuilderTests() {
   console.log('PASS: 74-section bilingual User Guide (34 app-wide + 40 office), adminOnly markers & integrated IT World Office labs verified');
 }
 
+async function runDepartmentLayoutAndPersistenceTests() {
+  const {
+    DEFAULT_DEPT_HEIGHT_METERS,
+    DEFAULT_DEPT_WIDTH_METERS,
+    DEPT_PIXELS_PER_METER,
+    addBuildingDevice,
+    addDepartmentToFloor,
+    addOpeningToWall,
+    addWallToDepartment,
+    connectCctvDevicesInOffice,
+    connectNetworkDevicesInOffice,
+    createBlankBuildingProject,
+    findOutOfBoundsObjects,
+    getDepartmentBoundaryPx,
+    normalizeOfficeProject,
+    removeWallFromDepartment,
+    updateDepartmentDimensions,
+    updateWallInDepartment,
+  } = await import('../src/engine/officeBuildingEngine');
+  const {
+    applyOfficeScopePatch,
+    clearOfficeRecoveryDraft,
+    loadOfficeRecoveryDraft,
+    mergeOfficeScopes,
+    saveGuestOfficeProjectComponent,
+    saveOfficeRecoveryDraft,
+  } = await import('../src/services/itWorldService');
+
+  // Lightweight in-memory localStorage shim for Node verification if absent
+  const hadStorage = typeof (globalThis as { localStorage?: unknown }).localStorage !== 'undefined';
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  if (!hadStorage) {
+    const store = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+    };
+  }
+
+  try {
+    // Test A: Shared department dimensions & non-destructive shrinking
+    let proj = createBlankBuildingProject('Persistence QA Office');
+    const fl = proj.floors![0];
+    const d1 = addDepartmentToFloor(proj, fl.id, { name: 'Engineering', code: 'ENG', type: 'it', vlanId: 10 });
+    proj = d1.project;
+    const dept1Id = d1.department!.id;
+    const dept1 = proj.floors![0].departments.find((d) => d.id === dept1Id)!;
+    assert.equal(dept1.widthMeters, DEFAULT_DEPT_WIDTH_METERS);
+    assert.equal(dept1.heightMeters, DEFAULT_DEPT_HEIGHT_METERS);
+    const pxBounds = getDepartmentBoundaryPx(dept1, DEPT_PIXELS_PER_METER);
+    assert.equal(pxBounds.widthPx, 20 * 40);
+    assert.equal(pxBounds.heightPx, 15 * 40);
+
+    // Place a device near the far corner (x=740, y=540) and add a room
+    const engPc = addBuildingDevice(proj, {
+      kind: 'network',
+      deviceType: 'pc',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: dept1Id,
+      x: 740,
+      y: 540,
+      label: 'ENG-PC-CORNER',
+      ipAddress: '192.168.10.10',
+      vlanId: 10,
+    });
+    proj = engPc.project;
+    const roomCountBefore = proj.floors![0].departments.find((d) => d.id === dept1Id)!.rooms.length;
+    const eqCountBefore = proj.equipment.length;
+
+    // Shrink boundary to 12m x 8m (480 x 320px) -> must flag out-of-bounds WITHOUT deleting anything
+    const shrinkRes = updateDepartmentDimensions(proj, dept1Id, { widthMeters: 12, heightMeters: 8 });
+    assert.ok(shrinkRes.outOfBounds, 'Shrinking must return an out-of-bounds report');
+    assert.ok(shrinkRes.outOfBounds.totalCount >= 1, 'Shrinking must detect out-of-bounds objects');
+    assert.ok(
+      shrinkRes.outOfBounds.devices.some((d) => d.id === engPc.placement.id),
+      'Corner PC must be flagged out-of-bounds'
+    );
+    assert.equal(
+      shrinkRes.project.floors![0].departments.find((d) => d.id === dept1Id)!.rooms.length,
+      roomCountBefore,
+      'Shrinking must never delete rooms'
+    );
+    assert.equal(shrinkRes.project.equipment.length, eqCountBefore, 'Shrinking must never delete devices');
+    proj = updateDepartmentDimensions(shrinkRes.project, dept1Id, { widthMeters: 20, heightMeters: 15 }).project;
+    const afterRestoreOob = findOutOfBoundsObjects(
+      proj.floors![0].departments.find((d) => d.id === dept1Id)!,
+      proj.equipment,
+      DEPT_PIXELS_PER_METER
+    );
+    assert.equal(
+      afterRestoreOob.devices.some((d) => d.id === engPc.placement.id),
+      false,
+      'Restoring 20m x 15m boundary should clear device out-of-bounds warning'
+    );
+    passedCount += 1;
+    console.log('PASS: Test A — Department 20m×15m shared coordinate boundary & non-destructive shrink warnings');
+
+    // Test B: Wall designer consistency (add wall, add door & window, move wall, delete wall)
+    const wRes = addWallToDepartment(proj, dept1Id, {
+      x1: 200,
+      y1: 0,
+      x2: 200,
+      y2: 400,
+      kind: 'partition',
+      thicknessMeters: 0.15,
+      label: 'Lab Divider',
+    });
+    proj = wRes.project;
+    const wallId = wRes.wall.id;
+    proj = addOpeningToWall(proj, dept1Id, wallId, { kind: 'door', offsetRatio: 0.4, widthMeters: 1.0 });
+    proj = addOpeningToWall(proj, dept1Id, wallId, { kind: 'window', offsetRatio: 0.8, widthMeters: 1.4 });
+    proj = updateWallInDepartment(proj, dept1Id, wallId, { x1: 240, x2: 240, kind: 'glass', label: 'Glass Partition' });
+    const wallCheck = proj.floors![0].departments.find((d) => d.id === dept1Id)!.walls!.find((w) => w.id === wallId)!;
+    assert.equal(wallCheck.x1, 240);
+    assert.equal(wallCheck.kind, 'glass');
+    assert.equal(wallCheck.openings.length, 2);
+
+    const wallRemovedProj = removeWallFromDepartment(proj, dept1Id, wallId);
+    assert.equal(wallRemovedProj.floors![0].departments.find((d) => d.id === dept1Id)!.walls!.length, 0);
+    passedCount += 1;
+    console.log('PASS: Test B — Wall designer add, openings, move/edit, and delete persist cleanly');
+
+    // Test C & D: 5-department workflow + independent component-scoped saves (CCTV never overwrites Network & vice versa)
+    const d2 = addDepartmentToFloor(proj, fl.id, { name: 'Accounts', code: 'ACC', type: 'accounts', vlanId: 20 });
+    proj = d2.project;
+    const d3 = addDepartmentToFloor(proj, fl.id, { name: 'HR', code: 'HRD', type: 'hr', vlanId: 30 });
+    proj = d3.project;
+    const d4 = addDepartmentToFloor(proj, fl.id, { name: 'Sales', code: 'SLS', type: 'custom', vlanId: 40 });
+    proj = d4.project;
+    const d5 = addDepartmentToFloor(proj, fl.id, { name: 'Reception', code: 'RCP', type: 'reception', vlanId: 50 });
+    proj = d5.project;
+    assert.equal(proj.floors![0].departments.length, 5);
+
+    // Save initial full snapshot to guest persistence
+    const baseSaved = saveGuestOfficeProjectComponent(proj, ['full']);
+
+    // Branch 1: User edits CCTV in Dept 1 (adds camera + PoE switch + cable)
+    let cctvBranch = JSON.parse(JSON.stringify(baseSaved)) as typeof baseSaved;
+    const cam = addBuildingDevice(cctvBranch, {
+      kind: 'cctv',
+      deviceType: 'ip-dome',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: dept1Id,
+      x: 120,
+      y: 120,
+      label: 'ENG-CAM1',
+      ipAddress: '192.168.50.101',
+    });
+    cctvBranch = cam.project;
+    const poeSw = addBuildingDevice(cctvBranch, {
+      kind: 'cctv',
+      deviceType: 'poe-switch',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: dept1Id,
+      x: 320,
+      y: 120,
+      label: 'ENG-POE',
+    });
+    cctvBranch = poeSw.project;
+    cctvBranch = connectCctvDevicesInOffice(
+      cctvBranch,
+      cam.placement.deviceRefId!,
+      poeSw.placement.deviceRefId!,
+      'ethernet-poe'
+    ).project;
+
+    // Branch 2: User edits Network in Dept 2 (adds switch + PC + cable)
+    let netBranch = JSON.parse(JSON.stringify(baseSaved)) as typeof baseSaved;
+    const accSw = addBuildingDevice(netBranch, {
+      kind: 'network',
+      deviceType: 'switch-l2',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: d2.department!.id,
+      x: 200,
+      y: 200,
+      label: 'ACC-SW1',
+      vlanId: 20,
+    });
+    netBranch = accSw.project;
+    const accPc = addBuildingDevice(netBranch, {
+      kind: 'network',
+      deviceType: 'pc',
+      scope: 'department',
+      floorId: fl.id,
+      departmentId: d2.department!.id,
+      x: 100,
+      y: 200,
+      label: 'ACC-PC1',
+      ipAddress: '192.168.20.10',
+      vlanId: 20,
+    });
+    netBranch = accPc.project;
+    netBranch = connectNetworkDevicesInOffice(
+      netBranch,
+      accPc.placement.deviceRefId!,
+      accSw.placement.deviceRefId!,
+      'straight-through'
+    ).project;
+
+    // Save CCTV scope first, then Network scope from stale baseSaved -> neither may overwrite the other!
+    const afterCctvSave = saveGuestOfficeProjectComponent(cctvBranch, ['cctv']);
+    assert.equal(afterCctvSave.cctvTopology.devices.length, 2);
+    assert.equal(afterCctvSave.cctvTopology.connections.length, 1);
+    const afterNetSave = saveGuestOfficeProjectComponent(netBranch, ['network']);
+    assert.equal(afterNetSave.cctvTopology.devices.length, 2, 'Saving Network must NOT overwrite CCTV devices');
+    assert.equal(afterNetSave.cctvTopology.connections.length, 1, 'Saving Network must NOT overwrite CCTV cables');
+    assert.ok(afterNetSave.networkTopology.devices.length >= 3, 'Network devices must be saved');
+    assert.equal(afterNetSave.networkTopology.connections.length, 1, 'Network cable must be saved');
+    assert.equal(afterNetSave.floors![0].departments.length, 5, 'All 5 departments must remain intact');
+
+    // Verify layout-only patch preserves both topologies
+    const layoutPatched = applyOfficeScopePatch(afterNetSave, baseSaved, ['layout']);
+    assert.equal(layoutPatched.cctvTopology.devices.length, 2);
+    assert.equal(layoutPatched.networkTopology.connections.length, 1);
+    passedCount += 1;
+    console.log('PASS: Tests C & D — 5-department workspace & independent CCTV/Network/Layout scoped saves');
+
+    // Test E: Reload roundtrip + legacy department migration safety
+    const reloaded = normalizeOfficeProject(JSON.parse(JSON.stringify(afterNetSave)));
+    assert.equal(reloaded.floors![0].departments.length, 5);
+    assert.equal(reloaded.floors![0].departments.find((d) => d.id === dept1Id)!.walls!.length, 1);
+    assert.equal(reloaded.floors![0].departments.find((d) => d.id === dept1Id)!.walls![0].openings.length, 2);
+    assert.equal(reloaded.cctvTopology.devices.length, 2);
+    assert.equal(reloaded.networkTopology.connections.length, 1);
+
+    // Simulate legacy department missing widthMeters / heightMeters / walls
+    const legacyCopy = JSON.parse(JSON.stringify(reloaded)) as typeof reloaded;
+    delete legacyCopy.floors![0].departments[0].widthMeters;
+    delete legacyCopy.floors![0].departments[0].heightMeters;
+    delete legacyCopy.floors![0].departments[0].walls;
+    const migratedLegacy = normalizeOfficeProject(legacyCopy);
+    assert.equal(migratedLegacy.floors![0].departments[0].widthMeters, DEFAULT_DEPT_WIDTH_METERS);
+    assert.equal(migratedLegacy.floors![0].departments[0].heightMeters, DEFAULT_DEPT_HEIGHT_METERS);
+    assert.ok(Array.isArray(migratedLegacy.floors![0].departments[0].walls));
+    passedCount += 1;
+    console.log('PASS: Test E — Reload roundtrip & legacy department migration preserve all data');
+
+    // Test F: Concurrent scope merge + local crash-recovery draft lifecycle
+    assert.deepEqual(mergeOfficeScopes(['layout'], ['network']).sort(), ['layout', 'network']);
+    assert.deepEqual(mergeOfficeScopes(['layout'], ['full']), ['full']);
+    saveOfficeRecoveryDraft(reloaded, ['layout']);
+    saveOfficeRecoveryDraft(reloaded, ['cctv']);
+    const draft = loadOfficeRecoveryDraft(reloaded.id);
+    assert.ok(draft, 'Recovery draft should load');
+    assert.deepEqual(draft!.pendingScopes.sort(), ['cctv', 'layout']);
+    clearOfficeRecoveryDraft(reloaded.id);
+    assert.equal(loadOfficeRecoveryDraft(reloaded.id), null, 'Recovery draft should clear after successful save');
+    passedCount += 1;
+    console.log('PASS: Test F — Concurrent scope merge & local recovery draft save/load/clear verified');
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  }
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
   .then(() => runMultiFloorOfficeBuilderTests())
+  .then(() => runDepartmentLayoutAndPersistenceTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

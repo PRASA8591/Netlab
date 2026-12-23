@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Activity,
   AlertCircle,
   AlertTriangle,
@@ -32,21 +33,30 @@ import {
 import type {
   OfficeCctvArchitecture,
   OfficeDepartment,
+  OfficeDepartmentSubView,
   OfficeEquipmentKind,
   OfficeFloor,
   OfficeInfraDeviceType,
   OfficeInfrastructureMode,
   OfficeMainView,
+  OfficeMeasurementUnit,
   OfficeRoom,
+  OfficeSaveScope,
   OfficeValidationIssue,
+  OfficeWall,
   VirtualOfficeProject,
 } from '../../types/itWorld';
 import type { CableType, DeviceType } from '../../types/network';
 import type { CctvCableType, CctvDeviceType } from '../../types/cctv';
 import {
+  DEFAULT_DEPT_HEIGHT_METERS,
+  DEFAULT_DEPT_WIDTH_METERS,
+  DEPT_PIXELS_PER_METER,
   addBuildingDevice,
   addDepartmentToFloor,
   addFloorToBuilding,
+  addOpeningToWall,
+  addWallToDepartment,
   buildHierarchicalCableSchedule,
   computeBuildingStats,
   connectCctvDevicesInOffice,
@@ -56,15 +66,28 @@ import {
   duplicateDepartmentInBuilding,
   duplicateFloorInBuilding,
   findDepartmentById,
+  findOutOfBoundsObjects,
+  formatDeptMeasure,
   moveDepartmentBetweenFloors,
   normalizeOfficeProject,
   removeBuildingDevice,
   removeDepartmentFromBuilding,
   removeFloorFromBuilding,
+  removeOpeningFromWall,
+  removeWallFromDepartment,
   reorderFloorInBuilding,
+  updateDepartmentDimensions,
+  updateWallInDepartment,
   validateOfficeBuilding,
 } from '../../engine/officeBuildingEngine';
 import { computeOfficePoeSummary } from '../../engine/officeEngine';
+import {
+  clearOfficeRecoveryDraft,
+  loadOfficeRecoveryDraft,
+  mergeOfficeScopes,
+  saveOfficeRecoveryDraft,
+  type OfficeRecoveryDraft,
+} from '../../services/itWorldService';
 import { AdminConfirmModal, type AdminConfirmConfig } from '../admin/AdminConfirmModal';
 import { OfficeSidebarTree } from './office/OfficeSidebarTree';
 import { OfficeOverviewDashboard } from './office/OfficeOverviewDashboard';
@@ -82,13 +105,16 @@ interface VirtualOfficeBuilderViewProps {
   lang?: 'en' | 'si';
   project: VirtualOfficeProject;
   savedProjects: VirtualOfficeProject[];
-  onSaveProject: (proj: VirtualOfficeProject) => Promise<void> | void;
+  initialFloorId?: string;
+  initialDepartmentId?: string;
+  initialSubView?: OfficeDepartmentSubView;
+  onSaveProject: (proj: VirtualOfficeProject, scopes?: OfficeSaveScope[]) => Promise<void> | void;
   onSelectProject: (proj: VirtualOfficeProject) => void;
   onNewProject?: () => void;
   onDeleteProject?: (projectId: string) => Promise<void> | void;
   onUpdateProject: (proj: VirtualOfficeProject) => void;
-  onOpenNetworkSimulator: () => void;
-  onOpenCctvLab: () => void;
+  onOpenNetworkSimulator: (ctx?: { floorId?: string; departmentId?: string; subView?: OfficeDepartmentSubView }) => void;
+  onOpenCctvLab: (ctx?: { floorId?: string; departmentId?: string; subView?: OfficeDepartmentSubView }) => void;
   onOpenControlRoom: () => void;
   onOpenHowToUse?: () => void;
   onOpenChallenges?: () => void;
@@ -97,11 +123,15 @@ interface VirtualOfficeBuilderViewProps {
 }
 
 const MAX_HISTORY = 25;
+const AUTOSAVE_DEBOUNCE_MS = 1200;
 
 export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> = ({
   lang = 'en',
   project: rawProject,
   savedProjects,
+  initialFloorId,
+  initialDepartmentId,
+  initialSubView,
   onSaveProject,
   onSelectProject,
   onDeleteProject,
@@ -117,18 +147,27 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   const project = useMemo(() => normalizeOfficeProject(rawProject), [rawProject]);
   const floors = project.floors || [];
 
-  const [activeView, setActiveView] = useState<OfficeMainView>('overview');
-  const [selectedFloorId, setSelectedFloorId] = useState<string>(floors[0]?.id || '');
+  const [activeView, setActiveView] = useState<OfficeMainView>(
+    initialDepartmentId ? 'department' : 'overview'
+  );
+  const [deptSubView, setDeptSubView] = useState<OfficeDepartmentSubView>(initialSubView || 'layout');
+  const [selectedFloorId, setSelectedFloorId] = useState<string>(
+    initialFloorId || floors[0]?.id || ''
+  );
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>(
-    floors[0]?.departments[0]?.id || ''
+    initialDepartmentId || floors[0]?.departments[0]?.id || ''
   );
   const [selectedPlacementId, setSelectedPlacementId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'props' | 'validation' | 'cables' | 'poe'>('props');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'offline'>('idle');
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(project.lastSavedAt || project.updatedAt || null);
+  const [recoveryDraft, setRecoveryDraft] = useState<OfficeRecoveryDraft | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [confirmConfig, setConfirmConfig] = useState<AdminConfirmConfig | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -137,6 +176,32 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   const [past, setPast] = useState<VirtualOfficeProject[]>([]);
   const [future, setFuture] = useState<VirtualOfficeProject[]>([]);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Autosave refs (latest state + dirty scopes so rapid switching never loses edits)
+  const latestProjectRef = useRef<VirtualOfficeProject>(project);
+  latestProjectRef.current = project;
+  const dirtyScopesRef = useRef<OfficeSaveScope[]>([]);
+  const autosaveTimerRef = useRef<number | null>(null);
+  const saveInFlightRef = useRef<boolean>(false);
+
+  // Sync saved timestamp & check for newer local crash-recovery draft when switching projects
+  useEffect(() => {
+    setLastSavedAt(project.lastSavedAt || project.updatedAt || null);
+    const draft = loadOfficeRecoveryDraft(project.id);
+    if (draft && draft.savedAt > (project.lastSavedAt || project.updatedAt || 0) + 500) {
+      setRecoveryDraft(draft);
+    } else {
+      setRecoveryDraft(null);
+    }
+    dirtyScopesRef.current = [];
+    setSaveState('idle');
+    setSaveErrorMsg(null);
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
 
   // Keep selected floor & dept valid when switching projects
   useEffect(() => {
@@ -149,32 +214,159 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
     }
   }, [floors, project, selectedDepartmentId, selectedFloorId]);
 
+  const flushSave = useCallback(
+    async (explicitScopes?: OfficeSaveScope[]) => {
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const scopes = explicitScopes
+        ? mergeOfficeScopes(dirtyScopesRef.current, explicitScopes)
+        : dirtyScopesRef.current;
+      if (scopes.length === 0) return;
+
+      const snapshot = latestProjectRef.current;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        saveOfficeRecoveryDraft(snapshot, scopes);
+        setSaveState('offline');
+        setSaveErrorMsg('Offline — changes stored locally and will sync when back online.');
+        return;
+      }
+      if (saveInFlightRef.current) return;
+      saveInFlightRef.current = true;
+      dirtyScopesRef.current = [];
+      setSaveState('saving');
+      setSaveErrorMsg(null);
+      try {
+        await onSaveProject(snapshot, scopes);
+        const now = Date.now();
+        setLastSavedAt(now);
+        clearOfficeRecoveryDraft(snapshot.id);
+        setRecoveryDraft(null);
+        // If new edits arrived while saving, stay dirty & re-queue
+        if (dirtyScopesRef.current.length > 0) {
+          setSaveState('dirty');
+          autosaveTimerRef.current = window.setTimeout(() => {
+            void flushSave();
+          }, AUTOSAVE_DEBOUNCE_MS);
+        } else {
+          setSaveState('saved');
+        }
+      } catch (err) {
+        // Restore failed scopes so nothing is silently lost
+        dirtyScopesRef.current = mergeOfficeScopes(dirtyScopesRef.current, scopes);
+        saveOfficeRecoveryDraft(latestProjectRef.current, dirtyScopesRef.current);
+        setSaveState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+        setSaveErrorMsg(err instanceof Error ? err.message : 'Failed to save changes.');
+      } finally {
+        saveInFlightRef.current = false;
+      }
+    },
+    [onSaveProject]
+  );
+
+  // Flush pending offline/dirty saves automatically when internet returns
+  useEffect(() => {
+    const handleOnline = () => {
+      if (dirtyScopesRef.current.length > 0) {
+        void flushSave();
+      }
+    };
+    const handleOffline = () => {
+      if (dirtyScopesRef.current.length > 0) {
+        setSaveState('offline');
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyScopesRef.current.length > 0 || saveInFlightRef.current) {
+        saveOfficeRecoveryDraft(latestProjectRef.current, dirtyScopesRef.current);
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      if (dirtyScopesRef.current.length > 0) {
+        saveOfficeRecoveryDraft(latestProjectRef.current, dirtyScopesRef.current);
+      }
+    };
+  }, [flushSave]);
+
   const commit = useCallback(
-    (next: VirtualOfficeProject, pushHistory = true) => {
+    (next: VirtualOfficeProject, pushHistory = true, scope: OfficeSaveScope = 'full') => {
       if (pushHistory) {
         setPast((prev) => [...prev.slice(-MAX_HISTORY + 1), project]);
         setFuture([]);
       }
-      onUpdateProject({ ...next, updatedAt: Date.now() });
+      const stamped: VirtualOfficeProject = { ...next, updatedAt: Date.now() };
+      latestProjectRef.current = stamped;
+      onUpdateProject(stamped);
+
+      // Immediately write local recovery draft + schedule debounced cloud/local autosave
+      dirtyScopesRef.current = mergeOfficeScopes(dirtyScopesRef.current, [scope]);
+      saveOfficeRecoveryDraft(stamped, dirtyScopesRef.current);
+      setSaveState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'dirty');
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+      autosaveTimerRef.current = window.setTimeout(() => {
+        void flushSave();
+      }, AUTOSAVE_DEBOUNCE_MS);
     },
-    [onUpdateProject, project]
+    [flushSave, onUpdateProject, project]
   );
+
+  const safeSwitchProject = async (target: VirtualOfficeProject) => {
+    if (dirtyScopesRef.current.length > 0) {
+      await flushSave();
+    }
+    onSelectProject(normalizeOfficeProject(target));
+    setPast([]);
+    setFuture([]);
+  };
 
   const handleUndo = useCallback(() => {
     if (past.length === 0) return;
     const prev = past[past.length - 1];
     setPast((p) => p.slice(0, -1));
     setFuture((f) => [project, ...f.slice(0, MAX_HISTORY - 1)]);
-    onUpdateProject(prev);
-  }, [onUpdateProject, past, project]);
+    const stamped: VirtualOfficeProject = { ...prev, updatedAt: Date.now() };
+    latestProjectRef.current = stamped;
+    onUpdateProject(stamped);
+    dirtyScopesRef.current = mergeOfficeScopes(dirtyScopesRef.current, ['full']);
+    saveOfficeRecoveryDraft(stamped, dirtyScopesRef.current);
+    setSaveState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'dirty');
+    if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = window.setTimeout(() => {
+      void flushSave();
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [flushSave, onUpdateProject, past, project]);
 
   const handleRedo = useCallback(() => {
     if (future.length === 0) return;
     const next = future[0];
     setFuture((f) => f.slice(1));
     setPast((p) => [...p.slice(-MAX_HISTORY + 1), project]);
-    onUpdateProject(next);
-  }, [future, onUpdateProject, project]);
+    const stamped: VirtualOfficeProject = { ...next, updatedAt: Date.now() };
+    latestProjectRef.current = stamped;
+    onUpdateProject(stamped);
+    dirtyScopesRef.current = mergeOfficeScopes(dirtyScopesRef.current, ['full']);
+    saveOfficeRecoveryDraft(stamped, dirtyScopesRef.current);
+    setSaveState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'dirty');
+    if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = window.setTimeout(() => {
+      void flushSave();
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [flushSave, future, onUpdateProject, project]);
 
   const issues = useMemo(() => validateOfficeBuilding(project), [project]);
   const stats = useMemo(() => computeBuildingStats(project, issues), [project, issues]);
@@ -184,6 +376,19 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   const activeFloor = floors.find((f) => f.id === selectedFloorId) || floors[0];
   const deptMatch = findDepartmentById(project, selectedDepartmentId);
   const activeDept = deptMatch?.department || activeFloor?.departments[0];
+
+  const [draftDeptW, setDraftDeptW] = useState<string>(
+    String(activeDept?.widthMeters ?? DEFAULT_DEPT_WIDTH_METERS)
+  );
+  const [draftDeptH, setDraftDeptH] = useState<string>(
+    String(activeDept?.heightMeters ?? DEFAULT_DEPT_HEIGHT_METERS)
+  );
+  useEffect(() => {
+    if (activeDept) {
+      setDraftDeptW(String(activeDept.widthMeters ?? DEFAULT_DEPT_WIDTH_METERS));
+      setDraftDeptH(String(activeDept.heightMeters ?? DEFAULT_DEPT_HEIGHT_METERS));
+    }
+  }, [activeDept?.id, activeDept?.widthMeters, activeDept?.heightMeters]);
 
   const scopedCanvasRooms = useMemo(() => {
     if (activeView === 'server-room') return project.serverRoom?.rooms || [];
@@ -235,21 +440,42 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
     return null;
   }, [floors, project.serverRoom, selectedRoomId]);
 
+  const selectedWall = useMemo(() => {
+    if (!selectedWallId || !activeDept) return null;
+    return (activeDept.walls || []).find((w) => w.id === selectedWallId) || null;
+  }, [activeDept, selectedWallId]);
+
   const flash = (tone: 'ok' | 'error', text: string) => {
     setStatusMsg({ tone, text });
     window.setTimeout(() => setStatusMsg((cur) => (cur?.text === text ? null : cur)), 3800);
   };
 
   const handleSave = async () => {
-    setSaving(true);
-    try {
-      await onSaveProject(project);
-      flash('ok', 'Building project saved successfully.');
-    } catch (err) {
-      flash('error', err instanceof Error ? err.message : 'Failed to save building project.');
-    } finally {
-      setSaving(false);
+    await flushSave(['full']);
+    if (dirtyScopesRef.current.length === 0) {
+      flash('ok', 'All building changes saved.');
     }
+  };
+
+  const handleRequestResizeDepartment = (dept: OfficeDepartment, widthMeters: number, heightMeters: number) => {
+    const res = updateDepartmentDimensions(project, dept.id, { widthMeters, heightMeters });
+    const oob = res.outOfBounds;
+    if (oob && oob.totalCount > 0) {
+      requestDelete({
+        variant: 'change',
+        title: 'Shrink Department Boundary?',
+        message: `Resizing "${dept.name}" to ${formatDeptMeasure(widthMeters, dept.measurementUnit)} × ${formatDeptMeasure(heightMeters, dept.measurementUnit)} leaves ${oob.rooms.length} room(s), ${oob.walls.length} wall(s), and ${oob.devices.length} device(s) outside the boundary. Nothing will be deleted.`,
+        itemName: dept.name,
+        confirmLabel: 'Apply New Size',
+        onConfirm: () => {
+          commit(res.project, true, 'layout');
+          flash('ok', `Updated "${dept.name}" boundary. Out-of-bounds items were preserved with warnings.`);
+        },
+      });
+      return;
+    }
+    commit(res.project, true, 'layout');
+    flash('ok', `Resized "${dept.name}" to ${formatDeptMeasure(widthMeters, dept.measurementUnit)} × ${formatDeptMeasure(heightMeters, dept.measurementUnit)}.`);
   };
 
   const handleExportJson = () => {
@@ -313,7 +539,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           ...project.serverRoom,
           rooms: project.serverRoom.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
         },
-      }, false);
+      }, false, 'layout');
       return;
     }
     commit({
@@ -325,7 +551,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           rooms: d.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
         })),
       })),
-    }, false);
+    }, false, 'layout');
   };
 
   const updateDepartmentSettings = (deptId: string, patch: Partial<OfficeDepartment>) => {
@@ -381,14 +607,30 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             <Menu className="w-4 h-4" />
           </button>
 
-          {/* Breadcrumb Navigation */}
+          {/* Persistent Back + Location Breadcrumb: Building → Floor → Department → Workspace */}
+          {(activeView === 'floor-view' || activeView === 'department' || activeView === 'server-room') && (
+            <button
+              type="button"
+              onClick={() =>
+                setActiveView(activeView === 'department' ? 'floor-view' : 'overview')
+              }
+              title={activeView === 'department' ? 'Back to Floor Plan' : 'Back to Project Overview'}
+              className="px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[11px] font-medium text-[var(--nl-text-secondary)] hover:text-[var(--nl-text-primary)] flex items-center gap-1 shrink-0"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span className="hidden sm:inline">
+                {activeView === 'department' ? 'Floor' : 'Project'}
+              </span>
+            </button>
+          )}
           <nav className="flex items-center gap-1 text-xs min-w-0 overflow-x-auto">
             <button
               type="button"
               onClick={() => setActiveView('overview')}
-              className={`font-semibold truncate max-w-[160px] hover:text-sky-400 ${
+              className={`font-semibold truncate max-w-[140px] hover:text-sky-400 ${
                 activeView === 'overview' ? 'text-sky-400' : 'text-[var(--nl-text-primary)]'
               }`}
+              title="Back to Project Overview"
             >
               {project.name}
             </button>
@@ -398,24 +640,58 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 <span className="text-rose-400 font-semibold whitespace-nowrap">Central Server Room</span>
               </>
             )}
-            {(activeView === 'floor-view' || activeView === 'department') && activeFloor && (
+            {(activeView === 'floor-view' || activeView === 'department') && floors.length > 0 && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => setActiveView('floor-view')}
-                  className={`whitespace-nowrap hover:text-sky-400 ${
-                    activeView === 'floor-view' ? 'text-sky-400 font-semibold' : 'text-[var(--nl-text-secondary)]'
-                  }`}
+                <select
+                  aria-label="Switch Floor"
+                  value={activeFloor?.id || ''}
+                  onChange={(e) => {
+                    const nextFlId = e.target.value;
+                    setSelectedFloorId(nextFlId);
+                    const nextFl = floors.find((f) => f.id === nextFlId);
+                    setSelectedDepartmentId(nextFl?.departments[0]?.id || '');
+                    setSelectedPlacementId(null);
+                    setSelectedRoomId(null);
+                    setSelectedWallId(null);
+                    if (activeView === 'department' && !nextFl?.departments.length) {
+                      setActiveView('floor-view');
+                    }
+                  }}
+                  className="bg-transparent text-[11px] font-semibold text-[var(--nl-text-secondary)] hover:text-sky-400 focus:outline-none max-w-[120px] truncate cursor-pointer"
                 >
-                  {activeFloor.name}
-                </button>
+                  {floors.map((f) => (
+                    <option key={f.id} value={f.id} className="bg-[var(--nl-bg-surface)] text-[var(--nl-text-primary)]">
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
               </>
             )}
-            {activeView === 'department' && activeDept && (
+            {activeView === 'department' && activeFloor && activeFloor.departments.length > 0 && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
-                <span className="text-sky-400 font-semibold whitespace-nowrap">{activeDept.name}</span>
+                <select
+                  aria-label="Switch Department"
+                  value={activeDept?.id || ''}
+                  onChange={(e) => {
+                    setSelectedDepartmentId(e.target.value);
+                    setSelectedPlacementId(null);
+                    setSelectedRoomId(null);
+                    setSelectedWallId(null);
+                  }}
+                  className="bg-transparent text-[11px] font-bold text-sky-400 focus:outline-none max-w-[140px] truncate cursor-pointer"
+                >
+                  {activeFloor.departments.map((d) => (
+                    <option key={d.id} value={d.id} className="bg-[var(--nl-bg-surface)] text-[var(--nl-text-primary)]">
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
+                <span className="text-[11px] font-bold uppercase text-amber-400 whitespace-nowrap">
+                  {deptSubView}
+                </span>
               </>
             )}
           </nav>
@@ -531,17 +807,90 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             <FileText className="w-3.5 h-3.5 text-sky-400" />
             <span className="hidden md:inline">PDF Report</span>
           </button>
+          {/* Live Autosave Status Badge */}
+          <div className="flex items-center gap-1.5 text-[10px] font-medium px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] whitespace-nowrap">
+            {saveState === 'saving' && (
+              <span className="text-sky-400 flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                Saving...
+              </span>
+            )}
+            {saveState === 'dirty' && (
+              <span className="text-amber-400 flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                Unsaved changes
+              </span>
+            )}
+            {(saveState === 'saved' || saveState === 'idle') && (
+              <span className="text-emerald-400 flex items-center gap-1" title={lastSavedAt ? new Date(lastSavedAt).toLocaleString() : ''}>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                {lastSavedAt
+                  ? `Saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                  : 'All changes saved'}
+              </span>
+            )}
+            {saveState === 'offline' && (
+              <span className="text-amber-400 flex items-center gap-1" title={saveErrorMsg || 'Offline'}>
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                Offline (pending sync)
+              </span>
+            )}
+            {saveState === 'error' && (
+              <button
+                type="button"
+                onClick={() => void flushSave()}
+                className="text-red-400 flex items-center gap-1 underline"
+                title={saveErrorMsg || 'Retry Save'}
+              >
+                Save failed · Retry
+              </button>
+            )}
+          </div>
           <button
             type="button"
-            disabled={saving}
+            disabled={saveState === 'saving'}
             onClick={handleSave}
             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-60"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Saving...' : 'Save'}</span>
+            <span>{saveState === 'saving' ? 'Saving...' : 'Save'}</span>
           </button>
         </div>
       </header>
+
+      {/* Crash / Refresh Recovery Draft Banner */}
+      {recoveryDraft && (
+        <div className="px-4 py-2 text-xs border-b shrink-0 flex flex-wrap items-center justify-between gap-2 bg-amber-500/15 border-amber-500/40 text-amber-300">
+          <span>
+            Recovered unsaved changes from{' '}
+            <strong>{new Date(recoveryDraft.savedAt).toLocaleString()}</strong> (
+            {recoveryDraft.pendingScopes.join(', ')}). Restore them?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                commit(recoveryDraft.project, true, 'full');
+                setRecoveryDraft(null);
+                flash('ok', 'Restored recovered draft. Autosaving now...');
+              }}
+              className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]"
+            >
+              Restore Draft
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearOfficeRecoveryDraft(project.id);
+                setRecoveryDraft(null);
+              }}
+              className="px-2 py-1 rounded border border-amber-500/40 text-[11px] hover:bg-amber-500/10"
+            >
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Transient Feedback Strip */}
       {statusMsg && (
@@ -571,22 +920,14 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             selectedDepartmentId={selectedDepartmentId}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            onSelectProject={(p) => {
-              onSelectProject(normalizeOfficeProject(p));
-              setPast([]);
-              setFuture([]);
-            }}
+            onSelectProject={(p) => { void safeSwitchProject(p); }}
             onNewFourFloorProject={() => {
-              onSelectProject(createFourFloorStarterProject());
+              void safeSwitchProject(createFourFloorStarterProject());
               setActiveView('overview');
-              setPast([]);
-              setFuture([]);
             }}
             onNewBlankProject={() => {
-              onSelectProject(createBlankBuildingProject());
+              void safeSwitchProject(createBlankBuildingProject());
               setActiveView('overview');
-              setPast([]);
-              setFuture([]);
             }}
             onDuplicateProject={() => {
               const clone: VirtualOfficeProject = JSON.parse(JSON.stringify(project));
@@ -736,16 +1077,16 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 onSelectProject={(p) => {
-                  onSelectProject(normalizeOfficeProject(p));
+                  void safeSwitchProject(p);
                   setMobileSidebarOpen(false);
                 }}
                 onNewFourFloorProject={() => {
-                  onSelectProject(createFourFloorStarterProject());
+                  void safeSwitchProject(createFourFloorStarterProject());
                   setActiveView('overview');
                   setMobileSidebarOpen(false);
                 }}
                 onNewBlankProject={() => {
-                  onSelectProject(createBlankBuildingProject());
+                  void safeSwitchProject(createBlankBuildingProject());
                   setActiveView('overview');
                   setMobileSidebarOpen(false);
                 }}
@@ -753,8 +1094,10 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   const clone: VirtualOfficeProject = JSON.parse(JSON.stringify(project));
                   clone.id = `office_copy_${Date.now().toString(36)}`;
                   clone.name = `${project.name} (Copy)`;
+                  clone.updatedAt = Date.now();
                   onSelectProject(clone);
                   setMobileSidebarOpen(false);
+                  flash('ok', `Duplicated project as "${clone.name}". Click Save to persist.`);
                 }}
                 onDeleteProject={(proj) => {
                   setMobileSidebarOpen(false);
@@ -768,14 +1111,28 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                     },
                   });
                 }}
-                onRenameBuilding={(name) => commit({ ...project, name })}
-                onChangeInfraMode={(mode) => commit({ ...project, infrastructureMode: mode })}
-                onChangeCctvArch={(arch) => commit({ ...project, cctvArchitecture: arch })}
-                onSelectOverview={() => setActiveView('overview')}
-                onSelectServerRoom={() => setActiveView('server-room')}
-                onSelectTopology={() => setActiveView('topology')}
-                onSelectFloor={(flId) => { setSelectedFloorId(flId); setActiveView('floor-view'); }}
-                onSelectDepartment={(flId, deptId) => { setSelectedFloorId(flId); setSelectedDepartmentId(deptId); setActiveView('department'); }}
+                onRenameBuilding={(name) => commit({ ...project, name }, true, 'metadata')}
+                onChangeInfraMode={(mode) => commit({ ...project, infrastructureMode: mode }, true, 'metadata')}
+                onChangeCctvArch={(arch) => commit({ ...project, cctvArchitecture: arch }, true, 'metadata')}
+                onSelectOverview={() => { setActiveView('overview'); setMobileSidebarOpen(false); }}
+                onSelectServerRoom={() => {
+                  setSelectedPlacementId(null);
+                  setSelectedRoomId(null);
+                  setSelectedWallId(null);
+                  setActiveView('server-room');
+                  setMobileSidebarOpen(false);
+                }}
+                onSelectTopology={() => { setActiveView('topology'); setMobileSidebarOpen(false); }}
+                onSelectFloor={(flId) => { setSelectedFloorId(flId); setActiveView('floor-view'); setMobileSidebarOpen(false); }}
+                onSelectDepartment={(flId, deptId) => {
+                  setSelectedFloorId(flId);
+                  setSelectedDepartmentId(deptId);
+                  setSelectedPlacementId(null);
+                  setSelectedRoomId(null);
+                  setSelectedWallId(null);
+                  setActiveView('department');
+                  setMobileSidebarOpen(false);
+                }}
                 onAddFloor={(name) => { const res = addFloorToBuilding(project, name); commit(res.project); setSelectedFloorId(res.floor.id); setActiveView('floor-view'); }}
                 onRenameFloor={(flId, name) => commit({ ...project, floors: floors.map((f) => (f.id === flId ? { ...f, name } : f)) })}
                 onReorderFloor={(flId, dir) => commit(reorderFloorInBuilding(project, flId, dir))}
@@ -836,12 +1193,12 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 setActiveView('floor-view');
               }}
               onNewBlankProject={() => {
-                onSelectProject(createBlankBuildingProject());
+                void safeSwitchProject(createBlankBuildingProject());
                 setActiveView('overview');
                 flash('ok', 'Started a blank virtual office building from scratch.');
               }}
               onNewFourFloorProject={() => {
-                onSelectProject(createFourFloorStarterProject());
+                void safeSwitchProject(createFourFloorStarterProject());
                 setActiveView('overview');
                 flash('ok', 'Loaded optional 4-floor corporate template.');
               }}
@@ -855,9 +1212,12 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               project={project}
               floor={activeFloor}
               issues={issues}
-              onOpenDepartment={(deptId) => {
+              onOpenDepartment={(deptId, subView) => {
                 setSelectedDepartmentId(deptId);
                 setSelectedPlacementId(null);
+                setSelectedRoomId(null);
+                setSelectedWallId(null);
+                if (subView) setDeptSubView(subView);
                 setActiveView('department');
               }}
               onAddDepartment={(opts) => {
@@ -907,18 +1267,35 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             <OfficeDepartmentCanvas
               project={project}
               mode={activeView === 'server-room' ? 'server-room' : 'department'}
+              deptSubView={deptSubView}
+              onChangeDeptSubView={setDeptSubView}
               department={activeView === 'department' ? activeDept : undefined}
               rooms={scopedCanvasRooms}
               equipment={scopedCanvasEquipment}
               selectedPlacementId={selectedPlacementId}
               selectedRoomId={selectedRoomId}
+              selectedWallId={selectedWallId}
               onSelectPlacement={(id) => {
                 setSelectedPlacementId(id);
-                if (id) setInspectorTab('props');
+                if (id) {
+                  setSelectedWallId(null);
+                  setInspectorTab('props');
+                }
               }}
               onSelectRoom={(id) => {
                 setSelectedRoomId(id);
-                if (id) setInspectorTab('props');
+                if (id) {
+                  setSelectedWallId(null);
+                  setInspectorTab('props');
+                }
+              }}
+              onSelectWall={(id) => {
+                setSelectedWallId(id);
+                if (id) {
+                  setSelectedPlacementId(null);
+                  setSelectedRoomId(null);
+                  setInspectorTab('props');
+                }
               }}
               onMovePlacement={(id, x, y) => {
                 commit(
@@ -926,7 +1303,8 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                     ...project,
                     equipment: project.equipment.map((e) => (e.id === id ? { ...e, x, y } : e)),
                   },
-                  false
+                  false,
+                  'layout'
                 );
               }}
               onMoveRoom={(id, x, y) => updateRoom(id, (r) => ({ ...r, x, y }))}
@@ -942,7 +1320,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   y,
                   label,
                 });
-                commit(res.project);
+                commit(res.project, true, 'full');
                 setSelectedPlacementId(res.placement.id);
                 setInspectorTab('props');
               }}
@@ -967,7 +1345,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                       ...project.serverRoom,
                       rooms: [...project.serverRoom.rooms, newRoom],
                     },
-                  });
+                  }, true, 'layout');
                 } else if (activeDept) {
                   commit({
                     ...project,
@@ -977,15 +1355,44 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                         d.id === activeDept.id ? { ...d, rooms: [...d.rooms, newRoom] } : d
                       ),
                     })),
-                  });
+                  }, true, 'layout');
                 }
+              }}
+              onAddWall={(wall) => {
+                if (!activeDept) return;
+                const res = addWallToDepartment(project, activeDept.id, wall);
+                commit(res.project, true, 'layout');
+                setSelectedWallId(res.wall.id);
+                setInspectorTab('props');
+              }}
+              onUpdateWall={(wallId, patch) => {
+                if (!activeDept) return;
+                commit(updateWallInDepartment(project, activeDept.id, wallId, patch), false, 'layout');
+              }}
+              onDeleteWall={(wallId) => {
+                if (!activeDept) return;
+                requestDelete({
+                  variant: 'delete',
+                  title: 'Delete Wall?',
+                  message: 'Remove this wall from the shared department layout? It will also be removed from Network and CCTV views.',
+                  itemName: 'Wall',
+                  confirmLabel: 'Delete Wall',
+                  onConfirm: () => {
+                    commit(removeWallFromDepartment(project, activeDept.id, wallId), true, 'layout');
+                    setSelectedWallId(null);
+                  },
+                });
+              }}
+              onRequestResizeDepartment={(wM, hM) => {
+                if (!activeDept) return;
+                handleRequestResizeDepartment(activeDept, wM, hM);
               }}
               onConnectDevices={(kind, srcRefId, dstRefId) => {
                 const res =
                   kind === 'network'
                     ? connectNetworkDevicesInOffice(project, srcRefId, dstRefId, 'straight-through')
                     : connectCctvDevicesInOffice(project, srcRefId, dstRefId, 'ethernet-poe');
-                if (res.ok) commit(res.project);
+                if (res.ok) commit(res.project, true, kind === 'network' ? 'network' : 'cctv');
                 return { ok: res.ok, reason: res.reason };
               }}
               onRotatePlacement={(id) => {
@@ -1003,7 +1410,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                         }
                       : e
                   ),
-                });
+                }, true, 'layout');
               }}
             />
           )}
@@ -1038,7 +1445,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                           ...project.networkTopology,
                           connections: project.networkTopology.connections.filter((c) => c.id !== connId),
                         },
-                      });
+                      }, true, 'network');
                     } else {
                       commit({
                         ...project,
@@ -1046,7 +1453,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                           ...project.cctvTopology,
                           connections: project.cctvTopology.connections.filter((c) => c.id !== connId),
                         },
-                      });
+                      }, true, 'cctv');
                     }
                   },
                 });
@@ -1059,7 +1466,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               lang={lang}
               topology={project.networkTopology}
               onUpdateTopology={(nextTopo) =>
-                commit({ ...project, networkTopology: nextTopo })
+                commit({ ...project, networkTopology: nextTopo }, true, 'network')
               }
             />
           )}
@@ -1087,9 +1494,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               topology={project.cctvTopology}
               sourceLabel={`Office: ${project.name}`}
               onUpdateTopology={(nextCctv) =>
-                commit({ ...project, cctvTopology: nextCctv })
+                commit({ ...project, cctvTopology: nextCctv }, true, 'cctv')
               }
-              onOpenCctvLab={onOpenCctvLab}
+              onOpenCctvLab={() => {
+                void flushSave().then(() =>
+                  onOpenCctvLab({
+                    floorId: activeFloor?.id,
+                    departmentId: activeDept?.id,
+                    subView: 'cctv',
+                  })
+                );
+              }}
             />
           )}
 
@@ -1205,7 +1620,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                     d.id === selectedNetDevice.id ? { ...d, powerOn: e.target.checked } : d
                                   ),
                                 },
-                              })
+                              }, true, 'network')
                             }
                           />
                         </label>
@@ -1234,7 +1649,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                           : d
                                       ),
                                     },
-                                  }, false);
+                                  }, false, 'network');
                                 }}
                                 placeholder="192.168.20.10"
                                 className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
@@ -1261,7 +1676,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                           : d
                                       ),
                                     },
-                                  }, false);
+                                  }, false, 'network');
                                 }}
                                 className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                               />
@@ -1282,7 +1697,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                     d.id === selectedNetDevice.id ? { ...d, defaultGateway: gw } : d
                                   ),
                                 },
-                              }, false);
+                              }, false, 'network');
                             }}
                             placeholder="192.168.20.1"
                             className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
@@ -1300,7 +1715,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                 equipment: project.equipment.map((eq) =>
                                   eq.id === selectedPlacement.id ? { ...eq, vlanId: v } : eq
                                 ),
-                              }, false);
+                              }, false, 'layout');
                             }}
                             className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                           />
@@ -1342,7 +1757,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                     d.id === selectedCctvDevice.id ? { ...d, powerOn: e.target.checked } : d
                                   ),
                                 },
-                              })
+                              }, true, 'cctv')
                             }
                           />
                         </label>
@@ -1364,7 +1779,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                           : d
                                       ),
                                     },
-                                  }, false);
+                                  }, false, 'cctv');
                                 }}
                                 className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                               />
@@ -1386,7 +1801,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                         ? { ...eq, cameraAngleDeg: Number(e.target.value) }
                                         : eq
                                     ),
-                                  }, false)
+                                  }, false, 'layout')
                                 }
                                 className="w-full"
                               />
@@ -1408,7 +1823,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                         ? { ...eq, fovDeg: Number(e.target.value) }
                                         : eq
                                     ),
-                                  }, false)
+                                  }, false, 'layout')
                                 }
                                 className="w-full"
                               />
@@ -1430,7 +1845,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                         ? { ...eq, rangeMeters: Number(e.target.value) }
                                         : eq
                                     ),
-                                  }, false)
+                                  }, false, 'layout')
                                 }
                                 className="w-full"
                               />
@@ -1473,7 +1888,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                                           : d
                                       ),
                                     },
-                                  })
+                                  }, true, 'cctv')
                                 }
                               />
                             </label>
@@ -1606,9 +2021,232 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                       </div>
                     </div>
                   </div>
+                ) : selectedWall && activeDept ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--nl-text-primary)]">Wall Properties</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          requestDelete({
+                            variant: 'delete',
+                            title: 'Delete Wall?',
+                            message: 'Remove this wall from Layout, Network & CCTV views?',
+                            itemName: selectedWall.label || 'Wall',
+                            confirmLabel: 'Confirm Delete',
+                            onConfirm: () => {
+                              commit(removeWallFromDepartment(project, activeDept.id, selectedWall.id), true, 'layout');
+                              setSelectedWallId(null);
+                            },
+                          });
+                        }}
+                        className="p-1 rounded hover:bg-red-500/15 text-red-400"
+                        title="Delete wall"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Wall Label</label>
+                      <input
+                        value={selectedWall.label || ''}
+                        onChange={(e) =>
+                          commit(
+                            updateWallInDepartment(project, activeDept.id, selectedWall.id, { label: e.target.value }),
+                            false,
+                            'layout'
+                          )
+                        }
+                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Type</label>
+                        <select
+                          value={selectedWall.kind}
+                          onChange={(e) =>
+                            commit(
+                              updateWallInDepartment(project, activeDept.id, selectedWall.id, {
+                                kind: e.target.value as OfficeWall['kind'],
+                              }),
+                              true,
+                              'layout'
+                            )
+                          }
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-[11px]"
+                        >
+                          <option value="partition">Partition</option>
+                          <option value="exterior">Exterior</option>
+                          <option value="glass">Glass</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Thickness (m)</label>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0.1}
+                          max={0.5}
+                          value={selectedWall.thicknessMeters ?? 0.15}
+                          onChange={(e) =>
+                            commit(
+                              updateWallInDepartment(project, activeDept.id, selectedWall.id, {
+                                thicknessMeters: Math.max(0.1, Math.min(0.5, Number(e.target.value) || 0.15)),
+                              }),
+                              false,
+                              'layout'
+                            )
+                          }
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--nl-text-muted)]">
+                      Length: {formatDeptMeasure(Math.hypot(selectedWall.x2 - selectedWall.x1, selectedWall.y2 - selectedWall.y1) / DEPT_PIXELS_PER_METER, activeDept.measurementUnit)}
+                    </div>
+                    <div className="pt-2 border-t border-[var(--nl-border)]/70 space-y-1.5">
+                      <div className="text-[10px] uppercase text-[var(--nl-text-muted)]">
+                        Wall Openings ({selectedWall.openings.length})
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commit(
+                              addOpeningToWall(project, activeDept.id, selectedWall.id, {
+                                kind: 'door',
+                                offsetRatio: 0.5,
+                                widthMeters: 1.0,
+                              }),
+                              true,
+                              'layout'
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-amber-500 text-[10px] font-semibold"
+                        >
+                          + Door
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commit(
+                              addOpeningToWall(project, activeDept.id, selectedWall.id, {
+                                kind: 'window',
+                                offsetRatio: 0.5,
+                                widthMeters: 1.4,
+                              }),
+                              true,
+                              'layout'
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[10px] font-semibold"
+                        >
+                          + Window
+                        </button>
+                      </div>
+                      {selectedWall.openings.map((op) => (
+                        <div
+                          key={op.id}
+                          className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]"
+                        >
+                          <span className="capitalize">
+                            {op.kind} ({op.widthMeters}m)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commit(removeOpeningFromWall(project, activeDept.id, selectedWall.id, op.id), true, 'layout')
+                            }
+                            className="text-red-400 hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 ) : activeView === 'department' && activeDept ? (
                   <div className="space-y-2.5">
-                    <div className="font-bold text-[var(--nl-text-primary)]">Department LAN Config</div>
+                    <div className="font-bold text-[var(--nl-text-primary)]">Department Dimensions &amp; LAN</div>
+                    {/* Editable Shared Physical Dimensions */}
+                    <div className="p-2.5 rounded-lg bg-[var(--nl-bg-app)] border border-sky-500/30 space-y-2">
+                      <div className="text-[10px] font-bold uppercase text-sky-400">
+                        Shared Physical Boundary
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Width (m)</label>
+                          <input
+                            type="number"
+                            min={4}
+                            max={120}
+                            value={draftDeptW}
+                            onChange={(e) => setDraftDeptW(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                const w = Math.max(4, Math.min(120, Number(draftDeptW) || DEFAULT_DEPT_WIDTH_METERS));
+                                const h = Math.max(4, Math.min(100, Number(draftDeptH) || DEFAULT_DEPT_HEIGHT_METERS));
+                                handleRequestResizeDepartment(activeDept, w, h);
+                              }
+                            }}
+                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Height (m)</label>
+                          <input
+                            type="number"
+                            min={4}
+                            max={100}
+                            value={draftDeptH}
+                            onChange={(e) => setDraftDeptH(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                const w = Math.max(4, Math.min(120, Number(draftDeptW) || DEFAULT_DEPT_WIDTH_METERS));
+                                const h = Math.max(4, Math.min(100, Number(draftDeptH) || DEFAULT_DEPT_HEIGHT_METERS));
+                                handleRequestResizeDepartment(activeDept, w, h);
+                              }
+                            }}
+                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const w = Math.max(4, Math.min(120, Number(draftDeptW) || DEFAULT_DEPT_WIDTH_METERS));
+                          const h = Math.max(4, Math.min(100, Number(draftDeptH) || DEFAULT_DEPT_HEIGHT_METERS));
+                          handleRequestResizeDepartment(activeDept, w, h);
+                        }}
+                        className="w-full py-1 rounded bg-sky-600/20 border border-sky-500/40 hover:bg-sky-600/30 text-sky-300 text-[10px] font-semibold"
+                      >
+                        Apply Boundary Size
+                      </button>
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Display Unit</label>
+                        <select
+                          value={activeDept.measurementUnit || 'm'}
+                          onChange={(e) =>
+                            updateDepartmentSettings(activeDept.id, {
+                              measurementUnit: e.target.value as OfficeMeasurementUnit,
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] text-[11px]"
+                        >
+                          <option value="m">Metres (m / m²)</option>
+                          <option value="ft">Feet (ft / ft²)</option>
+                        </select>
+                      </div>
+                      {(() => {
+                        const oob = findOutOfBoundsObjects(activeDept, project.equipment, DEPT_PIXELS_PER_METER);
+                        return oob.totalCount > 0 ? (
+                          <div className="text-[10px] text-amber-400">
+                            ⚠ {oob.totalCount} item(s) outside boundary (preserved).
+                          </div>
+                        ) : null;
+                      })()}
+                    </div>
                     <div>
                       <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Department VLAN ID</label>
                       <input
@@ -1730,7 +2368,15 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   </div>
                   <button
                     type="button"
-                    onClick={onOpenNetworkSimulator}
+                    onClick={() => {
+                      void flushSave().then(() =>
+                        onOpenNetworkSimulator({
+                          floorId: activeFloor?.id,
+                          departmentId: activeDept?.id,
+                          subView: 'network',
+                        })
+                      );
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[11px] font-medium flex items-center justify-between"
                   >
                     <span className="flex items-center gap-1.5"><Network className="w-3.5 h-3.5 text-sky-400" /> Network Simulator</span>
@@ -1738,7 +2384,15 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenCctvLab}
+                    onClick={() => {
+                      void flushSave().then(() =>
+                        onOpenCctvLab({
+                          floorId: activeFloor?.id,
+                          departmentId: activeDept?.id,
+                          subView: 'cctv',
+                        })
+                      );
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
                   >
                     <span className="flex items-center gap-1.5"><Camera className="w-3.5 h-3.5 text-teal-400" /> CCTV Simulator Lab</span>

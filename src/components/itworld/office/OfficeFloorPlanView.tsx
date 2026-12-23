@@ -18,15 +18,21 @@ import type {
   OfficeValidationIssue,
   VirtualOfficeProject,
 } from '../../../types/itWorld';
-import { DEPT_TEMPLATES } from '../../../engine/officeBuildingEngine';
+import {
+  DEPT_PIXELS_PER_METER,
+  DEPT_TEMPLATES,
+  formatDeptMeasure,
+  getDepartmentBoundaryPx,
+} from '../../../engine/officeBuildingEngine';
 import type { DeviceType } from '../../../types/network';
 import type { CctvDeviceType } from '../../../types/cctv';
+import type { OfficeDepartmentSubView } from '../../../types/itWorld';
 
 interface OfficeFloorPlanViewProps {
   project: VirtualOfficeProject;
   floor: OfficeFloor;
   issues: OfficeValidationIssue[];
-  onOpenDepartment: (deptId: string) => void;
+  onOpenDepartment: (deptId: string, subView?: OfficeDepartmentSubView) => void;
   onAddDepartment: (opts: { name: string; code?: string; type?: OfficeDepartment['type']; color?: string }) => void;
   onDuplicateDepartment: (deptId: string) => void;
   onRequestDeleteDepartment: (dept: OfficeDepartment) => void;
@@ -239,33 +245,67 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
                       )}
                     </div>
 
-                    {/* Mini Room Preview */}
-                    <div className="relative h-24 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] overflow-hidden">
-                      <svg viewBox="0 0 880 420" className="w-full h-full">
-                        {dept.rooms.map((rm) => (
-                          <rect
-                            key={rm.id}
-                            x={rm.x}
-                            y={rm.y}
-                            width={rm.width}
-                            height={rm.height}
-                            rx={6}
-                            fill={`${rm.color}22`}
-                            stroke={rm.color}
-                            strokeWidth={4}
-                          />
-                        ))}
-                        {eq.map((item) => (
-                          <circle
-                            key={item.id}
-                            cx={item.x}
-                            cy={item.y}
-                            r={12}
-                            fill={item.kind === 'cctv' ? '#14b8a6' : item.kind === 'network' ? '#0ea5e9' : '#f59e0b'}
-                          />
-                        ))}
-                      </svg>
-                    </div>
+                    {/* Mini Shared Floor-Plan Preview (same dimensions, walls & rooms) */}
+                    {(() => {
+                      const b = getDepartmentBoundaryPx(dept, DEPT_PIXELS_PER_METER);
+                      const deptWalls = dept.walls || [];
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-mono text-[var(--nl-text-muted)]">
+                            <span>
+                              Boundary: {formatDeptMeasure(b.widthMeters, b.unit)} × {formatDeptMeasure(b.heightMeters, b.unit)}
+                            </span>
+                            <span>{deptWalls.length} walls</span>
+                          </div>
+                          <div className="relative h-24 rounded-lg bg-[var(--nl-bg-app)] border border-sky-500/40 overflow-hidden">
+                            <svg viewBox={`-16 -16 ${b.widthPx + 32} ${b.heightPx + 32}`} className="w-full h-full">
+                              <rect
+                                x={0}
+                                y={0}
+                                width={b.widthPx}
+                                height={b.heightPx}
+                                fill="rgba(15,23,42,0.22)"
+                                stroke="#38bdf8"
+                                strokeWidth={6}
+                              />
+                              {dept.rooms.map((rm) => (
+                                <rect
+                                  key={rm.id}
+                                  x={rm.x}
+                                  y={rm.y}
+                                  width={rm.width}
+                                  height={rm.height}
+                                  rx={4}
+                                  fill={`${rm.color}22`}
+                                  stroke={rm.color}
+                                  strokeWidth={4}
+                                />
+                              ))}
+                              {deptWalls.map((w) => (
+                                <line
+                                  key={w.id}
+                                  x1={w.x1}
+                                  y1={w.y1}
+                                  x2={w.x2}
+                                  y2={w.y2}
+                                  stroke={w.kind === 'glass' ? '#38bdf8' : '#cbd5e1'}
+                                  strokeWidth={8}
+                                />
+                              ))}
+                              {eq.map((item) => (
+                                <circle
+                                  key={item.id}
+                                  cx={item.x}
+                                  cy={item.y}
+                                  r={14}
+                                  fill={item.kind === 'cctv' ? '#14b8a6' : item.kind === 'network' ? '#0ea5e9' : '#f59e0b'}
+                                />
+                              ))}
+                            </svg>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-3 gap-2 text-center text-[10px]">
                       <div className="p-1.5 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]/70">
@@ -288,13 +328,29 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
                   </div>
 
                   <div className="px-4 py-2.5 border-t border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)]/50 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenDepartment(dept.id)}
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
-                    >
-                      Open Workspace
-                    </button>
+                    <div className="flex-1 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDepartment(dept.id, 'layout')}
+                        className="flex-1 px-2 py-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white text-[11px] font-semibold"
+                      >
+                        Layout
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenDepartment(dept.id, 'network')}
+                        className="flex-1 px-2 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold"
+                      >
+                        Network
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenDepartment(dept.id, 'cctv')}
+                        className="flex-1 px-2 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold"
+                      >
+                        CCTV
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => onDuplicateDepartment(dept.id)}

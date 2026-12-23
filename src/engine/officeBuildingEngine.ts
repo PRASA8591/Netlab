@@ -20,13 +20,263 @@ import type {
   OfficeFloor,
   OfficeInfraDeviceType,
   OfficeInfrastructureMode,
+  OfficeMeasurementUnit,
   OfficePlacementScope,
   OfficeRoom,
   OfficeRoomType,
   OfficeServerRoom,
   OfficeValidationIssue,
+  OfficeWall,
+  OfficeWallOpening,
   VirtualOfficeProject,
 } from '../types/itWorld';
+
+/** Canonical scale for shared department Layout, Network & CCTV coordinate space (40px = 1m, 20px snap = 0.5m) */
+export const DEPT_PIXELS_PER_METER = 40;
+export const DEFAULT_DEPT_WIDTH_METERS = 20;
+export const DEFAULT_DEPT_HEIGHT_METERS = 15;
+export const METERS_TO_FEET = 3.28084;
+
+export function formatDeptMeasure(meters: number, unit: OfficeMeasurementUnit = 'm'): string {
+  if (unit === 'ft') return `${(meters * METERS_TO_FEET).toFixed(1)} ft`;
+  return `${Number.isInteger(meters) ? meters : meters.toFixed(1)} m`;
+}
+
+export function formatDeptArea(widthMeters: number, heightMeters: number, unit: OfficeMeasurementUnit = 'm'): string {
+  const areaSqM = widthMeters * heightMeters;
+  if (unit === 'ft') return `${Math.round(areaSqM * METERS_TO_FEET * METERS_TO_FEET)} ft²`;
+  return `${Math.round(areaSqM)} m²`;
+}
+
+export function getDepartmentBoundaryPx(
+  dept?: Pick<OfficeDepartment, 'widthMeters' | 'heightMeters' | 'measurementUnit'>,
+  ppm = DEPT_PIXELS_PER_METER
+): {
+  widthMeters: number;
+  heightMeters: number;
+  widthPx: number;
+  heightPx: number;
+  unit: OfficeMeasurementUnit;
+  ppm: number;
+} {
+  const widthMeters = Math.max(4, Math.min(120, dept?.widthMeters ?? DEFAULT_DEPT_WIDTH_METERS));
+  const heightMeters = Math.max(4, Math.min(100, dept?.heightMeters ?? DEFAULT_DEPT_HEIGHT_METERS));
+  const unit: OfficeMeasurementUnit = dept?.measurementUnit === 'ft' ? 'ft' : 'm';
+  return {
+    widthMeters,
+    heightMeters,
+    widthPx: Math.round(widthMeters * ppm),
+    heightPx: Math.round(heightMeters * ppm),
+    unit,
+    ppm,
+  };
+}
+
+export interface DepartmentOutOfBoundsReport {
+  rooms: OfficeRoom[];
+  walls: OfficeWall[];
+  devices: OfficeEquipmentPlacement[];
+  totalCount: number;
+}
+
+/** Detects rooms, walls, or equipment placed outside a department's configured physical boundary (never deletes them) */
+export function findOutOfBoundsObjects(
+  dept: OfficeDepartment,
+  equipment: OfficeEquipmentPlacement[],
+  ppm = DEPT_PIXELS_PER_METER
+): DepartmentOutOfBoundsReport {
+  const { widthPx, heightPx } = getDepartmentBoundaryPx(dept, ppm);
+  const tol = 2;
+  const rooms = (dept.rooms || []).filter(
+    (rm) => rm.x < -tol || rm.y < -tol || rm.x + rm.width > widthPx + tol || rm.y + rm.height > heightPx + tol
+  );
+  const walls = (dept.walls || []).filter(
+    (w) =>
+      w.x1 < -tol ||
+      w.y1 < -tol ||
+      w.x2 < -tol ||
+      w.y2 < -tol ||
+      w.x1 > widthPx + tol ||
+      w.y1 > heightPx + tol ||
+      w.x2 > widthPx + tol ||
+      w.y2 > heightPx + tol
+  );
+  const devices = equipment.filter(
+    (e) =>
+      e.scope === 'department' &&
+      e.departmentId === dept.id &&
+      (e.x < -tol || e.y < -tol || e.x > widthPx + tol || e.y > heightPx + tol)
+  );
+  return {
+    rooms,
+    walls,
+    devices,
+    totalCount: rooms.length + walls.length + devices.length,
+  };
+}
+
+/** Updates a department's shared physical dimensions without silently deleting any rooms, walls, or devices */
+export function updateDepartmentDimensions(
+  project: VirtualOfficeProject,
+  deptId: string,
+  patch: {
+    widthMeters?: number;
+    heightMeters?: number;
+    measurementUnit?: OfficeMeasurementUnit;
+  }
+): { project: VirtualOfficeProject; outOfBounds: DepartmentOutOfBoundsReport | null } {
+  const norm = normalizeOfficeProject(project);
+  let updatedDept: OfficeDepartment | null = null;
+  const nextFloors = (norm.floors || []).map((fl) => ({
+    ...fl,
+    departments: fl.departments.map((d) => {
+      if (d.id !== deptId) return d;
+      const next: OfficeDepartment = {
+        ...d,
+        widthMeters:
+          typeof patch.widthMeters === 'number'
+            ? Math.max(4, Math.min(120, Number(patch.widthMeters.toFixed(1))))
+            : d.widthMeters ?? DEFAULT_DEPT_WIDTH_METERS,
+        heightMeters:
+          typeof patch.heightMeters === 'number'
+            ? Math.max(4, Math.min(100, Number(patch.heightMeters.toFixed(1))))
+            : d.heightMeters ?? DEFAULT_DEPT_HEIGHT_METERS,
+        measurementUnit: patch.measurementUnit ?? d.measurementUnit ?? 'm',
+        walls: Array.isArray(d.walls) ? d.walls : [],
+      };
+      updatedDept = next;
+      return next;
+    }),
+  }));
+
+  const nextProject: VirtualOfficeProject = {
+    ...norm,
+    floors: nextFloors,
+    updatedAt: Date.now(),
+  };
+  return {
+    project: nextProject,
+    outOfBounds: updatedDept ? findOutOfBoundsObjects(updatedDept, norm.equipment) : null,
+  };
+}
+
+/** Wall CRUD helpers (all immutable, shared across Layout, Network & CCTV) */
+export function addWallToDepartment(
+  project: VirtualOfficeProject,
+  deptId: string,
+  wall: Omit<OfficeWall, 'id' | 'openings'> & { openings?: OfficeWallOpening[] }
+): { project: VirtualOfficeProject; wall: OfficeWall } {
+  const newWall: OfficeWall = {
+    ...wall,
+    id: uid('wall'),
+    openings: wall.openings || [],
+  };
+  const nextFloors = (project.floors || []).map((fl) => ({
+    ...fl,
+    departments: fl.departments.map((d) =>
+      d.id === deptId ? { ...d, walls: [...(d.walls || []), newWall] } : d
+    ),
+  }));
+  return {
+    project: { ...project, floors: nextFloors, updatedAt: Date.now() },
+    wall: newWall,
+  };
+}
+
+export function updateWallInDepartment(
+  project: VirtualOfficeProject,
+  deptId: string,
+  wallId: string,
+  patch: Partial<OfficeWall>
+): VirtualOfficeProject {
+  return {
+    ...project,
+    floors: (project.floors || []).map((fl) => ({
+      ...fl,
+      departments: fl.departments.map((d) =>
+        d.id === deptId
+          ? {
+              ...d,
+              walls: (d.walls || []).map((w) => (w.id === wallId ? { ...w, ...patch } : w)),
+            }
+          : d
+      ),
+    })),
+    updatedAt: Date.now(),
+  };
+}
+
+export function removeWallFromDepartment(
+  project: VirtualOfficeProject,
+  deptId: string,
+  wallId: string
+): VirtualOfficeProject {
+  return {
+    ...project,
+    floors: (project.floors || []).map((fl) => ({
+      ...fl,
+      departments: fl.departments.map((d) =>
+        d.id === deptId
+          ? { ...d, walls: (d.walls || []).filter((w) => w.id !== wallId) }
+          : d
+      ),
+    })),
+    updatedAt: Date.now(),
+  };
+}
+
+export function addOpeningToWall(
+  project: VirtualOfficeProject,
+  deptId: string,
+  wallId: string,
+  opening: Omit<OfficeWallOpening, 'id'>
+): VirtualOfficeProject {
+  const newOpening: OfficeWallOpening = { ...opening, id: uid('wop') };
+  return {
+    ...project,
+    floors: (project.floors || []).map((fl) => ({
+      ...fl,
+      departments: fl.departments.map((d) =>
+        d.id === deptId
+          ? {
+              ...d,
+              walls: (d.walls || []).map((w) =>
+                w.id === wallId ? { ...w, openings: [...w.openings, newOpening] } : w
+              ),
+            }
+          : d
+      ),
+    })),
+    updatedAt: Date.now(),
+  };
+}
+
+export function removeOpeningFromWall(
+  project: VirtualOfficeProject,
+  deptId: string,
+  wallId: string,
+  openingId: string
+): VirtualOfficeProject {
+  return {
+    ...project,
+    floors: (project.floors || []).map((fl) => ({
+      ...fl,
+      departments: fl.departments.map((d) =>
+        d.id === deptId
+          ? {
+              ...d,
+              walls: (d.walls || []).map((w) =>
+                w.id === wallId
+                  ? { ...w, openings: w.openings.filter((o) => o.id !== openingId) }
+                  : w
+              ),
+            }
+          : d
+      ),
+    })),
+    updatedAt: Date.now(),
+  };
+}
 
 const uid = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -625,6 +875,29 @@ export function normalizeOfficeProject(raw: VirtualOfficeProject): VirtualOffice
       schemaVersion: 2,
       infrastructureMode: raw.infrastructureMode || 'centralized',
       cctvArchitecture: raw.cctvArchitecture || 'centralized',
+      version: typeof raw.version === 'number' ? raw.version : 1,
+      floors: raw.floors.map((fl) => ({
+        ...fl,
+        departments: (fl.departments || []).map((d) => {
+          const maxRoomX = Math.max(0, ...(d.rooms || []).map((r) => r.x + r.width));
+          const maxRoomY = Math.max(0, ...(d.rooms || []).map((r) => r.y + r.height));
+          const defaultW = Math.max(
+            DEFAULT_DEPT_WIDTH_METERS,
+            Math.ceil((maxRoomX + 20) / DEPT_PIXELS_PER_METER)
+          );
+          const defaultH = Math.max(
+            DEFAULT_DEPT_HEIGHT_METERS,
+            Math.ceil((maxRoomY + 20) / DEPT_PIXELS_PER_METER)
+          );
+          return {
+            ...d,
+            widthMeters: d.widthMeters ?? defaultW,
+            heightMeters: d.heightMeters ?? defaultH,
+            measurementUnit: d.measurementUnit === 'ft' ? 'ft' : 'm',
+            walls: Array.isArray(d.walls) ? d.walls : [],
+          };
+        }),
+      })),
     };
   }
 
@@ -834,6 +1107,22 @@ export function createFourFloorStarterProject(): VirtualOfficeProject {
     zoneY,
     zoneWidth: 260,
     zoneHeight: 190,
+    widthMeters: 22,
+    heightMeters: 15,
+    measurementUnit: 'm',
+    walls: [
+      {
+        id: `wall_${id}_div`,
+        x1: 610,
+        y1: 0,
+        x2: 610,
+        y2: 240,
+        thicknessMeters: 0.15,
+        kind: 'partition',
+        label: 'Patch Wall',
+        openings: [{ id: `wop_${id}_d`, kind: 'door', offsetRatio: 0.55, widthMeters: 1.0 }],
+      },
+    ],
     vlanId,
     subnet: `192.168.${vlanId}.0/24`,
     gateway: `192.168.${vlanId}.1`,
@@ -1330,6 +1619,9 @@ export function addDepartmentToFloor(
     type?: OfficeRoomType;
     vlanId?: number;
     color?: string;
+    widthMeters?: number;
+    heightMeters?: number;
+    measurementUnit?: OfficeMeasurementUnit;
   }
 ): { project: VirtualOfficeProject; department: OfficeDepartment | null } {
   const norm = normalizeOfficeProject(project);
@@ -1351,6 +1643,10 @@ export function addDepartmentToFloor(
   const cleanName = opts.name.trim() || 'New Department';
   const code = (opts.code || cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 3) || 'DPT').toUpperCase();
   const color = opts.color || FLOOR_COLORS[(allDepts.length + 1) % FLOOR_COLORS.length];
+  const widthMeters = Math.max(4, Math.min(120, opts.widthMeters ?? DEFAULT_DEPT_WIDTH_METERS));
+  const heightMeters = Math.max(4, Math.min(100, opts.heightMeters ?? DEFAULT_DEPT_HEIGHT_METERS));
+  const roomW = Math.min(560, Math.max(120, widthMeters * DEPT_PIXELS_PER_METER - 80));
+  const roomH = Math.min(320, Math.max(100, heightMeters * DEPT_PIXELS_PER_METER - 80));
 
   const dept: OfficeDepartment = {
     id: deptId,
@@ -1364,6 +1660,10 @@ export function addDepartmentToFloor(
     zoneY: 60 + row * 210,
     zoneWidth: 260,
     zoneHeight: 190,
+    widthMeters,
+    heightMeters,
+    measurementUnit: opts.measurementUnit === 'ft' ? 'ft' : 'm',
+    walls: [],
     vlanId: nextVlan,
     subnet: `192.168.${nextVlan}.0/24`,
     gateway: `192.168.${nextVlan}.1`,
@@ -1371,7 +1671,7 @@ export function addDepartmentToFloor(
     cctvVlanId: 50,
     cctvArchitecture: 'centralized',
     rooms: [
-      makeDeptRoom(uid('rm'), `${cleanName} Workspace`, opts.type || 'custom', floorId, deptId, 40, 40, 560, 320, color),
+      makeDeptRoom(uid('rm'), `${cleanName} Workspace`, opts.type || 'custom', floorId, deptId, 40, 40, roomW, roomH, color),
     ],
   };
 

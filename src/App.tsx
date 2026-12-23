@@ -48,10 +48,10 @@ import {
   loadGuestOfficeProjects,
   saveCloudCareerProgress,
   saveCloudChallengeResult,
-  saveCloudOfficeProject,
+  saveCloudOfficeProjectComponent,
   saveGuestCareerProgress,
   saveGuestChallengeResult,
-  saveGuestOfficeProject,
+  saveGuestOfficeProjectComponent,
 } from './services/itWorldService';
 import type { CctvSystemMode, CctvTopologyState } from './types/cctv';
 import type {
@@ -60,6 +60,8 @@ import type {
   CareerJobProgress,
   ChallengeCompletionRecord,
   NetworkChallenge,
+  OfficeDepartmentSubView,
+  OfficeSaveScope,
   VirtualOfficeProject,
 } from './types/itWorld';
 import {
@@ -250,6 +252,12 @@ export default function App() {
     loadGuestCareerProgress()
   );
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null);
+  const [officeReturnContext, setOfficeReturnContext] = useState<{
+    officeProjectId: string;
+    floorId?: string;
+    departmentId?: string;
+    subView?: OfficeDepartmentSubView;
+  } | null>(null);
 
   const courses = useMemo(
     () =>
@@ -278,6 +286,9 @@ export default function App() {
         setCurrentView('admin');
         pushUrlPath(adminSectionToPath(guard.resolvedSection));
         return;
+      }
+      if (!['office', 'workspace', 'cctv', 'cctv-control', 'guide'].includes(view)) {
+        setOfficeReturnContext(null);
       }
       setCurrentView(view);
       const pathMap: Record<Exclude<AppView, 'admin'>, string> = {
@@ -693,6 +704,47 @@ export default function App() {
   };
 
   const handleSaveProject = async (updatedProject: NetLabProject) => {
+    // Sync standalone Network/CCTV Office edits straight back into activeOfficeProject (component-scoped)
+    if (updatedProject.id === `office_net_${activeOfficeProject.id}`) {
+      setSaveStatus('saving');
+      setSaveError(null);
+      try {
+        await handleSaveOfficeProject(
+          { ...activeOfficeProject, networkTopology: updatedProject.topology },
+          ['network']
+        );
+        setActiveProject(updatedProject);
+        setSaveStatus('saved');
+      } catch (err) {
+        const msg = formatFirestoreError(err, lang);
+        setSaveStatus('error');
+        setSaveError(msg);
+        throw new Error(msg);
+      }
+      return;
+    }
+    if (
+      updatedProject.id === `office_cctv_${activeOfficeProject.id}` &&
+      updatedProject.cctvTopology
+    ) {
+      setSaveStatus('saving');
+      setSaveError(null);
+      try {
+        await handleSaveOfficeProject(
+          { ...activeOfficeProject, cctvTopology: updatedProject.cctvTopology },
+          ['cctv']
+        );
+        setActiveProject(updatedProject);
+        setSaveStatus('saved');
+      } catch (err) {
+        const msg = formatFirestoreError(err, lang);
+        setSaveStatus('error');
+        setSaveError(msg);
+        throw new Error(msg);
+      }
+      return;
+    }
+
     if (updatedProject.storageType === 'cloud' && user) {
       setSaveStatus('saving');
       setSaveError(null);
@@ -1122,15 +1174,44 @@ export default function App() {
 
   // ---------- Virtual IT World Handlers ----------
 
-  const handleSaveOfficeProject = async (proj: VirtualOfficeProject) => {
+  const handleSaveOfficeProject = async (
+    proj: VirtualOfficeProject,
+    scopes: OfficeSaveScope[] = ['full']
+  ) => {
     const normalized = normalizeOfficeProject(proj);
     if (user) {
-      const saved = normalizeOfficeProject(await saveCloudOfficeProject(user.uid, normalized));
-      setActiveOfficeProject(saved);
+      const saved = normalizeOfficeProject(
+        await saveCloudOfficeProjectComponent(user.uid, normalized, scopes)
+      );
+      setActiveOfficeProject((curr) => {
+        if (curr.id !== saved.id) return saved;
+        // Preserve any newer local edits made while the async cloud write was in flight
+        if ((curr.updatedAt || 0) > (normalized.updatedAt || 0)) {
+          return {
+            ...curr,
+            ownerId: saved.ownerId,
+            storageType: saved.storageType,
+            version: saved.version,
+            lastSavedAt: saved.lastSavedAt,
+          };
+        }
+        return saved;
+      });
       setOfficeProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
     } else {
-      const saved = normalizeOfficeProject(saveGuestOfficeProject(normalized));
-      setActiveOfficeProject(saved);
+      const saved = normalizeOfficeProject(saveGuestOfficeProjectComponent(normalized, scopes));
+      setActiveOfficeProject((curr) => {
+        if (curr.id !== saved.id) return saved;
+        if ((curr.updatedAt || 0) > (normalized.updatedAt || 0)) {
+          return {
+            ...curr,
+            storageType: saved.storageType,
+            version: saved.version,
+            lastSavedAt: saved.lastSavedAt,
+          };
+        }
+        return saved;
+      });
       setOfficeProjects(loadGuestOfficeProjects().map(normalizeOfficeProject));
     }
   };
@@ -1368,19 +1449,49 @@ export default function App() {
         />
       ) : currentView === 'cctv' ? (
         activeProject?.projectType === 'cctv' ? (
-          <CctvLabWorkspace
-            project={activeProject}
-            lang={lang}
-            readOnly={isActiveReadOnly}
-            saveStatus={saveStatus}
-            saveError={saveError}
-            onSaveProject={handleSaveProject}
-            onExportProject={exportProjectToJson}
-            onExportSvg={exportTopologyAsSvg}
-            onExportPng={exportTopologyAsPng}
-            onExitToStartup={() => setActiveProject(null)}
-            onBackToDashboard={() => navigateToView('dashboard')}
-          />
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {activeProject.id === `office_cctv_${activeOfficeProject.id}` && (
+              <div className="px-3 py-1.5 bg-teal-600/15 border-b border-teal-500/35 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <span className="text-teal-300 font-medium truncate">
+                  Editing Office: <strong>{activeOfficeProject.name}</strong>
+                  {(() => {
+                    const fl = activeOfficeProject.floors?.find((f) => f.id === officeReturnContext?.floorId);
+                    const dp = fl?.departments.find((d) => d.id === officeReturnContext?.departmentId);
+                    return fl || dp ? ` (${[fl?.name, dp?.name].filter(Boolean).join(' · ')})` : '';
+                  })()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeProject.cctvTopology) {
+                      void handleSaveOfficeProject(
+                        { ...activeOfficeProject, cctvTopology: activeProject.cctvTopology },
+                        ['cctv']
+                      ).finally(() => navigateToView('office'));
+                    } else {
+                      navigateToView('office');
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold text-[11px] shrink-0"
+                >
+                  ← Return to Office Builder
+                </button>
+              </div>
+            )}
+            <CctvLabWorkspace
+              project={activeProject}
+              lang={lang}
+              readOnly={isActiveReadOnly}
+              saveStatus={saveStatus}
+              saveError={saveError}
+              onSaveProject={handleSaveProject}
+              onExportProject={exportProjectToJson}
+              onExportSvg={exportTopologyAsSvg}
+              onExportPng={exportTopologyAsPng}
+              onExitToStartup={() => setActiveProject(null)}
+              onBackToDashboard={() => navigateToView('dashboard')}
+            />
+          </div>
         ) : (
           <CctvStartupScreen
             lang={lang}
@@ -1403,28 +1514,54 @@ export default function App() {
           />
         )
       ) : currentView === 'workspace' && activeProject ? (
-        <Workspace
-          project={activeProject}
-          lang={lang}
-          readOnly={isActiveReadOnly}
-          saveStatus={saveStatus}
-          saveError={saveError}
-          activeLabLesson={activeLabLesson}
-          activeLabReport={activeLabReport}
-          onValidateLab={handleValidateLab}
-          onReturnToLesson={() => {
-            if (activeLabLesson) setActiveLessonId(activeLabLesson.id);
-            navigateToView('academy');
-          }}
-          onRetrySave={handleSaveProject}
-          onSaveProject={handleSaveProject}
-          onSaveAsProject={handleSaveAsProject}
-          onExportProject={exportProjectToJson}
-          onExportSvg={exportTopologyAsSvg}
-          onExportPng={exportTopologyAsPng}
-          onOpenTools={() => setToolsModalOpen(true)}
-          onBackToDashboard={() => navigateToView('dashboard')}
-        />
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {activeProject.id === `office_net_${activeOfficeProject.id}` && (
+            <div className="px-3 py-1.5 bg-sky-600/15 border-b border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+              <span className="text-sky-300 font-medium truncate">
+                Editing Office: <strong>{activeOfficeProject.name}</strong>
+                {(() => {
+                  const fl = activeOfficeProject.floors?.find((f) => f.id === officeReturnContext?.floorId);
+                  const dp = fl?.departments.find((d) => d.id === officeReturnContext?.departmentId);
+                  return fl || dp ? ` (${[fl?.name, dp?.name].filter(Boolean).join(' · ')})` : '';
+                })()}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSaveOfficeProject(
+                    { ...activeOfficeProject, networkTopology: activeProject.topology },
+                    ['network']
+                  ).finally(() => navigateToView('office'));
+                }}
+                className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px] shrink-0"
+              >
+                ← Return to Office Builder
+              </button>
+            </div>
+          )}
+          <Workspace
+            project={activeProject}
+            lang={lang}
+            readOnly={isActiveReadOnly}
+            saveStatus={saveStatus}
+            saveError={saveError}
+            activeLabLesson={activeLabLesson}
+            activeLabReport={activeLabReport}
+            onValidateLab={handleValidateLab}
+            onReturnToLesson={() => {
+              if (activeLabLesson) setActiveLessonId(activeLabLesson.id);
+              navigateToView('academy');
+            }}
+            onRetrySave={handleSaveProject}
+            onSaveProject={handleSaveProject}
+            onSaveAsProject={handleSaveAsProject}
+            onExportProject={exportProjectToJson}
+            onExportSvg={exportTopologyAsSvg}
+            onExportPng={exportTopologyAsPng}
+            onOpenTools={() => setToolsModalOpen(true)}
+            onBackToDashboard={() => navigateToView('dashboard')}
+          />
+        </div>
       ) : currentView === 'academy' ? (
         activeLessonMatch ? (
           <LessonView
@@ -1467,12 +1604,33 @@ export default function App() {
           lang={lang}
           project={activeOfficeProject}
           savedProjects={officeProjects}
+          initialFloorId={
+            officeReturnContext?.officeProjectId === activeOfficeProject.id
+              ? officeReturnContext.floorId
+              : undefined
+          }
+          initialDepartmentId={
+            officeReturnContext?.officeProjectId === activeOfficeProject.id
+              ? officeReturnContext.departmentId
+              : undefined
+          }
+          initialSubView={
+            officeReturnContext?.officeProjectId === activeOfficeProject.id
+              ? officeReturnContext.subView
+              : undefined
+          }
           onSaveProject={handleSaveOfficeProject}
           onDeleteProject={handleDeleteOfficeProject}
           onSelectProject={(proj) => setActiveOfficeProject(normalizeOfficeProject(proj))}
           onNewProject={() => setActiveOfficeProject(createFourFloorStarterProject())}
           onUpdateProject={(proj) => setActiveOfficeProject(proj)}
-          onOpenNetworkSimulator={() => {
+          onOpenNetworkSimulator={(ctx) => {
+            setOfficeReturnContext({
+              officeProjectId: activeOfficeProject.id,
+              floorId: ctx?.floorId,
+              departmentId: ctx?.departmentId,
+              subView: ctx?.subView || 'network',
+            });
             const netProj = createNewProject(
               `${activeOfficeProject.name} — Network`,
               activeOfficeProject.description,
@@ -1486,7 +1644,13 @@ export default function App() {
             setActiveProject(netProj);
             navigateToView('workspace');
           }}
-          onOpenCctvLab={() => {
+          onOpenCctvLab={(ctx) => {
+            setOfficeReturnContext({
+              officeProjectId: activeOfficeProject.id,
+              floorId: ctx?.floorId,
+              departmentId: ctx?.departmentId,
+              subView: ctx?.subView || 'cctv',
+            });
             const cctvProj = createNewProject(
               `${activeOfficeProject.name} — CCTV`,
               activeOfficeProject.description,
