@@ -2504,8 +2504,151 @@ async function runVirtualItWorldTests() {
   console.log('PASS: firestore.rules secures officeProjects, challengeResults, careerJobs & PII-free publicLeaderboard');
 }
 
+async function runMultiFloorOfficeBuilderTests() {
+  const {
+    addBuildingDevice,
+    addDepartmentToFloor,
+    addFloorToBuilding,
+    buildHierarchicalCableSchedule,
+    computeBuildingStats,
+    connectCctvDevicesInOffice,
+    connectNetworkDevicesInOffice,
+    createBlankBuildingProject,
+    createFourFloorStarterProject,
+    duplicateDepartmentInBuilding,
+    duplicateFloorInBuilding,
+    normalizeOfficeProject,
+    validateOfficeBuilding,
+  } = await import('../src/engine/officeBuildingEngine');
+
+  // 1. Complete 4-floor starter corporate building verification
+  const corp = createFourFloorStarterProject();
+  assert.equal(corp.floors?.length, 4);
+  assert.ok(corp.serverRoom, 'Central Server Room must exist');
+  const corpStats = computeBuildingStats(corp);
+  assert.equal(corpStats.totalFloors, 4);
+  assert.equal(corpStats.totalDepartments, 11);
+  assert.ok(corpStats.totalComputers >= 10);
+  assert.ok(corpStats.totalCameras >= 6);
+  assert.ok(corpStats.totalConnections >= 25);
+  assert.equal(corpStats.configurationErrors, 0, '4-floor starter should have zero critical errors');
+  passedCount += 1;
+  console.log('PASS: 4-floor corporate starter building builds with zero critical errors');
+
+  // 2. Full 17-step user workflow from blank building -> save/reload roundtrip
+  let proj = createBlankBuildingProject('QA Tower');
+  const fl1 = addFloorToBuilding(proj, 'First Floor', 1); proj = fl1.project;
+  const fl2 = addFloorToBuilding(proj, 'Second Floor', 2); proj = fl2.project;
+  const fl3 = addFloorToBuilding(proj, 'Third Floor', 3); proj = fl3.project;
+  assert.equal(proj.floors?.length, 4); // Ground + 3 added
+
+  const acc = addDepartmentToFloor(proj, fl1.floor.id, { name: 'Accounts', code: 'ACC', type: 'accounts', vlanId: 20 });
+  proj = acc.project;
+  const hr = addDepartmentToFloor(proj, fl1.floor.id, { name: 'HR', code: 'HRD', type: 'hr', vlanId: 22 });
+  proj = hr.project;
+  const mgt = addDepartmentToFloor(proj, fl1.floor.id, { name: 'Management', code: 'MGT', type: 'manager', vlanId: 24 });
+  proj = mgt.project;
+  assert.equal(proj.floors!.find((f) => f.id === fl1.floor.id)!.departments.length, 3);
+
+  // Server room core switch + Central NVR + formatted HDD
+  const core = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l3', scope: 'server-room', x: 200, y: 120, label: 'QA-CORE' });
+  proj = core.project;
+  const nvr = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'nvr', scope: 'server-room', x: 520, y: 120, label: 'QA-NVR', ipAddress: '192.168.50.10' });
+  proj = nvr.project;
+  const hdd = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'hdd-storage', scope: 'server-room', x: 640, y: 120, label: 'QA-HDD' });
+  proj = hdd.project;
+  proj.cctvTopology.devices = proj.cctvTopology.devices.map((d) =>
+    d.id === hdd.placement.deviceRefId && d.storageConfig
+      ? { ...d, storageConfig: { ...d.storageConfig, formatted: true } }
+      : d.id === nvr.placement.deviceRefId && d.recorderConfig
+      ? { ...d, recorderConfig: { ...d.recorderConfig, hddFormatted: true } }
+      : d
+  );
+  proj = connectCctvDevicesInOffice(proj, hdd.placement.deviceRefId!, nvr.placement.deviceRefId!, 'sata-storage').project;
+
+  // Floor 1 distribution & PoE switches linked to Server Room
+  const f1Dist = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l3', scope: 'floor', floorId: fl1.floor.id, x: 400, y: 300, label: 'F1-DIST' });
+  proj = f1Dist.project;
+  const f1Poe = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'poe-switch', scope: 'floor', floorId: fl1.floor.id, x: 540, y: 300, label: 'F1-POE' });
+  proj = f1Poe.project;
+  const bbRes = connectNetworkDevicesInOffice(proj, core.placement.deviceRefId!, f1Dist.placement.deviceRefId!, 'straight-through');
+  assert.equal(bbRes.ok, true);
+  proj = bbRes.project;
+  proj = connectCctvDevicesInOffice(proj, f1Poe.placement.deviceRefId!, nvr.placement.deviceRefId!, 'ethernet').project;
+
+  // Accounts devices (VLAN 20)
+  const accSw = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: fl1.floor.id, departmentId: acc.department!.id, x: 600, y: 120, label: 'ACC-SW', vlanId: 20 });
+  proj = accSw.project;
+  const accPc1 = addBuildingDevice(proj, { kind: 'network', deviceType: 'pc', scope: 'department', floorId: fl1.floor.id, departmentId: acc.department!.id, x: 120, y: 120, label: 'ACC-PC1', ipAddress: '192.168.20.10', vlanId: 20 });
+  proj = accPc1.project;
+  const accPrt = addBuildingDevice(proj, { kind: 'network', deviceType: 'network-printer', scope: 'department', floorId: fl1.floor.id, departmentId: acc.department!.id, x: 260, y: 120, label: 'ACC-PRT', ipAddress: '192.168.20.50', vlanId: 20 });
+  proj = accPrt.project;
+  const accAp = addBuildingDevice(proj, { kind: 'network', deviceType: 'access-point', scope: 'department', floorId: fl1.floor.id, departmentId: acc.department!.id, x: 380, y: 120, label: 'ACC-AP', vlanId: 20 });
+  proj = accAp.project;
+  const accCam = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'ip-dome', scope: 'department', floorId: fl1.floor.id, departmentId: acc.department!.id, x: 80, y: 80, label: 'ACC-CAM1', ipAddress: '192.168.50.101' });
+  proj = accCam.project;
+  proj = connectNetworkDevicesInOffice(proj, accPc1.placement.deviceRefId!, accSw.placement.deviceRefId!, 'straight-through').project;
+  proj = connectNetworkDevicesInOffice(proj, accPrt.placement.deviceRefId!, accSw.placement.deviceRefId!, 'straight-through').project;
+  proj = connectNetworkDevicesInOffice(proj, accAp.placement.deviceRefId!, accSw.placement.deviceRefId!, 'straight-through').project;
+  proj = connectNetworkDevicesInOffice(proj, accSw.placement.deviceRefId!, f1Dist.placement.deviceRefId!, 'straight-through').project;
+  proj = connectCctvDevicesInOffice(proj, accCam.placement.deviceRefId!, f1Poe.placement.deviceRefId!, 'ethernet-poe').project;
+
+  // HR devices (VLAN 22)
+  const hrSw = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: fl1.floor.id, departmentId: hr.department!.id, x: 600, y: 120, label: 'HR-SW', vlanId: 22 });
+  proj = hrSw.project;
+  const hrPc1 = addBuildingDevice(proj, { kind: 'network', deviceType: 'pc', scope: 'department', floorId: fl1.floor.id, departmentId: hr.department!.id, x: 140, y: 140, label: 'HR-PC1', ipAddress: '192.168.22.10', vlanId: 22 });
+  proj = hrPc1.project;
+  proj = connectNetworkDevicesInOffice(proj, hrPc1.placement.deviceRefId!, hrSw.placement.deviceRefId!, 'straight-through').project;
+  proj = connectNetworkDevicesInOffice(proj, hrSw.placement.deviceRefId!, f1Dist.placement.deviceRefId!, 'straight-through').project;
+
+  // Save/Reload JSON roundtrip
+  const reloaded = normalizeOfficeProject(JSON.parse(JSON.stringify(proj)));
+  assert.equal(reloaded.floors?.length, 4);
+  const st = computeBuildingStats(reloaded);
+  assert.equal(st.totalDepartments, 3);
+  assert.equal(st.totalComputers, 2);
+  assert.equal(st.totalPrinters, 1);
+  assert.equal(st.totalCameras, 1);
+  const sched = buildHierarchicalCableSchedule(reloaded);
+  assert.ok(sched.some((r) => r.system === 'Backbone'));
+  assert.ok(sched.some((r) => r.system === 'Uplink'));
+  assert.ok(sched.some((r) => r.system === 'CCTV'));
+  passedCount += 1;
+  console.log('PASS: Full multi-floor workflow (create→floors→depts→devices→links→save/reload→schedule)');
+
+  // 3. Legacy v1 -> v2 migration safety
+  const legacyV1 = createStarterOfficeProject();
+  const migrated = normalizeOfficeProject(legacyV1);
+  assert.equal(migrated.schemaVersion, 2);
+  assert.ok(migrated.floors && migrated.floors.length >= 1);
+  assert.ok(migrated.serverRoom);
+  assert.equal(migrated.equipment.length, legacyV1.equipment.length);
+  passedCount += 1;
+  console.log('PASS: Legacy v1 single-floor project migrates safely to v2 without losing devices');
+
+  // 4. Duplication & Validation error detection
+  const dupDept = duplicateDepartmentInBuilding(reloaded, fl1.floor.id, acc.department!.id);
+  assert.ok(dupDept.department);
+  assert.notEqual(dupDept.department!.vlanId, acc.department!.vlanId);
+  const dupFloor = duplicateFloorInBuilding(dupDept.project, fl1.floor.id);
+  assert.ok(dupFloor.floor);
+  assert.equal(dupFloor.floor!.departments.length, 4);
+
+  // Inject duplicate IP + invalid VLAN + invalid cable test
+  const bad = JSON.parse(JSON.stringify(reloaded)) as typeof reloaded;
+  const secondPc = bad.networkTopology.devices.find((d) => d.name === 'HR-PC1')!;
+  secondPc.interfaces[0].ipAddress = '192.168.20.10'; // duplicates ACC-PC1!
+  const issues = validateOfficeBuilding(bad);
+  assert.ok(issues.some((i) => i.title.includes('Duplicate IP Address')));
+  const invalidLink = connectNetworkDevicesInOffice(bad, accPc1.placement.deviceRefId!, accPrt.placement.deviceRefId!, 'fiber');
+  assert.equal(invalidLink.ok, false);
+  passedCount += 1;
+  console.log('PASS: Duplication, duplicate-IP validation, and invalid cable rejection verified');
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
+  .then(() => runMultiFloorOfficeBuilderTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

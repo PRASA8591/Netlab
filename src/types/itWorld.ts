@@ -39,10 +39,42 @@ export interface OfficeOpening {
   widthPx: number;
 }
 
+export type OfficeInfrastructureMode =
+  | 'centralized'
+  | 'distributed'
+  | 'hybrid'
+  | 'independent';
+
+export type OfficeCctvArchitecture =
+  | 'centralized'
+  | 'floor-nvr'
+  | 'department-nvr'
+  | 'hybrid';
+
+export type OfficePlacementScope = 'department' | 'floor' | 'server-room';
+
+export type OfficeMainView =
+  | 'overview'
+  | 'floor-view'
+  | 'department'
+  | 'topology'
+  | 'server-room';
+
+export type OfficeEquipmentKind = 'network' | 'cctv' | 'infra';
+
+export type OfficeInfraDeviceType =
+  | 'patch-panel'
+  | 'network-rack'
+  | 'network-outlet'
+  | 'ups'
+  | 'storage-array';
+
 export interface OfficeRoom {
   id: string;
   name: string;
   roomType: OfficeRoomType;
+  floorId?: string;
+  departmentId?: string;
   x: number;
   y: number;
   width: number;
@@ -53,31 +85,136 @@ export interface OfficeRoom {
 
 export interface OfficeEquipmentPlacement {
   id: string;
-  kind: 'network' | 'cctv' | 'infra';
+  kind: OfficeEquipmentKind;
   /** References device ID inside networkTopology or cctvTopology */
   deviceRefId?: string;
   label: string;
-  deviceType: DeviceType | CctvDeviceType | 'patch-panel' | 'network-rack' | 'network-outlet';
+  deviceType: DeviceType | CctvDeviceType | OfficeInfraDeviceType;
+  scope?: OfficePlacementScope;
+  floorId?: string;
+  departmentId?: string;
   roomId?: string;
   x: number;
   y: number;
+  rotationDeg?: number;
   vlanId?: number;
+  notes?: string;
   /** Camera FOV planning properties (only used for CCTV cameras) */
   cameraAngleDeg?: number; // 0 = right, 90 = down, 180 = left, 270 = up
   fovDeg?: number; // 30 - 140
   rangeMeters?: number; // 4 - 45
 }
 
+export interface OfficeDepartment {
+  id: string;
+  floorId: string;
+  name: string;
+  code: string;
+  type: OfficeRoomType;
+  color: string;
+  order: number;
+  /** Independent department floor-plan position inside its parent floor overview */
+  zoneX: number;
+  zoneY: number;
+  zoneWidth: number;
+  zoneHeight: number;
+  /** Independent department network/CCTV plan */
+  vlanId: number;
+  subnet: string;
+  gateway: string;
+  dnsServer?: string;
+  cctvVlanId?: number;
+  cctvArchitecture?: OfficeCctvArchitecture;
+  description?: string;
+  /** Independent department interior rooms */
+  rooms: OfficeRoom[];
+}
+
+export interface OfficeFloor {
+  id: string;
+  floorNumber: number; // 0 = Ground, 1 = First, etc.
+  name: string;
+  color: string;
+  order: number;
+  description?: string;
+  /** Floor-level shared distribution room metadata */
+  idfRoomName?: string;
+  departments: OfficeDepartment[];
+}
+
+export interface OfficeServerRoom {
+  id: string;
+  name: string;
+  floorId: string;
+  description: string;
+  infrastructureMode: OfficeInfrastructureMode;
+  cctvArchitecture: OfficeCctvArchitecture;
+  rooms: OfficeRoom[];
+}
+
 export interface OfficeCableScheduleRow {
   cableId: string;
   sourceName: string;
   sourcePort: string;
+  sourceScope?: string;
   destinationName: string;
   destinationPort: string;
+  destinationScope?: string;
   cableType: string;
-  system: 'Network' | 'CCTV' | 'Uplink';
+  speedLabel?: string;
+  vlanLabel?: string;
+  system: 'Network' | 'CCTV' | 'Uplink' | 'Backbone';
   estimatedLengthMeters: number;
   status: string;
+}
+
+export interface OfficeValidationIssue {
+  id: string;
+  severity: 'critical' | 'warning' | 'info';
+  system: 'network' | 'cctv' | 'uplink' | 'ip' | 'vlan' | 'poe' | 'placement';
+  title: string;
+  message: string;
+  suggestion: string;
+  floorId?: string;
+  departmentId?: string;
+  deviceRefId?: string;
+}
+
+export interface OfficeBuildingStats {
+  totalFloors: number;
+  totalDepartments: number;
+  totalRooms: number;
+  totalComputers: number;
+  totalPrinters: number;
+  totalSwitches: number;
+  totalRouters: number;
+  totalAccessPoints: number;
+  totalServers: number;
+  totalIpPhones: number;
+  totalCameras: number;
+  totalNvrs: number;
+  totalInfraUnits: number;
+  activeConnections: number;
+  totalConnections: number;
+  disconnectedDevices: number;
+  configurationErrors: number;
+  configurationWarnings: number;
+}
+
+export interface OfficeReportConfig {
+  type:
+    | 'complete-building'
+    | 'floor'
+    | 'department'
+    | 'network'
+    | 'cctv'
+    | 'inventory'
+    | 'ip-addressing'
+    | 'vlan'
+    | 'cables'
+    | 'installation';
+  floorId?: string;
+  departmentId?: string;
 }
 
 export interface VirtualOfficeProject {
@@ -86,13 +223,27 @@ export interface VirtualOfficeProject {
   name: string;
   description: string;
   storageType: 'local' | 'cloud';
+  schemaVersion?: number;
   /** Pixels per meter scale for realistic cable & camera distance calculation */
   pixelsPerMeter: number;
+  infrastructureMode?: OfficeInfrastructureMode;
+  cctvArchitecture?: OfficeCctvArchitecture;
+  /** Multi-floor hierarchy (v2); optional on legacy v1 docs so normalizeOfficeProject migrates cleanly */
+  floors?: OfficeFloor[];
+  serverRoom?: OfficeServerRoom;
+  /** Legacy top-level rooms kept synchronized for backward compatibility */
   rooms: OfficeRoom[];
   equipment: OfficeEquipmentPlacement[];
   networkTopology: TopologyState;
   cctvTopology: CctvTopologyState;
-  vlanPlan: Array<{ id: number; name: string; subnet: string; gateway: string; purpose: 'office' | 'cctv' | 'mgmt' | 'guest' }>;
+  vlanPlan: Array<{
+    id: number;
+    name: string;
+    subnet: string;
+    gateway: string;
+    purpose: 'office' | 'cctv' | 'mgmt' | 'guest';
+    departmentId?: string;
+  }>;
   createdAt: number;
   updatedAt: number;
 }

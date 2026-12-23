@@ -1,501 +1,1002 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Building2,
   Camera,
-  CheckCircle2,
+  ChevronRight,
   Download,
+  ExternalLink,
   FileText,
   Layers,
+  Menu,
   Network,
-  Plus,
-  Printer,
+  Redo2,
   Save,
+  Server,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
-  X,
+  Undo2,
+  Upload,
 } from 'lucide-react';
-import {
-  buildCameraFovPath,
-  buildOfficeCableSchedule,
-  computeOfficePoeSummary,
-  OFFICE_ROOM_PRESETS,
-} from '../../engine/officeEngine';
-import type { LanguageCode } from '../../types/academy';
 import type {
-  OfficeEquipmentPlacement,
+  OfficeCctvArchitecture,
+  OfficeDepartment,
+  OfficeEquipmentKind,
+  OfficeFloor,
+  OfficeInfraDeviceType,
+  OfficeInfrastructureMode,
+  OfficeMainView,
   OfficeRoom,
-  OfficeRoomType,
-  OfficeViewMode,
+  OfficeValidationIssue,
   VirtualOfficeProject,
 } from '../../types/itWorld';
+import type { CableType, DeviceType } from '../../types/network';
+import type { CctvCableType, CctvDeviceType } from '../../types/cctv';
+import {
+  addBuildingDevice,
+  addDepartmentToFloor,
+  addFloorToBuilding,
+  buildHierarchicalCableSchedule,
+  computeBuildingStats,
+  connectCctvDevicesInOffice,
+  connectNetworkDevicesInOffice,
+  createBlankBuildingProject,
+  createFourFloorStarterProject,
+  duplicateDepartmentInBuilding,
+  duplicateFloorInBuilding,
+  findDepartmentById,
+  normalizeOfficeProject,
+  removeBuildingDevice,
+  removeDepartmentFromBuilding,
+  removeFloorFromBuilding,
+  reorderFloorInBuilding,
+  validateOfficeBuilding,
+} from '../../engine/officeBuildingEngine';
+import { computeOfficePoeSummary } from '../../engine/officeEngine';
+import { AdminConfirmModal, type AdminConfirmConfig } from '../admin/AdminConfirmModal';
+import { OfficeSidebarTree } from './office/OfficeSidebarTree';
+import { OfficeOverviewDashboard } from './office/OfficeOverviewDashboard';
+import { OfficeFloorPlanView } from './office/OfficeFloorPlanView';
+import { OfficeDepartmentCanvas } from './office/OfficeDepartmentCanvas';
+import { OfficeTopologyView } from './office/OfficeTopologyView';
+import { OfficeReportModal } from './office/OfficeReportModal';
 
 interface VirtualOfficeBuilderViewProps {
-  lang: LanguageCode;
+  lang?: 'en' | 'si';
   project: VirtualOfficeProject;
   savedProjects: VirtualOfficeProject[];
   onSaveProject: (proj: VirtualOfficeProject) => Promise<void> | void;
   onSelectProject: (proj: VirtualOfficeProject) => void;
-  onNewProject: () => void;
+  onNewProject?: () => void;
+  onDeleteProject?: (projectId: string) => Promise<void> | void;
   onUpdateProject: (proj: VirtualOfficeProject) => void;
   onOpenNetworkSimulator: () => void;
   onOpenCctvLab: () => void;
   onOpenControlRoom: () => void;
 }
 
+const MAX_HISTORY = 25;
+
 export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> = ({
-  lang,
-  project,
+  project: rawProject,
   savedProjects,
   onSaveProject,
   onSelectProject,
-  onNewProject,
+  onDeleteProject,
   onUpdateProject,
   onOpenNetworkSimulator,
   onOpenCctvLab,
   onOpenControlRoom,
 }) => {
-  const [viewMode, setViewMode] = useState<OfficeViewMode>('combined');
-  const [panelTab, setPanelTab] = useState<'inspector' | 'ip' | 'cables' | 'poe'>('inspector');
-  const [selectedRoomId, setSelectedRoomId] = useState<string>(project.rooms[0]?.id || '');
-  const [selectedEqId, setSelectedEqId] = useState<string>('');
-  const [newRoomType, setNewRoomType] = useState<OfficeRoomType>('hr');
-  const [saveMsg, setSaveMsg] = useState('');
-  const [saving, setSaving] = useState(false);
+  const project = useMemo(() => normalizeOfficeProject(rawProject), [rawProject]);
+  const floors = project.floors || [];
+
+  const [activeView, setActiveView] = useState<OfficeMainView>('overview');
+  const [selectedFloorId, setSelectedFloorId] = useState<string>(floors[0]?.id || '');
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>(
+    floors[0]?.departments[0]?.id || ''
+  );
+  const [selectedPlacementId, setSelectedPlacementId] = useState<string | null>(null);
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'props' | 'validation' | 'cables' | 'poe'>('props');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [confirmConfig, setConfirmConfig] = useState<AdminConfirmConfig | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const selectedRoom = project.rooms.find((r) => r.id === selectedRoomId);
-  const selectedEq = project.equipment.find((e) => e.id === selectedEqId);
+  // Undo / Redo stack
+  const [past, setPast] = useState<VirtualOfficeProject[]>([]);
+  const [future, setFuture] = useState<VirtualOfficeProject[]>([]);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
-  const cableSchedule = useMemo(() => buildOfficeCableSchedule(project), [project]);
+  // Keep selected floor & dept valid when switching projects
+  useEffect(() => {
+    if (!floors.some((f) => f.id === selectedFloorId)) {
+      setSelectedFloorId(floors[0]?.id || '');
+    }
+    const foundDept = findDepartmentById(project, selectedDepartmentId);
+    if (!foundDept) {
+      setSelectedDepartmentId(floors[0]?.departments[0]?.id || '');
+    }
+  }, [floors, project, selectedDepartmentId, selectedFloorId]);
+
+  const commit = useCallback(
+    (next: VirtualOfficeProject, pushHistory = true) => {
+      if (pushHistory) {
+        setPast((prev) => [...prev.slice(-MAX_HISTORY + 1), project]);
+        setFuture([]);
+      }
+      onUpdateProject({ ...next, updatedAt: Date.now() });
+    },
+    [onUpdateProject, project]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (past.length === 0) return;
+    const prev = past[past.length - 1];
+    setPast((p) => p.slice(0, -1));
+    setFuture((f) => [project, ...f.slice(0, MAX_HISTORY - 1)]);
+    onUpdateProject(prev);
+  }, [onUpdateProject, past, project]);
+
+  const handleRedo = useCallback(() => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((f) => f.slice(1));
+    setPast((p) => [...p.slice(-MAX_HISTORY + 1), project]);
+    onUpdateProject(next);
+  }, [future, onUpdateProject, project]);
+
+  const issues = useMemo(() => validateOfficeBuilding(project), [project]);
+  const stats = useMemo(() => computeBuildingStats(project, issues), [project, issues]);
+  const cableRows = useMemo(() => buildHierarchicalCableSchedule(project), [project]);
   const poeSummary = useMemo(() => computeOfficePoeSummary(project), [project]);
 
-  const totalCableMeters = useMemo(
-    () => Math.round(cableSchedule.reduce((a, b) => a + b.estimatedLengthMeters, 0)),
-    [cableSchedule]
+  const activeFloor = floors.find((f) => f.id === selectedFloorId) || floors[0];
+  const deptMatch = findDepartmentById(project, selectedDepartmentId);
+  const activeDept = deptMatch?.department || activeFloor?.departments[0];
+
+  const scopedCanvasRooms = useMemo(() => {
+    if (activeView === 'server-room') return project.serverRoom?.rooms || [];
+    return activeDept?.rooms || [];
+  }, [activeDept, activeView, project.serverRoom]);
+
+  const scopedCanvasEquipment = useMemo(() => {
+    if (activeView === 'server-room') {
+      return project.equipment.filter((e) => e.scope === 'server-room');
+    }
+    if (!activeDept) return [];
+    return project.equipment.filter(
+      (e) => e.scope === 'department' && e.departmentId === activeDept.id
+    );
+  }, [activeDept, activeView, project.equipment]);
+
+  const selectedPlacement = useMemo(
+    () => project.equipment.find((e) => e.id === selectedPlacementId) || null,
+    [project.equipment, selectedPlacementId]
   );
+
+  const selectedNetDevice = useMemo(
+    () =>
+      selectedPlacement?.kind === 'network' && selectedPlacement.deviceRefId
+        ? project.networkTopology.devices.find((d) => d.id === selectedPlacement.deviceRefId) || null
+        : null,
+    [project.networkTopology.devices, selectedPlacement]
+  );
+
+  const selectedCctvDevice = useMemo(
+    () =>
+      selectedPlacement?.kind === 'cctv' && selectedPlacement.deviceRefId
+        ? project.cctvTopology.devices.find((d) => d.id === selectedPlacement.deviceRefId) || null
+        : null,
+    [project.cctvTopology.devices, selectedPlacement]
+  );
+
+  const selectedRoom = useMemo(() => {
+    if (!selectedRoomId) return null;
+    if (project.serverRoom?.rooms.some((r) => r.id === selectedRoomId)) {
+      return project.serverRoom.rooms.find((r) => r.id === selectedRoomId) || null;
+    }
+    for (const fl of floors) {
+      for (const d of fl.departments) {
+        const rm = d.rooms.find((r) => r.id === selectedRoomId);
+        if (rm) return rm;
+      }
+    }
+    return null;
+  }, [floors, project.serverRoom, selectedRoomId]);
+
+  const flash = (tone: 'ok' | 'error', text: string) => {
+    setStatusMsg({ tone, text });
+    window.setTimeout(() => setStatusMsg((cur) => (cur?.text === text ? null : cur)), 3800);
+  };
 
   const handleSave = async () => {
     setSaving(true);
-    setSaveMsg('');
     try {
-      await onSaveProject({ ...project, updatedAt: Date.now() });
-      setSaveMsg('Saved!');
-      setTimeout(() => setSaveMsg(''), 2500);
+      await onSaveProject(project);
+      flash('ok', 'Building project saved successfully.');
     } catch (err) {
-      setSaveMsg(err instanceof Error ? err.message : 'Save failed');
+      flash('error', err instanceof Error ? err.message : 'Failed to save building project.');
     } finally {
       setSaving(false);
     }
   };
 
-  const addRoom = () => {
-    const preset = OFFICE_ROOM_PRESETS.find((p) => p.type === newRoomType) || OFFICE_ROOM_PRESETS[0];
-    const room: OfficeRoom = {
-      id: `rm_${Date.now().toString(36)}`,
-      name: preset.label,
-      roomType: preset.type,
-      x: 60 + (project.rooms.length % 4) * 35,
-      y: 60 + (project.rooms.length % 4) * 30,
-      width: preset.defaultW,
-      height: preset.defaultH,
-      color: preset.color,
-      openings: [{ id: `op_${Date.now()}`, kind: 'door', wall: 'bottom', offsetRatio: 0.5, widthPx: 38 }],
-    };
-    onUpdateProject({ ...project, rooms: [...project.rooms, room] });
-    setSelectedRoomId(room.id);
-    setSelectedEqId('');
-  };
-
-  const updateRoom = (patch: Partial<OfficeRoom>) => {
-    if (!selectedRoom) return;
-    onUpdateProject({
-      ...project,
-      rooms: project.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, ...patch } : r)),
-    });
-  };
-
-  const removeRoom = () => {
-    if (!selectedRoom) return;
-    onUpdateProject({
-      ...project,
-      rooms: project.rooms.filter((r) => r.id !== selectedRoom.id),
-    });
-    setSelectedRoomId('');
-  };
-
-  const addOpening = (kind: 'door' | 'window') => {
-    if (!selectedRoom) return;
-    const nextWall: 'top' | 'bottom' | 'left' | 'right' =
-      selectedRoom.openings.length % 2 === 0 ? 'top' : 'right';
-    updateRoom({
-      openings: [
-        ...selectedRoom.openings,
-        { id: `op_${Date.now().toString(36)}`, kind, wall: nextWall, offsetRatio: 0.5, widthPx: kind === 'door' ? 38 : 54 },
-      ],
-    });
-  };
-
-  const updateEquipment = (patch: Partial<OfficeEquipmentPlacement>) => {
-    if (!selectedEq) return;
-    onUpdateProject({
-      ...project,
-      equipment: project.equipment.map((e) => (e.id === selectedEq.id ? { ...e, ...patch } : e)),
-    });
-  };
-
-  const exportJson = () => {
+  const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.office.json`;
+    a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.netlab-office.json`;
     a.click();
     URL.revokeObjectURL(url);
+    flash('ok', 'Exported building JSON file.');
   };
 
-  const eqByRef = useMemo(() => {
-    const m = new Map<string, OfficeEquipmentPlacement>();
-    project.equipment.forEach((e) => {
-      if (e.deviceRefId) m.set(e.deviceRefId, e);
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as VirtualOfficeProject;
+        if (!parsed.name || !parsed.networkTopology) {
+          throw new Error('Invalid NetLab Office JSON structure.');
+        }
+        const normalized = normalizeOfficeProject(parsed);
+        normalized.id = `office_imp_${Date.now().toString(36)}`;
+        onSelectProject(normalized);
+        setPast([]);
+        setFuture([]);
+        flash('ok', `Imported "${normalized.name}".`);
+      } catch (err) {
+        flash('error', err instanceof Error ? err.message : 'Invalid JSON file.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const jumpToIssue = (issue: OfficeValidationIssue) => {
+    if (issue.departmentId && issue.floorId) {
+      setSelectedFloorId(issue.floorId);
+      setSelectedDepartmentId(issue.departmentId);
+      setActiveView('department');
+    } else if (issue.floorId && !issue.departmentId) {
+      setSelectedFloorId(issue.floorId);
+      setActiveView('floor-view');
+    } else {
+      setActiveView('server-room');
+    }
+    if (issue.deviceRefId) {
+      const eq = project.equipment.find((e) => e.deviceRefId === issue.deviceRefId);
+      if (eq) setSelectedPlacementId(eq.id);
+    }
+    setInspectorTab('props');
+  };
+
+  const updateRoom = (roomId: string, updater: (rm: OfficeRoom) => OfficeRoom) => {
+    if (activeView === 'server-room' && project.serverRoom) {
+      commit({
+        ...project,
+        serverRoom: {
+          ...project.serverRoom,
+          rooms: project.serverRoom.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
+        },
+      }, false);
+      return;
+    }
+    commit({
+      ...project,
+      floors: floors.map((fl) => ({
+        ...fl,
+        departments: fl.departments.map((d) => ({
+          ...d,
+          rooms: d.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
+        })),
+      })),
+    }, false);
+  };
+
+  const updateDepartmentSettings = (deptId: string, patch: Partial<OfficeDepartment>) => {
+    commit({
+      ...project,
+      floors: floors.map((fl) => ({
+        ...fl,
+        departments: fl.departments.map((d) => (d.id === deptId ? { ...d, ...patch } : d)),
+      })),
+      vlanPlan:
+        patch.vlanId || patch.subnet || patch.gateway || patch.name
+          ? project.vlanPlan.map((v) =>
+              v.departmentId === deptId
+                ? {
+                    ...v,
+                    id: patch.vlanId ?? v.id,
+                    name: patch.name ?? v.name,
+                    subnet: patch.subnet ?? v.subnet,
+                    gateway: patch.gateway ?? v.gateway,
+                  }
+                : v
+            )
+          : project.vlanPlan,
     });
-    return m;
-  }, [project.equipment]);
+  };
 
-  const showNetworkLinks = viewMode === 'network' || viewMode === 'combined';
-  const showCameraCones = viewMode === 'cctv-coverage' || viewMode === 'combined';
+  const requestDelete = (config: AdminConfirmConfig) => {
+    setConfirmConfig(config);
+  };
 
-  const camerasOnPlan = project.equipment.filter(
-    (e) => e.kind === 'cctv' && typeof e.cameraAngleDeg === 'number'
-  );
+  const executeConfirm = async () => {
+    if (!confirmConfig) return;
+    setConfirmBusy(true);
+    try {
+      await confirmConfig.onConfirm();
+      setConfirmConfig(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--nl-bg-app)]">
+    <div className="flex-1 flex flex-col min-h-0 bg-[var(--nl-bg-app)] overflow-hidden">
       {/* Top Toolbar */}
-      <header className="px-4 py-2.5 bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+      <header className="px-3 py-2 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface)] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <Building2 className="w-4 h-4 text-sky-500 shrink-0" />
-          <input
-            value={project.name}
-            onChange={(e) => onUpdateProject({ ...project, name: e.target.value })}
-            className="font-bold text-sm bg-transparent border border-transparent hover:border-[var(--nl-border)] focus:border-sky-500 rounded px-1.5 py-0.5 text-[var(--nl-text-primary)] max-w-[240px]"
-          />
-          {savedProjects.length > 1 && (
-            <select
-              value={project.id}
-              onChange={(e) => {
-                const found = savedProjects.find((p) => p.id === e.target.value);
-                if (found) onSelectProject(found);
-              }}
-              className="px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-[11px]"
-            >
-              {savedProjects.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          )}
-        </div>
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            aria-label="Open building explorer"
+            className="lg:hidden p-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-primary)]"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* 4 Required View Modes */}
-          {(
-            [
-              { id: 'floorplan' as const, label: 'Floor Plan' },
-              { id: 'network' as const, label: 'Network' },
-              { id: 'cctv-coverage' as const, label: 'CCTV Coverage' },
-              { id: 'combined' as const, label: 'Combined' },
-            ]
-          ).map((v) => (
+          {/* Breadcrumb Navigation */}
+          <nav className="flex items-center gap-1 text-xs min-w-0 overflow-x-auto">
             <button
-              key={v.id}
               type="button"
-              onClick={() => setViewMode(v.id)}
-              className={`px-2.5 py-1.5 rounded-md font-medium border transition-colors ${
-                viewMode === v.id
-                  ? 'bg-sky-600 text-white border-sky-500'
-                  : 'bg-[var(--nl-bg-surface)] text-[var(--nl-text-secondary)] border-[var(--nl-border)] hover:border-sky-500'
+              onClick={() => setActiveView('overview')}
+              className={`font-semibold truncate max-w-[160px] hover:text-sky-400 ${
+                activeView === 'overview' ? 'text-sky-400' : 'text-[var(--nl-text-primary)]'
               }`}
             >
-              {v.label}
+              {project.name}
             </button>
-          ))}
+            {activeView === 'server-room' && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
+                <span className="text-rose-400 font-semibold whitespace-nowrap">Central Server Room</span>
+              </>
+            )}
+            {(activeView === 'floor-view' || activeView === 'department') && activeFloor && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setActiveView('floor-view')}
+                  className={`whitespace-nowrap hover:text-sky-400 ${
+                    activeView === 'floor-view' ? 'text-sky-400 font-semibold' : 'text-[var(--nl-text-secondary)]'
+                  }`}
+                >
+                  {activeFloor.name}
+                </button>
+              </>
+            )}
+            {activeView === 'department' && activeDept && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
+                <span className="text-sky-400 font-semibold whitespace-nowrap">{activeDept.name}</span>
+              </>
+            )}
+          </nav>
+        </div>
 
-          <button type="button" onClick={onNewProject} className="px-2.5 py-1.5 rounded-md border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-sky-500">
-            New
+        {/* Center Main View Switcher */}
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 overflow-x-auto max-w-full">
+          {[
+            { id: 'overview', label: 'Overview', icon: Building2 },
+            { id: 'floor-view', label: 'Floor Plan', icon: Layers },
+            { id: 'department', label: 'Department', icon: SlidersHorizontal },
+            { id: 'topology', label: 'Topology', icon: Network },
+            { id: 'server-room', label: 'Server Room', icon: Server },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveView(tab.id as OfficeMainView)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors ${
+                  activeView === tab.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-[var(--nl-text-secondary)] hover:text-[var(--nl-text-primary)]'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                <span className="hidden sm:inline">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            disabled={past.length === 0}
+            onClick={handleUndo}
+            title="Undo"
+            className="p-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500 disabled:opacity-35"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+            disabled={future.length === 0}
+            onClick={handleRedo}
+            title="Redo"
+            className="p-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500 disabled:opacity-35"
           >
-            <Save className="w-3.5 h-3.5" />
-            {saving ? 'Saving...' : saveMsg || 'Save'}
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+          <input ref={importInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            title="Import JSON"
+            className="p-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500"
+          >
+            <Upload className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            title="Export JSON"
+            className="p-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500"
+          >
+            <Download className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setReportOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+            className="px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)] hover:border-sky-500 text-[11px] font-semibold text-[var(--nl-text-primary)] flex items-center gap-1"
           >
-            <FileText className="w-3.5 h-3.5" />
-            PDF Report
+            <FileText className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">PDF Report</span>
           </button>
-          <button type="button" onClick={exportJson} className="p-1.5 rounded-md border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-sky-500" title="Export JSON">
-            <Download className="w-3.5 h-3.5" />
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSave}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-60"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? 'Saving...' : 'Save'}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-        {/* Floor Plan SVG Canvas */}
-        <div className="flex-1 overflow-auto p-4 bg-[var(--nl-bg-canvas)] relative">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/10 text-sky-500 border border-sky-500/30">
-                <Network className="w-3 h-3" /> {project.networkTopology.devices.length} Network
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/30">
-                <Camera className="w-3 h-3" /> {poeSummary.totalOnline}/{poeSummary.totalCameras} CCTV Online
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--nl-bg-surface)] text-[var(--nl-text-muted)] border border-[var(--nl-border)]">
-                <Layers className="w-3 h-3" /> Scale: {project.pixelsPerMeter}px = 1m · {totalCableMeters}m total cable
-              </span>
-              {poeSummary.anyOverloaded && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 text-red-500 border border-red-500/30 font-semibold">
-                  <AlertTriangle className="w-3 h-3" /> PoE Overload!
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button type="button" onClick={onOpenNetworkSimulator} className="px-2 py-1 rounded border border-sky-500/40 text-sky-500 hover:bg-sky-500/10">Open Network Sim</button>
-              <button type="button" onClick={onOpenCctvLab} className="px-2 py-1 rounded border border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10">Open CCTV Lab</button>
-              <button type="button" onClick={onOpenControlRoom} className="px-2 py-1 rounded border border-cyan-500/40 text-cyan-500 hover:bg-cyan-500/10">Control Room</button>
-            </div>
-          </div>
+      {/* Transient Feedback Strip */}
+      {statusMsg && (
+        <div
+          className={`px-4 py-1.5 text-xs border-b shrink-0 flex justify-between ${
+            statusMsg.tone === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+              : 'bg-red-500/15 border-red-500/30 text-red-400'
+          }`}
+        >
+          <span>{statusMsg.text}</span>
+          <button type="button" onClick={() => setStatusMsg(null)} className="text-[10px] underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
-          <svg
-            viewBox="0 0 900 570"
-            className="w-full max-w-[960px] rounded-xl border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] shadow-inner"
-          >
-            {/* Subtle Blueprint Grid */}
-            <defs>
-              <pattern id="officeGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" strokeOpacity="0.06" strokeWidth="1" />
-              </pattern>
-            </defs>
-            <rect width="900" height="570" fill="url(#officeGrid)" />
-
-            {/* Rooms */}
-            {project.rooms.map((room) => {
-              const selected = room.id === selectedRoomId && !selectedEqId;
-              return (
-                <g
-                  key={room.id}
-                  onClick={() => {
-                    setSelectedRoomId(room.id);
-                    setSelectedEqId('');
-                    setPanelTab('inspector');
-                  }}
-                  className="cursor-pointer"
-                >
-                  <rect
-                    x={room.x}
-                    y={room.y}
-                    width={room.width}
-                    height={room.height}
-                    rx={6}
-                    fill={room.color}
-                    fillOpacity={selected ? 0.16 : 0.08}
-                    stroke={selected ? '#38bdf8' : room.color}
-                    strokeWidth={selected ? 2.8 : 1.6}
-                  />
-                  <text
-                    x={room.x + 10}
-                    y={room.y + 18}
-                    fill="currentColor"
-                    fillOpacity={0.85}
-                    fontSize={11}
-                    fontWeight={600}
-                  >
-                    {room.name}
-                  </text>
-                  <text
-                    x={room.x + 10}
-                    y={room.y + 31}
-                    fill="currentColor"
-                    fillOpacity={0.45}
-                    fontSize={9}
-                  >
-                    {(room.width / project.pixelsPerMeter).toFixed(1)}m × {(room.height / project.pixelsPerMeter).toFixed(1)}m
-                  </text>
-                  {/* Doors & Windows */}
-                  {room.openings.map((op) => {
-                    let ox = room.x + room.width * op.offsetRatio - op.widthPx / 2;
-                    let oy = room.y;
-                    let ow = op.widthPx;
-                    let oh = 5;
-                    if (op.wall === 'bottom') oy = room.y + room.height - 2;
-                    if (op.wall === 'left') {
-                      ox = room.x - 2;
-                      oy = room.y + room.height * op.offsetRatio - op.widthPx / 2;
-                      ow = 5;
-                      oh = op.widthPx;
-                    }
-                    if (op.wall === 'right') {
-                      ox = room.x + room.width - 2;
-                      oy = room.y + room.height * op.offsetRatio - op.widthPx / 2;
-                      ow = 5;
-                      oh = op.widthPx;
-                    }
-                    return (
-                      <rect
-                        key={op.id}
-                        x={ox}
-                        y={oy}
-                        width={ow}
-                        height={oh}
-                        fill={op.kind === 'door' ? '#f59e0b' : '#38bdf8'}
-                        rx={1}
-                      />
-                    );
-                  })}
-                </g>
-              );
-            })}
-
-            {/* Camera FOV Coverage Cones */}
-            {showCameraCones &&
-              camerasOnPlan.map((cam) => {
-                const path = buildCameraFovPath(
-                  cam.x,
-                  cam.y,
-                  cam.cameraAngleDeg || 0,
-                  cam.fovDeg || 80,
-                  (cam.rangeMeters || 10) * project.pixelsPerMeter
-                );
-                return (
-                  <path
-                    key={`fov-${cam.id}`}
-                    d={path}
-                    fill="#10b981"
-                    fillOpacity={selectedEqId === cam.id ? 0.30 : 0.14}
-                    stroke="#10b981"
-                    strokeOpacity={0.5}
-                    strokeDasharray="4 3"
-                    pointerEvents="none"
-                  />
-                );
-              })}
-
-            {/* Integrated Network Links */}
-            {showNetworkLinks &&
-              project.networkTopology.connections.map((c) => {
-                const s = eqByRef.get(c.sourceDeviceId);
-                const t = eqByRef.get(c.targetDeviceId);
-                if (!s || !t) return null;
-                return (
-                  <line
-                    key={c.id}
-                    x1={s.x}
-                    y1={s.y}
-                    x2={t.x}
-                    y2={t.y}
-                    stroke="#0ea5e9"
-                    strokeWidth={2}
-                    strokeOpacity={0.75}
-                  />
-                );
-              })}
-
-            {/* Integrated CCTV Links */}
-            {showCameraCones &&
-              project.cctvTopology.connections.map((c) => {
-                const s = eqByRef.get(c.sourceDeviceId);
-                const t = eqByRef.get(c.targetDeviceId);
-                if (!s || !t) return null;
-                return (
-                  <line
-                    key={c.id}
-                    x1={s.x}
-                    y1={s.y}
-                    x2={t.x}
-                    y2={t.y}
-                    stroke="#10b981"
-                    strokeWidth={1.6}
-                    strokeDasharray="5 3"
-                    strokeOpacity={0.8}
-                  />
-                );
-              })}
-
-            {/* Equipment Nodes */}
-            {project.equipment.map((eq) => {
-              const isSelected = eq.id === selectedEqId;
-              const isCctv = eq.kind === 'cctv';
-              if (viewMode === 'network' && isCctv && !eq.label.includes('PoE')) return null;
-              if (viewMode === 'cctv-coverage' && eq.kind === 'network') return null;
-              return (
-                <g
-                  key={eq.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedEqId(eq.id);
-                    setPanelTab('inspector');
-                  }}
-                  className="cursor-pointer"
-                >
-                  <circle
-                    cx={eq.x}
-                    cy={eq.y}
-                    r={isSelected ? 15 : 12}
-                    fill={isCctv ? '#059669' : '#0284c7'}
-                    stroke={isSelected ? '#fbbf24' : '#ffffff'}
-                    strokeWidth={isSelected ? 3 : 1.5}
-                  />
-                  <text
-                    x={eq.x}
-                    y={eq.y + 3}
-                    textAnchor="middle"
-                    fill="#ffffff"
-                    fontSize={8}
-                    fontWeight={700}
-                  >
-                    {isCctv ? (eq.deviceType.includes('cam') || eq.deviceType.includes('ptz') ? 'CAM' : 'CCTV') : eq.deviceType.slice(0, 3).toUpperCase()}
-                  </text>
-                  <text
-                    x={eq.x}
-                    y={eq.y + 24}
-                    textAnchor="middle"
-                    fill="currentColor"
-                    fontSize={9}
-                    fontWeight={600}
-                  >
-                    {eq.label}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
+      {/* Main 3-Pane Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Desktop Sidebar */}
+        <div className="hidden lg:flex w-64 xl:w-72 shrink-0 min-h-0">
+          <OfficeSidebarTree
+            project={project}
+            savedProjects={savedProjects}
+            activeView={activeView}
+            selectedFloorId={selectedFloorId}
+            selectedDepartmentId={selectedDepartmentId}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            onSelectProject={(p) => {
+              onSelectProject(normalizeOfficeProject(p));
+              setPast([]);
+              setFuture([]);
+            }}
+            onNewFourFloorProject={() => {
+              onSelectProject(createFourFloorStarterProject());
+              setActiveView('overview');
+              setPast([]);
+              setFuture([]);
+            }}
+            onNewBlankProject={() => {
+              onSelectProject(createBlankBuildingProject());
+              setActiveView('overview');
+              setPast([]);
+              setFuture([]);
+            }}
+            onDuplicateProject={() => {
+              const clone: VirtualOfficeProject = JSON.parse(JSON.stringify(project));
+              clone.id = `office_copy_${Date.now().toString(36)}`;
+              clone.name = `${project.name} (Copy)`;
+              clone.updatedAt = Date.now();
+              onSelectProject(clone);
+              flash('ok', `Duplicated project as "${clone.name}". Click Save to persist.`);
+            }}
+            onDeleteProject={(proj) => {
+              requestDelete({
+                variant: 'delete',
+                title: 'Delete Building Project?',
+                message: `Are you sure you want to permanently delete "${proj.name}"? All floors, departments, devices, and cables in this project will be removed.`,
+                itemName: proj.name,
+                confirmLabel: 'Confirm Delete',
+                onConfirm: async () => {
+                  if (onDeleteProject) {
+                    await onDeleteProject(proj.id);
+                    flash('ok', `Deleted project "${proj.name}".`);
+                  } else {
+                    onSelectProject(createFourFloorStarterProject());
+                  }
+                },
+              });
+            }}
+            onRenameBuilding={(name) => commit({ ...project, name })}
+            onChangeInfraMode={(mode: OfficeInfrastructureMode) =>
+              commit({
+                ...project,
+                infrastructureMode: mode,
+                serverRoom: project.serverRoom
+                  ? { ...project.serverRoom, infrastructureMode: mode }
+                  : project.serverRoom,
+              })
+            }
+            onChangeCctvArch={(arch: OfficeCctvArchitecture) =>
+              commit({
+                ...project,
+                cctvArchitecture: arch,
+                serverRoom: project.serverRoom
+                  ? { ...project.serverRoom, cctvArchitecture: arch }
+                  : project.serverRoom,
+              })
+            }
+            onSelectOverview={() => setActiveView('overview')}
+            onSelectServerRoom={() => {
+              setSelectedPlacementId(null);
+              setSelectedRoomId(null);
+              setActiveView('server-room');
+            }}
+            onSelectTopology={() => setActiveView('topology')}
+            onSelectFloor={(flId) => {
+              setSelectedFloorId(flId);
+              setActiveView('floor-view');
+            }}
+            onSelectDepartment={(flId, deptId) => {
+              setSelectedFloorId(flId);
+              setSelectedDepartmentId(deptId);
+              setSelectedPlacementId(null);
+              setSelectedRoomId(null);
+              setActiveView('department');
+            }}
+            onAddFloor={(name) => {
+              const res = addFloorToBuilding(project, name);
+              commit(res.project);
+              setSelectedFloorId(res.floor.id);
+              setActiveView('floor-view');
+              flash('ok', `Added floor "${res.floor.name}".`);
+            }}
+            onRenameFloor={(flId, name) =>
+              commit({
+                ...project,
+                floors: floors.map((f) => (f.id === flId ? { ...f, name } : f)),
+              })
+            }
+            onReorderFloor={(flId, dir) => commit(reorderFloorInBuilding(project, flId, dir))}
+            onDuplicateFloor={(flId) => {
+              const res = duplicateFloorInBuilding(project, flId);
+              if (res.floor) {
+                commit(res.project);
+                setSelectedFloorId(res.floor.id);
+                flash('ok', `Duplicated floor as "${res.floor.name}".`);
+              }
+            }}
+            onRequestDeleteFloor={(floor: OfficeFloor) => {
+              requestDelete({
+                variant: 'delete',
+                title: 'Delete Floor?',
+                message: `Are you sure you want to delete "${floor.name}" and its ${floor.departments.length} departments? Connected equipment will also be removed.`,
+                itemName: floor.name,
+                confirmLabel: 'Confirm Delete',
+                onConfirm: () => {
+                  commit(removeFloorFromBuilding(project, floor.id));
+                  setActiveView('overview');
+                  flash('ok', `Removed "${floor.name}".`);
+                },
+              });
+            }}
+            onAddDepartment={(flId, opts) => {
+              const res = addDepartmentToFloor(project, flId, opts);
+              if (res.department) {
+                commit(res.project);
+                setSelectedFloorId(flId);
+                setSelectedDepartmentId(res.department.id);
+                setActiveView('department');
+                flash('ok', `Created "${res.department.name}" (VLAN ${res.department.vlanId}).`);
+              }
+            }}
+            onRenameDepartment={(flId, deptId, name) => updateDepartmentSettings(deptId, { name })}
+            onDuplicateDepartment={(flId, deptId) => {
+              const res = duplicateDepartmentInBuilding(project, flId, deptId);
+              if (res.department) {
+                commit(res.project);
+                setSelectedFloorId(flId);
+                setSelectedDepartmentId(res.department.id);
+                flash('ok', `Duplicated department as "${res.department.name}".`);
+              }
+            }}
+            onRequestDeleteDepartment={(floor: OfficeFloor, dept: OfficeDepartment) => {
+              requestDelete({
+                variant: 'delete',
+                title: 'Delete Department?',
+                message: `Are you sure you want to delete "${dept.name}" from ${floor.name}? All devices and cables placed inside it will be removed.`,
+                itemName: dept.name,
+                confirmLabel: 'Confirm Delete',
+                onConfirm: () => {
+                  commit(removeDepartmentFromBuilding(project, floor.id, dept.id));
+                  setActiveView('floor-view');
+                  flash('ok', `Deleted "${dept.name}".`);
+                },
+              });
+            }}
+          />
         </div>
 
-        {/* Right Side Inspector / IP / Cable Schedule / PoE */}
-        <aside className="w-full lg:w-96 border-t lg:border-t-0 lg:border-l border-[var(--nl-border)] bg-[var(--nl-bg-surface)] flex flex-col max-h-[45vh] lg:max-h-none">
-          <div className="grid grid-cols-4 border-b border-[var(--nl-border)] text-[11px] font-semibold">
-            {(
-              [
-                { id: 'inspector' as const, label: 'Edit' },
-                { id: 'ip' as const, label: 'IP / VLAN' },
-                { id: 'cables' as const, label: 'Cables' },
-                { id: 'poe' as const, label: 'PoE' },
-              ]
-            ).map((t) => (
+        {/* Mobile Drawer Sidebar */}
+        {mobileSidebarOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex">
+            <div className="w-72 max-w-[85vw] h-full shadow-2xl">
+              <OfficeSidebarTree
+                project={project}
+                savedProjects={savedProjects}
+                activeView={activeView}
+                selectedFloorId={selectedFloorId}
+                selectedDepartmentId={selectedDepartmentId}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                onSelectProject={(p) => {
+                  onSelectProject(normalizeOfficeProject(p));
+                  setMobileSidebarOpen(false);
+                }}
+                onNewFourFloorProject={() => {
+                  onSelectProject(createFourFloorStarterProject());
+                  setActiveView('overview');
+                  setMobileSidebarOpen(false);
+                }}
+                onNewBlankProject={() => {
+                  onSelectProject(createBlankBuildingProject());
+                  setActiveView('overview');
+                  setMobileSidebarOpen(false);
+                }}
+                onDuplicateProject={() => {
+                  const clone: VirtualOfficeProject = JSON.parse(JSON.stringify(project));
+                  clone.id = `office_copy_${Date.now().toString(36)}`;
+                  clone.name = `${project.name} (Copy)`;
+                  onSelectProject(clone);
+                  setMobileSidebarOpen(false);
+                }}
+                onDeleteProject={(proj) => {
+                  setMobileSidebarOpen(false);
+                  requestDelete({
+                    variant: 'delete',
+                    title: 'Delete Building Project?',
+                    message: `Are you sure you want to delete "${proj.name}"?`,
+                    itemName: proj.name,
+                    onConfirm: async () => {
+                      if (onDeleteProject) await onDeleteProject(proj.id);
+                    },
+                  });
+                }}
+                onRenameBuilding={(name) => commit({ ...project, name })}
+                onChangeInfraMode={(mode) => commit({ ...project, infrastructureMode: mode })}
+                onChangeCctvArch={(arch) => commit({ ...project, cctvArchitecture: arch })}
+                onSelectOverview={() => setActiveView('overview')}
+                onSelectServerRoom={() => setActiveView('server-room')}
+                onSelectTopology={() => setActiveView('topology')}
+                onSelectFloor={(flId) => { setSelectedFloorId(flId); setActiveView('floor-view'); }}
+                onSelectDepartment={(flId, deptId) => { setSelectedFloorId(flId); setSelectedDepartmentId(deptId); setActiveView('department'); }}
+                onAddFloor={(name) => { const res = addFloorToBuilding(project, name); commit(res.project); setSelectedFloorId(res.floor.id); setActiveView('floor-view'); }}
+                onRenameFloor={(flId, name) => commit({ ...project, floors: floors.map((f) => (f.id === flId ? { ...f, name } : f)) })}
+                onReorderFloor={(flId, dir) => commit(reorderFloorInBuilding(project, flId, dir))}
+                onDuplicateFloor={(flId) => { const res = duplicateFloorInBuilding(project, flId); if (res.floor) { commit(res.project); setSelectedFloorId(res.floor.id); } }}
+                onRequestDeleteFloor={(floor) => {
+                  requestDelete({
+                    variant: 'delete',
+                    title: 'Delete Floor?',
+                    message: `Delete "${floor.name}" and its departments?`,
+                    itemName: floor.name,
+                    onConfirm: () => { commit(removeFloorFromBuilding(project, floor.id)); setActiveView('overview'); },
+                  });
+                }}
+                onAddDepartment={(flId, opts) => { const res = addDepartmentToFloor(project, flId, opts); if (res.department) { commit(res.project); setSelectedFloorId(flId); setSelectedDepartmentId(res.department.id); setActiveView('department'); } }}
+                onRenameDepartment={(_flId, deptId, name) => updateDepartmentSettings(deptId, { name })}
+                onDuplicateDepartment={(flId, deptId) => { const res = duplicateDepartmentInBuilding(project, flId, deptId); if (res.department) { commit(res.project); setSelectedDepartmentId(res.department.id); } }}
+                onRequestDeleteDepartment={(floor, dept) => {
+                  requestDelete({
+                    variant: 'delete',
+                    title: 'Delete Department?',
+                    message: `Delete "${dept.name}" from ${floor.name}?`,
+                    itemName: dept.name,
+                    onConfirm: () => { commit(removeDepartmentFromBuilding(project, floor.id, dept.id)); setActiveView('floor-view'); },
+                  });
+                }}
+                onCloseMobile={() => setMobileSidebarOpen(false)}
+              />
+            </div>
+            <div className="flex-1 bg-black/50" onClick={() => setMobileSidebarOpen(false)} />
+          </div>
+        )}
+
+        {/* Center Workspace View */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          {activeView === 'overview' && (
+            <OfficeOverviewDashboard
+              project={project}
+              stats={stats}
+              issues={issues}
+              selectedFloorId={selectedFloorId}
+              selectedDepartmentId={selectedDepartmentId}
+              onOpenFloor={(flId) => {
+                setSelectedFloorId(flId);
+                setActiveView('floor-view');
+              }}
+              onOpenDepartment={(flId, deptId) => {
+                setSelectedFloorId(flId);
+                setSelectedDepartmentId(deptId);
+                setSelectedPlacementId(null);
+                setActiveView('department');
+              }}
+              onOpenServerRoom={() => setActiveView('server-room')}
+              onOpenTopology={() => setActiveView('topology')}
+              onAddFloor={() => {
+                const res = addFloorToBuilding(project, `Floor ${floors.length}`);
+                commit(res.project);
+                setSelectedFloorId(res.floor.id);
+                setActiveView('floor-view');
+              }}
+              onJumpToIssue={jumpToIssue}
+            />
+          )}
+
+          {activeView === 'floor-view' && activeFloor && (
+            <OfficeFloorPlanView
+              project={project}
+              floor={activeFloor}
+              issues={issues}
+              onOpenDepartment={(deptId) => {
+                setSelectedDepartmentId(deptId);
+                setSelectedPlacementId(null);
+                setActiveView('department');
+              }}
+              onAddDepartment={(opts) => {
+                const res = addDepartmentToFloor(project, activeFloor.id, opts);
+                if (res.department) {
+                  commit(res.project);
+                  flash('ok', `Added "${res.department.name}".`);
+                }
+              }}
+              onDuplicateDepartment={(deptId) => {
+                const res = duplicateDepartmentInBuilding(project, activeFloor.id, deptId);
+                if (res.department) commit(res.project);
+              }}
+              onRequestDeleteDepartment={(dept) => {
+                requestDelete({
+                  variant: 'delete',
+                  title: 'Delete Department?',
+                  message: `Are you sure you want to delete "${dept.name}"? All devices inside will be removed.`,
+                  itemName: dept.name,
+                  onConfirm: () => commit(removeDepartmentFromBuilding(project, activeFloor.id, dept.id)),
+                });
+              }}
+              onAddFloorDevice={(kind, type) => {
+                const res = addBuildingDevice(project, {
+                  kind,
+                  deviceType: type,
+                  scope: 'floor',
+                  floorId: activeFloor.id,
+                  x: 420,
+                  y: 320,
+                });
+                commit(res.project);
+                setSelectedPlacementId(res.placement.id);
+                setInspectorTab('props');
+                flash('ok', `Added ${res.placement.label} to ${activeFloor.name} IDF.`);
+              }}
+              onSelectPlacement={(id) => {
+                setSelectedPlacementId(id);
+                setInspectorTab('props');
+              }}
+              onOpenTopology={() => setActiveView('topology')}
+              onJumpToIssue={jumpToIssue}
+            />
+          )}
+
+          {(activeView === 'department' || activeView === 'server-room') && (
+            <OfficeDepartmentCanvas
+              project={project}
+              mode={activeView === 'server-room' ? 'server-room' : 'department'}
+              department={activeView === 'department' ? activeDept : undefined}
+              rooms={scopedCanvasRooms}
+              equipment={scopedCanvasEquipment}
+              selectedPlacementId={selectedPlacementId}
+              selectedRoomId={selectedRoomId}
+              onSelectPlacement={(id) => {
+                setSelectedPlacementId(id);
+                if (id) setInspectorTab('props');
+              }}
+              onSelectRoom={(id) => {
+                setSelectedRoomId(id);
+                if (id) setInspectorTab('props');
+              }}
+              onMovePlacement={(id, x, y) => {
+                commit(
+                  {
+                    ...project,
+                    equipment: project.equipment.map((e) => (e.id === id ? { ...e, x, y } : e)),
+                  },
+                  false
+                );
+              }}
+              onMoveRoom={(id, x, y) => updateRoom(id, (r) => ({ ...r, x, y }))}
+              onAddDevice={(kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number) => {
+                const res = addBuildingDevice(project, {
+                  kind,
+                  deviceType: type,
+                  scope: activeView === 'server-room' ? 'server-room' : 'department',
+                  floorId: activeFloor?.id,
+                  departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                  x,
+                  y,
+                });
+                commit(res.project);
+                setSelectedPlacementId(res.placement.id);
+                setInspectorTab('props');
+              }}
+              onAddRoom={(name) => {
+                const newRoom: OfficeRoom = {
+                  id: `rm_${Date.now().toString(36)}`,
+                  name,
+                  roomType: activeView === 'server-room' ? 'server-room' : 'custom',
+                  floorId: activeFloor?.id,
+                  departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                  x: 80 + scopedCanvasRooms.length * 30,
+                  y: 80 + scopedCanvasRooms.length * 25,
+                  width: 240,
+                  height: 160,
+                  color: activeView === 'server-room' ? '#ef4444' : activeDept?.color || '#0ea5e9',
+                  openings: [{ id: `op_${Date.now()}`, kind: 'door', wall: 'bottom', offsetRatio: 0.5, widthPx: 40 }],
+                };
+                if (activeView === 'server-room' && project.serverRoom) {
+                  commit({
+                    ...project,
+                    serverRoom: {
+                      ...project.serverRoom,
+                      rooms: [...project.serverRoom.rooms, newRoom],
+                    },
+                  });
+                } else if (activeDept) {
+                  commit({
+                    ...project,
+                    floors: floors.map((fl) => ({
+                      ...fl,
+                      departments: fl.departments.map((d) =>
+                        d.id === activeDept.id ? { ...d, rooms: [...d.rooms, newRoom] } : d
+                      ),
+                    })),
+                  });
+                }
+              }}
+              onConnectDevices={(kind, srcRefId, dstRefId) => {
+                const res =
+                  kind === 'network'
+                    ? connectNetworkDevicesInOffice(project, srcRefId, dstRefId, 'straight-through')
+                    : connectCctvDevicesInOffice(project, srcRefId, dstRefId, 'ethernet-poe');
+                if (res.ok) commit(res.project);
+                return { ok: res.ok, reason: res.reason };
+              }}
+              onRotatePlacement={(id) => {
+                commit({
+                  ...project,
+                  equipment: project.equipment.map((e) =>
+                    e.id === id
+                      ? {
+                          ...e,
+                          rotationDeg: ((e.rotationDeg || 0) + 45) % 360,
+                          cameraAngleDeg:
+                            typeof e.cameraAngleDeg === 'number'
+                              ? (e.cameraAngleDeg + 30) % 360
+                              : e.cameraAngleDeg,
+                        }
+                      : e
+                  ),
+                });
+              }}
+            />
+          )}
+
+          {activeView === 'topology' && (
+            <OfficeTopologyView
+              project={project}
+              selectedFloorId={selectedFloorId}
+              selectedDepartmentId={selectedDepartmentId}
+              onConnectNetwork={(src, dst, cable: CableType) => {
+                const res = connectNetworkDevicesInOffice(project, src, dst, cable);
+                if (res.ok) commit(res.project);
+                return { ok: res.ok, reason: res.reason };
+              }}
+              onConnectCctv={(src, dst, cable: CctvCableType) => {
+                const res = connectCctvDevicesInOffice(project, src, dst, cable);
+                if (res.ok) commit(res.project);
+                return { ok: res.ok, reason: res.reason };
+              }}
+              onRequestDeleteConnection={(system, connId, label) => {
+                requestDelete({
+                  variant: 'delete',
+                  title: 'Remove Cable Link?',
+                  message: `Disconnect ${system.toUpperCase()} link "${label}"?`,
+                  itemName: label,
+                  confirmLabel: 'Disconnect',
+                  onConfirm: () => {
+                    if (system === 'network') {
+                      commit({
+                        ...project,
+                        networkTopology: {
+                          ...project.networkTopology,
+                          connections: project.networkTopology.connections.filter((c) => c.id !== connId),
+                        },
+                      });
+                    } else {
+                      commit({
+                        ...project,
+                        cctvTopology: {
+                          ...project.cctvTopology,
+                          connections: project.cctvTopology.connections.filter((c) => c.id !== connId),
+                        },
+                      });
+                    }
+                  },
+                });
+              }}
+            />
+          )}
+        </main>
+
+        {/* Right-Hand Properties & Diagnostics Inspector */}
+        <aside className="hidden xl:flex flex-col w-72 shrink-0 bg-[var(--nl-bg-surface)] border-l border-[var(--nl-border)] overflow-hidden">
+          <div className="grid grid-cols-4 border-b border-[var(--nl-border)] shrink-0">
+            {[
+              { id: 'props', label: 'Props' },
+              { id: 'validation', label: `Issues (${issues.length})` },
+              { id: 'cables', label: 'Cables' },
+              { id: 'poe', label: 'PoE' },
+            ].map((t) => (
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setPanelTab(t.id)}
-                className={`py-2.5 border-b-2 transition-colors ${
-                  panelTab === t.id
-                    ? 'border-sky-500 text-sky-500 bg-sky-500/5'
+                onClick={() => setInspectorTab(t.id as typeof inspectorTab)}
+                className={`py-2 text-[10px] font-bold uppercase tracking-wider border-b-2 transition-colors ${
+                  inspectorTab === t.id
+                    ? 'border-sky-500 text-sky-400 bg-sky-500/5'
                     : 'border-transparent text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]'
                 }`}
               >
@@ -504,200 +1005,477 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             ))}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-            {panelTab === 'inspector' && (
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+            {inspectorTab === 'props' && (
               <>
-                {/* Add Room */}
-                <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] space-y-2">
-                  <div className="font-semibold text-[var(--nl-text-primary)]">Add Office Room</div>
-                  <div className="flex gap-2">
-                    <select
-                      value={newRoomType}
-                      onChange={(e) => setNewRoomType(e.target.value as OfficeRoomType)}
-                      className="flex-1 px-2 py-1.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]"
-                    >
-                      {OFFICE_ROOM_PRESETS.map((p) => (
-                        <option key={p.type} value={p.type}>{p.label}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={addRoom}
-                      className="px-2.5 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Add
-                    </button>
-                  </div>
-                </div>
-
-                {/* Edit Selected Equipment */}
-                {selectedEq && (
-                  <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-sky-500/40 space-y-2.5">
-                    <div className="font-bold text-sky-500">Equipment: {selectedEq.label}</div>
-                    <label className="block space-y-1">
-                      <span className="text-[var(--nl-text-muted)]">Label</span>
-                      <input
-                        value={selectedEq.label}
-                        onChange={(e) => updateEquipment({ label: e.target.value })}
-                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]"
-                      />
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">X Position</span>
-                        <input type="number" value={selectedEq.x} onChange={(e) => updateEquipment({ x: Number(e.target.value) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">Y Position</span>
-                        <input type="number" value={selectedEq.y} onChange={(e) => updateEquipment({ y: Number(e.target.value) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
+                {selectedPlacement ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--nl-text-primary)]">Device Properties</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          requestDelete({
+                            variant: 'delete',
+                            title: 'Remove Equipment?',
+                            message: `Remove "${selectedPlacement.label}" and all of its attached cables?`,
+                            itemName: selectedPlacement.label,
+                            onConfirm: () => {
+                              commit(removeBuildingDevice(project, selectedPlacement.id));
+                              setSelectedPlacementId(null);
+                            },
+                          });
+                        }}
+                        className="p-1 rounded hover:bg-red-500/15 text-red-400"
+                        title="Remove device"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    {typeof selectedEq.cameraAngleDeg === 'number' && (
-                      <div className="space-y-2 pt-2 border-t border-[var(--nl-border)]">
-                        <div className="font-semibold text-emerald-500">Camera Coverage Cone</div>
-                        <label className="block">
-                          Direction: {selectedEq.cameraAngleDeg}°
-                          <input type="range" min={0} max={359} value={selectedEq.cameraAngleDeg} onChange={(e) => updateEquipment({ cameraAngleDeg: Number(e.target.value) })} className="w-full" />
+
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-1">Label / Hostname</label>
+                      <input
+                        value={selectedPlacement.label}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          commit({
+                            ...project,
+                            equipment: project.equipment.map((eq) =>
+                              eq.id === selectedPlacement.id ? { ...eq, label: val } : eq
+                            ),
+                            networkTopology: selectedNetDevice
+                              ? {
+                                  ...project.networkTopology,
+                                  devices: project.networkTopology.devices.map((d) =>
+                                    d.id === selectedNetDevice.id ? { ...d, name: val } : d
+                                  ),
+                                }
+                              : project.networkTopology,
+                            cctvTopology: selectedCctvDevice
+                              ? {
+                                  ...project.cctvTopology,
+                                  devices: project.cctvTopology.devices.map((d) =>
+                                    d.id === selectedCctvDevice.id ? { ...d, name: val } : d
+                                  ),
+                                }
+                              : project.cctvTopology,
+                          }, false);
+                        }}
+                        className="w-full px-2 py-1.5 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs"
+                      />
+                    </div>
+
+                    {selectedNetDevice && (
+                      <div className="space-y-2.5 pt-2 border-t border-[var(--nl-border)]/70">
+                        <label className="flex items-center justify-between text-[11px]">
+                          <span>Power State</span>
+                          <input
+                            type="checkbox"
+                            checked={selectedNetDevice.powerOn}
+                            onChange={(e) =>
+                              commit({
+                                ...project,
+                                networkTopology: {
+                                  ...project.networkTopology,
+                                  devices: project.networkTopology.devices.map((d) =>
+                                    d.id === selectedNetDevice.id ? { ...d, powerOn: e.target.checked } : d
+                                  ),
+                                },
+                              })
+                            }
+                          />
                         </label>
-                        <label className="block">
-                          FOV Angle: {selectedEq.fovDeg || 80}°
-                          <input type="range" min={30} max={135} value={selectedEq.fovDeg || 80} onChange={(e) => updateEquipment({ fovDeg: Number(e.target.value) })} className="w-full" />
+                        {selectedNetDevice.interfaces[0] && (
+                          <>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">
+                                IPv4 Address ({selectedNetDevice.interfaces[0].name})
+                              </label>
+                              <input
+                                value={selectedNetDevice.interfaces[0].ipAddress || ''}
+                                onChange={(e) => {
+                                  const ip = e.target.value;
+                                  commit({
+                                    ...project,
+                                    networkTopology: {
+                                      ...project.networkTopology,
+                                      devices: project.networkTopology.devices.map((d) =>
+                                        d.id === selectedNetDevice.id
+                                          ? {
+                                              ...d,
+                                              interfaces: d.interfaces.map((iface, idx) =>
+                                                idx === 0 ? { ...iface, ipAddress: ip } : iface
+                                              ),
+                                            }
+                                          : d
+                                      ),
+                                    },
+                                  }, false);
+                                }}
+                                placeholder="192.168.20.10"
+                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Subnet Mask</label>
+                              <input
+                                value={selectedNetDevice.interfaces[0].subnetMask || '255.255.255.0'}
+                                onChange={(e) => {
+                                  const mask = e.target.value;
+                                  commit({
+                                    ...project,
+                                    networkTopology: {
+                                      ...project.networkTopology,
+                                      devices: project.networkTopology.devices.map((d) =>
+                                        d.id === selectedNetDevice.id
+                                          ? {
+                                              ...d,
+                                              interfaces: d.interfaces.map((iface, idx) =>
+                                                idx === 0 ? { ...iface, subnetMask: mask } : iface
+                                              ),
+                                            }
+                                          : d
+                                      ),
+                                    },
+                                  }, false);
+                                }}
+                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                              />
+                            </div>
+                          </>
+                        )}
+                        <div>
+                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Default Gateway</label>
+                          <input
+                            value={selectedNetDevice.defaultGateway || ''}
+                            onChange={(e) => {
+                              const gw = e.target.value;
+                              commit({
+                                ...project,
+                                networkTopology: {
+                                  ...project.networkTopology,
+                                  devices: project.networkTopology.devices.map((d) =>
+                                    d.id === selectedNetDevice.id ? { ...d, defaultGateway: gw } : d
+                                  ),
+                                },
+                              }, false);
+                            }}
+                            placeholder="192.168.20.1"
+                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">VLAN ID</label>
+                          <input
+                            type="number"
+                            value={selectedPlacement.vlanId ?? ''}
+                            onChange={(e) => {
+                              const v = Number(e.target.value) || undefined;
+                              commit({
+                                ...project,
+                                equipment: project.equipment.map((eq) =>
+                                  eq.id === selectedPlacement.id ? { ...eq, vlanId: v } : eq
+                                ),
+                              }, false);
+                            }}
+                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedCctvDevice && (
+                      <div className="space-y-2.5 pt-2 border-t border-[var(--nl-border)]/70">
+                        <div className="px-2 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-400">
+                          SIMULATED CCTV Hardware Config
+                        </div>
+                        <label className="flex items-center justify-between text-[11px]">
+                          <span>Power State</span>
+                          <input
+                            type="checkbox"
+                            checked={selectedCctvDevice.powerOn}
+                            onChange={(e) =>
+                              commit({
+                                ...project,
+                                cctvTopology: {
+                                  ...project.cctvTopology,
+                                  devices: project.cctvTopology.devices.map((d) =>
+                                    d.id === selectedCctvDevice.id ? { ...d, powerOn: e.target.checked } : d
+                                  ),
+                                },
+                              })
+                            }
+                          />
                         </label>
-                        <label className="block">
-                          Range: {selectedEq.rangeMeters || 10}m
-                          <input type="range" min={4} max={35} value={selectedEq.rangeMeters || 10} onChange={(e) => updateEquipment({ rangeMeters: Number(e.target.value) })} className="w-full" />
-                        </label>
+                        {selectedCctvDevice.cameraConfig && (
+                          <>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Camera IP</label>
+                              <input
+                                value={selectedCctvDevice.cameraConfig.ipAddress || ''}
+                                onChange={(e) => {
+                                  const ip = e.target.value;
+                                  commit({
+                                    ...project,
+                                    cctvTopology: {
+                                      ...project.cctvTopology,
+                                      devices: project.cctvTopology.devices.map((d) =>
+                                        d.id === selectedCctvDevice.id && d.cameraConfig
+                                          ? { ...d, cameraConfig: { ...d.cameraConfig, ipAddress: ip } }
+                                          : d
+                                      ),
+                                    },
+                                  }, false);
+                                }}
+                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
+                                Aim Angle: {selectedPlacement.cameraAngleDeg ?? 0}°
+                              </label>
+                              <input
+                                type="range"
+                                min={0}
+                                max={360}
+                                value={selectedPlacement.cameraAngleDeg ?? 0}
+                                onChange={(e) =>
+                                  commit({
+                                    ...project,
+                                    equipment: project.equipment.map((eq) =>
+                                      eq.id === selectedPlacement.id
+                                        ? { ...eq, cameraAngleDeg: Number(e.target.value) }
+                                        : eq
+                                    ),
+                                  }, false)
+                                }
+                                className="w-full"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
+                                FOV: {selectedPlacement.fovDeg ?? 82}°
+                              </label>
+                              <input
+                                type="range"
+                                min={30}
+                                max={140}
+                                value={selectedPlacement.fovDeg ?? 82}
+                                onChange={(e) =>
+                                  commit({
+                                    ...project,
+                                    equipment: project.equipment.map((eq) =>
+                                      eq.id === selectedPlacement.id
+                                        ? { ...eq, fovDeg: Number(e.target.value) }
+                                        : eq
+                                    ),
+                                  }, false)
+                                }
+                                className="w-full"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
+                                Range: {selectedPlacement.rangeMeters ?? 12}m
+                              </label>
+                              <input
+                                type="range"
+                                min={4}
+                                max={40}
+                                value={selectedPlacement.rangeMeters ?? 12}
+                                onChange={(e) =>
+                                  commit({
+                                    ...project,
+                                    equipment: project.equipment.map((eq) =>
+                                      eq.id === selectedPlacement.id
+                                        ? { ...eq, rangeMeters: Number(e.target.value) }
+                                        : eq
+                                    ),
+                                  }, false)
+                                }
+                                className="w-full"
+                              />
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
-                )}
-
-                {/* Edit Selected Room */}
-                {selectedRoom && !selectedEq && (
-                  <div className="p-3 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[var(--nl-text-primary)]">Room Properties</span>
-                      <button type="button" onClick={removeRoom} className="text-red-500 hover:underline inline-flex items-center gap-1">
-                        <Trash2 className="w-3.5 h-3.5" /> Remove
-                      </button>
+                ) : selectedRoom ? (
+                  <div className="space-y-2.5">
+                    <div className="font-bold text-[var(--nl-text-primary)]">Room Properties</div>
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Room Name</label>
+                      <input
+                        value={selectedRoom.name}
+                        onChange={(e) => updateRoom(selectedRoom.id, (r) => ({ ...r, name: e.target.value }))}
+                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs"
+                      />
                     </div>
-                    <label className="block space-y-1">
-                      <span className="text-[var(--nl-text-muted)]">Room Name</span>
-                      <input value={selectedRoom.name} onChange={(e) => updateRoom({ name: e.target.value })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)]" />
-                    </label>
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">X</span>
-                        <input type="number" value={selectedRoom.x} onChange={(e) => updateRoom({ x: Number(e.target.value) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">Y</span>
-                        <input type="number" value={selectedRoom.y} onChange={(e) => updateRoom({ y: Number(e.target.value) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">Width (px)</span>
-                        <input type="number" min={70} value={selectedRoom.width} onChange={(e) => updateRoom({ width: Math.max(70, Number(e.target.value)) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-[var(--nl-text-muted)]">Height (px)</span>
-                        <input type="number" min={60} value={selectedRoom.height} onChange={(e) => updateRoom({ height: Math.max(60, Number(e.target.value)) })} className="w-full px-2 py-1 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] font-mono" />
-                      </label>
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Width (px)</label>
+                        <input
+                          type="number"
+                          value={selectedRoom.width}
+                          onChange={(e) => updateRoom(selectedRoom.id, (r) => ({ ...r, width: Math.max(80, Number(e.target.value) || 200) }))}
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Height (px)</label>
+                        <input
+                          type="number"
+                          value={selectedRoom.height}
+                          onChange={(e) => updateRoom(selectedRoom.id, (r) => ({ ...r, height: Math.max(60, Number(e.target.value) || 140) }))}
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                        />
+                      </div>
                     </div>
-                    <div className="flex gap-2 pt-1">
-                      <button type="button" onClick={() => addOpening('door')} className="flex-1 py-1 rounded border border-amber-500/40 text-amber-500 hover:bg-amber-500/10">+ Door</button>
-                      <button type="button" onClick={() => addOpening('window')} className="flex-1 py-1 rounded border border-sky-500/40 text-sky-500 hover:bg-sky-500/10">+ Window</button>
+                  </div>
+                ) : activeView === 'department' && activeDept ? (
+                  <div className="space-y-2.5">
+                    <div className="font-bold text-[var(--nl-text-primary)]">Department LAN Config</div>
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Department VLAN ID</label>
+                      <input
+                        type="number"
+                        value={activeDept.vlanId}
+                        onChange={(e) => {
+                          const v = Math.max(1, Math.min(4094, Number(e.target.value) || 10));
+                          updateDepartmentSettings(activeDept.id, { vlanId: v });
+                        }}
+                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                      />
                     </div>
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Subnet (CIDR)</label>
+                      <input
+                        value={activeDept.subnet}
+                        onChange={(e) => updateDepartmentSettings(activeDept.id, { subnet: e.target.value })}
+                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Default Gateway</label>
+                      <input
+                        value={activeDept.gateway}
+                        onChange={(e) => updateDepartmentSettings(activeDept.id, { gateway: e.target.value })}
+                        className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                      />
+                    </div>
+                    <p className="text-[10px] text-[var(--nl-text-muted)] leading-relaxed pt-1">
+                      Select any device or room on the canvas to edit its IP, VLAN, power state, or camera FOV.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-[var(--nl-text-muted)] leading-relaxed">
+                    Select a device, room, or department workspace to inspect and edit its real simulator parameters.
                   </div>
                 )}
 
-                <div className="text-[11px] text-[var(--nl-text-muted)]">
-                  Tip: Click any room or equipment circle on the floor plan to adjust coordinates, size, doors/windows, or camera FOV cones.
+                {/* Deep-link Simulators */}
+                <div className="pt-3 border-t border-[var(--nl-border)] space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--nl-text-muted)]">
+                    Launch Integrated Simulators
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenNetworkSimulator}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[11px] font-medium flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-1.5"><Network className="w-3.5 h-3.5 text-sky-400" /> Network Simulator</span>
+                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenCctvLab}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-1.5"><Camera className="w-3.5 h-3.5 text-teal-400" /> CCTV Simulator Lab</span>
+                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenControlRoom}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-teal-400" /> CCTV Control Room</span>
+                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                  </button>
                 </div>
               </>
             )}
 
-            {panelTab === 'ip' && (
-              <div className="space-y-3">
-                <div className="font-bold text-[var(--nl-text-primary)]">VLAN Segmentation Plan</div>
-                {project.vlanPlan.map((v) => (
-                  <div key={v.id} className="p-2.5 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] flex justify-between items-center">
-                    <div>
-                      <div className="font-semibold text-sky-500 font-mono">VLAN {v.id} · {v.name}</div>
-                      <div className="text-[11px] font-mono text-[var(--nl-text-muted)]">{v.subnet} · GW {v.gateway}</div>
+            {inspectorTab === 'validation' && (
+              <div className="space-y-2">
+                {issues.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px]">
+                    All checks passed. Zero conflicts or disconnected links.
+                  </div>
+                ) : (
+                  issues.map((issue) => (
+                    <button
+                      key={issue.id}
+                      type="button"
+                      onClick={() => jumpToIssue(issue)}
+                      className="w-full text-left p-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] hover:border-sky-500 space-y-0.5"
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-[11px]">
+                        {issue.severity === 'critical' ? (
+                          <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">{issue.title}</span>
+                      </div>
+                      <div className="text-[10px] text-[var(--nl-text-secondary)]">{issue.message}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+
+            {inspectorTab === 'cables' && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] text-[var(--nl-text-muted)]">
+                  {cableRows.length} runs • Est. {cableRows.reduce((s, r) => s + r.estimatedLengthMeters, 0)}m total
+                </div>
+                {cableRows.slice(0, 40).map((row) => (
+                  <div key={row.cableId} className="p-2 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-[10px]">
+                    <div className="flex justify-between font-mono font-bold">
+                      <span className="text-sky-400">{row.cableId}</span>
+                      <span>{row.estimatedLengthMeters}m</span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] uppercase text-[10px]">{v.purpose}</span>
+                    <div className="truncate text-[var(--nl-text-primary)]">{row.sourceName} → {row.destinationName}</div>
+                    <div className="text-[var(--nl-text-muted)]">{row.cableType} • {row.status}</div>
                   </div>
                 ))}
-                <div className="font-bold text-[var(--nl-text-primary)] pt-2">Assigned Device IPs</div>
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  {project.networkTopology.devices.map((d) => (
-                    <div key={d.id} className="flex justify-between p-2 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                      <span>{d.name}</span>
-                      <span className="text-sky-500">{d.interfaces[0]?.ipAddress || 'DHCP/Unset'}</span>
-                    </div>
-                  ))}
-                  {project.cctvTopology.devices
-                    .filter((d) => d.cameraConfig || d.recorderConfig)
-                    .map((d) => (
-                      <div key={d.id} className="flex justify-between p-2 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                        <span>{d.name}</span>
-                        <span className="text-emerald-500">{d.cameraConfig?.ipAddress || d.recorderConfig?.ipAddress || '-'}</span>
-                      </div>
-                    ))}
-                </div>
               </div>
             )}
 
-            {panelTab === 'cables' && (
+            {inspectorTab === 'poe' && (
               <div className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="font-bold text-[var(--nl-text-primary)]">Cable Schedule ({cableSchedule.length})</span>
-                  <span className="font-mono text-sky-500">{totalCableMeters}m Total</span>
+                <div className="text-[10px] text-[var(--nl-text-muted)]">
+                  {poeSummary.totalOnline}/{poeSummary.totalCameras} cameras online • {poeSummary.totalRecording} recording
                 </div>
-                <div className="space-y-1.5">
-                  {cableSchedule.map((row) => (
-                    <div key={row.cableId} className="p-2.5 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] space-y-0.5">
-                      <div className="flex justify-between font-mono font-semibold">
-                        <span className={row.system === 'CCTV' ? 'text-emerald-500' : 'text-sky-500'}>{row.cableId}</span>
-                        <span>~{row.estimatedLengthMeters}m · {row.cableType}</span>
-                      </div>
-                      <div className="text-[11px] text-[var(--nl-text-muted)]">
-                        {row.sourceName}:{row.sourcePort} → {row.destinationName}:{row.destinationPort}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {panelTab === 'poe' && (
-              <div className="space-y-3">
-                <div className="font-bold text-[var(--nl-text-primary)]">PoE Power Budget Analysis</div>
                 {poeSummary.switches.map((sw) => (
-                  <div
-                    key={sw.switchId}
-                    className={`p-3 rounded-lg border space-y-2 ${
-                      sw.overloaded ? 'bg-red-500/10 border-red-500/40' : 'bg-[var(--nl-bg-app)] border-[var(--nl-border)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>{sw.switchName}</span>
-                      <span className={sw.overloaded ? 'text-red-500' : 'text-emerald-500'}>
-                        {sw.usedWatts}W / {sw.budgetWatts}W
+                  <div key={sw.switchId} className="p-2.5 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] space-y-1">
+                    <div className="flex justify-between font-semibold text-[11px]">
+                      <span className="truncate">{sw.switchName}</span>
+                      <span className={sw.overloaded ? 'text-red-400' : 'text-emerald-400'}>
+                        {sw.overloaded ? 'OVER' : 'OK'}
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-[var(--nl-bg-surface)] overflow-hidden">
+                    <div className="font-mono text-[10px] text-[var(--nl-text-secondary)]">
+                      {sw.usedWatts}W / {sw.budgetWatts}W ({sw.headroomPct}% free)
+                    </div>
+                    <div className="h-1.5 rounded bg-[var(--nl-bg-surface-2)] overflow-hidden">
                       <div
-                        className={`h-full ${sw.overloaded ? 'bg-red-500' : 'bg-emerald-500'}`}
+                        className={`h-full ${sw.overloaded ? 'bg-red-500' : 'bg-teal-500'}`}
                         style={{ width: `${Math.min(100, Math.round((sw.usedWatts / Math.max(1, sw.budgetWatts)) * 100))}%` }}
                       />
-                    </div>
-                    <div className="text-[11px] flex items-center gap-1.5">
-                      {sw.overloaded ? (
-                        <><AlertTriangle className="w-3.5 h-3.5 text-red-500" /> <span className="text-red-500">Overloaded! Upgrade PoE switch or add local 12V adapters.</span></>
-                      ) : (
-                        <><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> <span className="text-[var(--nl-text-muted)]">{sw.headroomPct}% headroom remaining ({sw.availableWatts}W free).</span></>
-                      )}
                     </div>
                   </div>
                 ))}
@@ -707,77 +1485,26 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
         </aside>
       </div>
 
-      {/* Printable PDF Report Overlay (uses window.print(), zero window.open blockers) */}
-      {reportOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-white text-slate-900 rounded-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-5 shadow-2xl">
-            <div className="flex items-start justify-between border-b pb-4">
-              <div>
-                <h2 className="text-xl font-bold">{project.name} — Infrastructure Report</h2>
-                <p className="text-xs text-slate-500">
-                  Generated by PrasaTek NetLab Virtual IT Office Builder · {new Date().toLocaleString()}
-                </p>
-              </div>
-              <div className="flex gap-2 print:hidden">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-sky-600 text-white text-xs font-semibold"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Print / Save PDF
-                </button>
-                <button type="button" onClick={() => setReportOpen(false)} className="p-1.5 rounded border border-slate-300">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      {/* Printable PDF Report Overlay */}
+      <OfficeReportModal
+        open={reportOpen}
+        project={project}
+        stats={stats}
+        issues={issues}
+        defaultFloorId={selectedFloorId}
+        defaultDepartmentId={selectedDepartmentId}
+        onClose={() => setReportOpen(false)}
+      />
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded border"><strong>Rooms:</strong> {project.rooms.length}</div>
-              <div className="p-3 rounded border"><strong>Network Devs:</strong> {project.networkTopology.devices.length}</div>
-              <div className="p-3 rounded border"><strong>CCTV Cameras:</strong> {poeSummary.totalCameras}</div>
-              <div className="p-3 rounded border"><strong>Est. Cable:</strong> {totalCableMeters} m</div>
-            </div>
-
-            <section className="space-y-2">
-              <h3 className="text-sm font-bold border-b pb-1">1. VLAN &amp; IP Allocation Plan</h3>
-              <table className="w-full text-xs border-collapse border">
-                <thead className="bg-slate-100"><tr><th className="border p-1.5 text-left">VLAN</th><th className="border p-1.5 text-left">Name</th><th className="border p-1.5 text-left">Subnet</th><th className="border p-1.5 text-left">Gateway</th></tr></thead>
-                <tbody>
-                  {project.vlanPlan.map((v) => (
-                    <tr key={v.id}><td className="border p-1.5 font-mono">{v.id}</td><td className="border p-1.5">{v.name}</td><td className="border p-1.5 font-mono">{v.subnet}</td><td className="border p-1.5 font-mono">{v.gateway}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-sm font-bold border-b pb-1">2. Cable Schedule</h3>
-              <table className="w-full text-xs border-collapse border">
-                <thead className="bg-slate-100"><tr><th className="border p-1.5 text-left">ID</th><th className="border p-1.5 text-left">Source</th><th className="border p-1.5 text-left">Destination</th><th className="border p-1.5 text-left">Type</th><th className="border p-1.5 text-left">Length</th></tr></thead>
-                <tbody>
-                  {cableSchedule.map((r) => (
-                    <tr key={r.cableId}><td className="border p-1.5 font-mono">{r.cableId}</td><td className="border p-1.5">{r.sourceName}:{r.sourcePort}</td><td className="border p-1.5">{r.destinationName}:{r.destinationPort}</td><td className="border p-1.5">{r.cableType}</td><td className="border p-1.5 font-mono">{r.estimatedLengthMeters}m</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-sm font-bold border-b pb-1">3. PoE Power Calculations</h3>
-              {poeSummary.switches.map((sw) => (
-                <div key={sw.switchId} className="text-xs border p-2 rounded">
-                  <strong>{sw.switchName}:</strong> {sw.usedWatts}W / {sw.budgetWatts}W ({sw.overloaded ? 'OVERLOADED' : `${sw.headroomPct}% headroom`})
-                </div>
-              ))}
-            </section>
-
-            <div className="text-[11px] text-slate-500 pt-2 border-t">
-              {lang === 'si' ? 'PrasaTek System Solutions · netlab.prasatek.lk' : 'PrasaTek System Solutions · Integrated Network & CCTV Report · netlab.prasatek.lk'}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Reusable Delete Confirmation Modal */}
+      <AdminConfirmModal
+        config={confirmConfig}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmConfig(null);
+        }}
+        onConfirm={executeConfirm}
+      />
     </div>
   );
 };

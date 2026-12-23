@@ -1,0 +1,726 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Cable,
+  Camera,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Move,
+  Plus,
+  RotateCw,
+  Server,
+  Square,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type {
+  OfficeDepartment,
+  OfficeEquipmentKind,
+  OfficeEquipmentPlacement,
+  OfficeInfraDeviceType,
+  OfficeRoom,
+  VirtualOfficeProject,
+} from '../../../types/itWorld';
+import type { CctvDeviceType } from '../../../types/cctv';
+import type { DeviceType } from '../../../types/network';
+import {
+  BUILDING_CCTV_PALETTE,
+  BUILDING_INFRA_PALETTE,
+  BUILDING_NETWORK_PALETTE,
+  detectCameraCoverageIssues,
+} from '../../../engine/officeBuildingEngine';
+import { buildCameraFovPath } from '../../../engine/officeEngine';
+import { evaluateConnectionStatus } from '../../../engine/simulationEngine';
+import { evaluateCctvSystem } from '../../../engine/cctvEngine';
+
+interface OfficeDepartmentCanvasProps {
+  project: VirtualOfficeProject;
+  mode: 'department' | 'server-room';
+  department?: OfficeDepartment;
+  rooms: OfficeRoom[];
+  equipment: OfficeEquipmentPlacement[];
+  selectedPlacementId: string | null;
+  selectedRoomId: string | null;
+  onSelectPlacement: (id: string | null) => void;
+  onSelectRoom: (id: string | null) => void;
+  onMovePlacement: (id: string, x: number, y: number) => void;
+  onMoveRoom: (id: string, x: number, y: number) => void;
+  onAddDevice: (kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number) => void;
+  onAddRoom: (name: string) => void;
+  onConnectDevices: (kind: 'network' | 'cctv', srcRefId: string, dstRefId: string) => { ok: boolean; reason?: string };
+  onRotatePlacement: (id: string) => void;
+}
+
+const NODE_COLORS: Record<OfficeEquipmentKind, { fill: string; stroke: string; badge: string }> = {
+  network: { fill: '#0ea5e9', stroke: '#38bdf8', badge: 'NET' },
+  cctv: { fill: '#14b8a6', stroke: '#2dd4bf', badge: 'CCTV' },
+  infra: { fill: '#f59e0b', stroke: '#fbbf24', badge: 'INF' },
+};
+
+function getShortLabel(type: string): string {
+  const map: Record<string, string> = {
+    pc: 'PC',
+    laptop: 'LAP',
+    'network-printer': 'PRT',
+    printer: 'PRT',
+    'ip-phone': 'IP',
+    'switch-l2': 'SW2',
+    'switch-l3': 'SW3',
+    router: 'RTR',
+    firewall: 'FW',
+    'access-point': 'AP',
+    server: 'SRV',
+    'ip-dome': 'DOM',
+    'ip-bullet': 'BUL',
+    'ptz-camera': 'PTZ',
+    'indoor-camera': 'IND',
+    'outdoor-camera': 'OUT',
+    'poe-switch': 'PoE',
+    nvr: 'NVR',
+    dvr: 'DVR',
+    'hdd-storage': 'HDD',
+    'cctv-monitor': 'MON',
+    'network-rack': 'RCK',
+    'patch-panel': 'PPL',
+    ups: 'UPS',
+    'network-outlet': 'OUT',
+    'storage-array': 'NAS',
+  };
+  return map[type] || type.slice(0, 3).toUpperCase();
+}
+
+export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
+  project,
+  mode,
+  department,
+  rooms,
+  equipment,
+  selectedPlacementId,
+  selectedRoomId,
+  onSelectPlacement,
+  onSelectRoom,
+  onMovePlacement,
+  onMoveRoom,
+  onAddDevice,
+  onAddRoom,
+  onConnectDevices,
+  onRotatePlacement,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [paletteTab, setPaletteTab] = useState<'network' | 'cctv' | 'infra' | 'room'>('network');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [showFov, setShowFov] = useState(true);
+  const [showLinks, setShowLinks] = useState(true);
+  const [cableMode, setCableMode] = useState<'off' | 'network' | 'cctv'>('off');
+  const [cableSourceId, setCableSourceId] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ tone: 'error' | 'ok' | 'info'; text: string } | null>(null);
+  const [newRoomName, setNewRoomName] = useState('');
+
+  const dragRef = useRef<{
+    type: 'device' | 'room' | 'pan';
+    id?: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  const ppm = project.pixelsPerMeter || 20;
+
+  const coverage = useMemo(
+    () => detectCameraCoverageIssues(rooms, equipment, ppm),
+    [rooms, equipment, ppm]
+  );
+
+  const cctvDiag = useMemo(
+    () => (project.cctvTopology.devices.length > 0 ? evaluateCctvSystem(project.cctvTopology) : null),
+    [project.cctvTopology]
+  );
+
+  const eqByRef = useMemo(() => {
+    const m = new Map<string, OfficeEquipmentPlacement>();
+    equipment.forEach((e) => {
+      if (e.deviceRefId) m.set(e.deviceRefId, e);
+    });
+    return m;
+  }, [equipment]);
+
+  const toSvgCoords = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    const scaleX = 900 / rect.width;
+    const scaleY = 500 / rect.height;
+    return {
+      x: (clientX - rect.left) * scaleX / zoom - pan.x,
+      y: (clientY - rect.top) * scaleY / zoom - pan.y,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (d.type === 'pan') {
+      const dx = (e.clientX - d.startX) / zoom;
+      const dy = (e.clientY - d.startY) / zoom;
+      setPan({ x: d.origX + dx, y: d.origY + dy });
+      return;
+    }
+    const cur = toSvgCoords(e.clientX, e.clientY);
+    const nx = Math.max(20, Math.min(860, Math.round(d.origX + (cur.x - d.startX))));
+    const ny = Math.max(20, Math.min(460, Math.round(d.origY + (cur.y - d.startY))));
+    if (d.type === 'device' && d.id) {
+      onMovePlacement(d.id, nx, ny);
+    } else if (d.type === 'room' && d.id) {
+      onMoveRoom(d.id, nx, ny);
+    }
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const handleDeviceClick = (eq: OfficeEquipmentPlacement, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (cableMode !== 'off') {
+      if (eq.kind !== cableMode || !eq.deviceRefId) {
+        setBanner({ tone: 'error', text: `Cable mode is ${cableMode.toUpperCase()}. Select a ${cableMode.toUpperCase()} device.` });
+        return;
+      }
+      if (!cableSourceId) {
+        setCableSourceId(eq.deviceRefId);
+        setBanner({ tone: 'info', text: `Source selected: ${eq.label}. Now click the destination ${cableMode.toUpperCase()} device.` });
+      } else if (cableSourceId === eq.deviceRefId) {
+        setCableSourceId(null);
+        setBanner(null);
+      } else {
+        const res = onConnectDevices(cableMode, cableSourceId, eq.deviceRefId);
+        if (res.ok) {
+          setBanner({ tone: 'ok', text: `Connected successfully via validated ${cableMode.toUpperCase()} link.` });
+        } else {
+          setBanner({ tone: 'error', text: res.reason || 'Connection validation failed.' });
+        }
+        setCableSourceId(null);
+      }
+      return;
+    }
+    onSelectPlacement(eq.id);
+    onSelectRoom(null);
+  };
+
+  // Visible intra-scope links
+  const netLinks = useMemo(
+    () =>
+      project.networkTopology.connections
+        .map((c) => {
+          const s = eqByRef.get(c.sourceDeviceId);
+          const t = eqByRef.get(c.targetDeviceId);
+          if (!s || !t) return null;
+          const status = evaluateConnectionStatus(c, project.networkTopology.devices);
+          return { id: c.id, s, t, isUp: status.isUp, cableType: c.cableType };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [eqByRef, project.networkTopology.connections, project.networkTopology.devices]
+  );
+
+  const cctvLinks = useMemo(
+    () =>
+      project.cctvTopology.connections
+        .map((c) => {
+          const s = eqByRef.get(c.sourceDeviceId);
+          const t = eqByRef.get(c.targetDeviceId);
+          if (!s || !t) return null;
+          const isUp = Boolean(cctvDiag?.connectionStates[c.id]?.up);
+          return { id: c.id, s, t, isUp, cableType: c.cableType };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [cctvDiag, eqByRef, project.cctvTopology.connections]
+  );
+
+  // Count devices that have external uplinks (to floor dist / server room)
+  const externalLinkCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of project.networkTopology.connections) {
+      const sIn = eqByRef.has(c.sourceDeviceId);
+      const tIn = eqByRef.has(c.targetDeviceId);
+      if (sIn && !tIn) counts[c.sourceDeviceId] = (counts[c.sourceDeviceId] || 0) + 1;
+      if (tIn && !sIn) counts[c.targetDeviceId] = (counts[c.targetDeviceId] || 0) + 1;
+    }
+    for (const c of project.cctvTopology.connections) {
+      const sIn = eqByRef.has(c.sourceDeviceId);
+      const tIn = eqByRef.has(c.targetDeviceId);
+      if (sIn && !tIn) counts[c.sourceDeviceId] = (counts[c.sourceDeviceId] || 0) + 1;
+      if (tIn && !sIn) counts[c.targetDeviceId] = (counts[c.targetDeviceId] || 0) + 1;
+    }
+    return counts;
+  }, [eqByRef, project.cctvTopology.connections, project.networkTopology.connections]);
+
+  const handleQuickAdd = (kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType) => {
+    const baseRoom = rooms[0];
+    const x = (baseRoom ? baseRoom.x + 80 : 180) + (equipment.length % 6) * 65;
+    const y = (baseRoom ? baseRoom.y + 80 : 150) + Math.floor((equipment.length % 18) / 6) * 65;
+    onAddDevice(kind, type, Math.min(820, x), Math.min(430, y));
+    setBanner({ tone: 'ok', text: `Placed ${type} inside ${mode === 'server-room' ? 'Central Server Room' : department?.name || 'Department'}.` });
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--nl-bg-app)] overflow-hidden">
+      {/* Workspace Header & Toolbar */}
+      <div className="px-3 py-2 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {mode === 'server-room' ? (
+            <Server className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <span
+              className="w-3 h-3 rounded-full shrink-0"
+              style={{ backgroundColor: department?.color || '#0ea5e9' }}
+            />
+          )}
+          <div className="min-w-0">
+            <h2 className="text-xs sm:text-sm font-bold text-[var(--nl-text-primary)] truncate">
+              {mode === 'server-room' ? project.serverRoom?.name || 'Central Server Room' : department?.name}
+            </h2>
+            <div className="text-[10px] font-mono text-[var(--nl-text-muted)] truncate">
+              {mode === 'server-room'
+                ? `${project.infrastructureMode || 'centralized'} Core • ${project.cctvArchitecture || 'centralized'} CCTV`
+                : `VLAN ${department?.vlanId} • ${department?.subnet} • GW ${department?.gateway}`}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              const next = cableMode === 'network' ? 'off' : 'network';
+              setCableMode(next);
+              setCableSourceId(null);
+              setBanner(next === 'network' ? { tone: 'info', text: 'Network Cable Mode: click source then destination network device.' } : null);
+            }}
+            className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 border ${
+              cableMode === 'network'
+                ? 'bg-sky-600 text-white border-sky-500'
+                : 'bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] border-[var(--nl-border)] hover:border-sky-500'
+            }`}
+          >
+            <Cable className="w-3 h-3" /> Link Net
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = cableMode === 'cctv' ? 'off' : 'cctv';
+              setCableMode(next);
+              setCableSourceId(null);
+              setBanner(next === 'cctv' ? { tone: 'info', text: 'CCTV Cable Mode: click camera/PoE/NVR source then destination.' } : null);
+            }}
+            className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 border ${
+              cableMode === 'cctv'
+                ? 'bg-teal-600 text-white border-teal-500'
+                : 'bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] border-[var(--nl-border)] hover:border-teal-500'
+            }`}
+          >
+            <Camera className="w-3 h-3" /> Link CCTV
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowFov((v) => !v)}
+            title="Toggle Camera FOV cones"
+            className="px-2 py-1 rounded text-[11px] border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-teal-500 flex items-center gap-1"
+          >
+            {showFov ? <Eye className="w-3 h-3 text-teal-400" /> : <EyeOff className="w-3 h-3" />} FOV
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowLinks((v) => !v)}
+            title="Toggle Link Lines"
+            className="px-2 py-1 rounded text-[11px] border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500"
+          >
+            Links
+          </button>
+          {selectedPlacementId && (
+            <button
+              type="button"
+              onClick={() => onRotatePlacement(selectedPlacementId)}
+              title="Rotate selected device / camera"
+              className="p-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[var(--nl-text-secondary)]"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <div className="flex items-center border border-[var(--nl-border)] rounded bg-[var(--nl-bg-app)] overflow-hidden">
+            <button type="button" onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))} className="p-1 hover:bg-[var(--nl-bg-surface-2)] text-[var(--nl-text-secondary)]" title="Zoom out">
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <span className="px-1.5 text-[10px] font-mono text-[var(--nl-text-muted)]">{Math.round(zoom * 100)}%</span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))} className="p-1 hover:bg-[var(--nl-bg-surface-2)] text-[var(--nl-text-secondary)]" title="Zoom in">
+              <ZoomIn className="w-3 h-3" />
+            </button>
+            <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} className="p-1 hover:bg-[var(--nl-bg-surface-2)] text-[var(--nl-text-secondary)]" title="Reset view">
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Device & Room Palette */}
+      <div className="px-3 py-1.5 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)]/60 flex items-center gap-2 overflow-x-auto shrink-0">
+        <div className="flex items-center rounded-md border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 shrink-0">
+          {(['network', 'cctv', 'infra', 'room'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setPaletteTab(t)}
+              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                paletteTab === t ? 'bg-sky-600 text-white' : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-nowrap">
+          {paletteTab === 'network' &&
+            BUILDING_NETWORK_PALETTE.map((item) => (
+              <button
+                key={item.type}
+                type="button"
+                onClick={() => handleQuickAdd('network', item.type)}
+                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-sky-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
+              >
+                <Plus className="w-2.5 h-2.5 text-sky-400" /> {item.label}
+              </button>
+            ))}
+          {paletteTab === 'cctv' &&
+            BUILDING_CCTV_PALETTE.map((item) => (
+              <button
+                key={item.type}
+                type="button"
+                onClick={() => handleQuickAdd('cctv', item.type)}
+                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-teal-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
+              >
+                <Plus className="w-2.5 h-2.5 text-teal-400" /> {item.label}
+              </button>
+            ))}
+          {paletteTab === 'infra' &&
+            BUILDING_INFRA_PALETTE.map((item) => (
+              <button
+                key={item.type}
+                type="button"
+                onClick={() => handleQuickAdd('infra', item.type)}
+                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-amber-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
+              >
+                <Plus className="w-2.5 h-2.5 text-amber-400" /> {item.label}
+              </button>
+            ))}
+          {paletteTab === 'room' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newRoomName.trim()) return;
+                onAddRoom(newRoomName.trim());
+                setNewRoomName('');
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <Square className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <input
+                value={newRoomName}
+                onChange={(e) => setNewRoomName(e.target.value)}
+                placeholder="Room name (e.g. Manager Office)"
+                className="px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-[11px] text-[var(--nl-text-primary)] w-52"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold"
+              >
+                Add Room
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+
+      {/* Status / Error Banner */}
+      {banner && (
+        <div
+          className={`px-3 py-1.5 text-[11px] flex items-center justify-between gap-2 shrink-0 border-b ${
+            banner.tone === 'error'
+              ? 'bg-red-500/15 border-red-500/30 text-red-400'
+              : banner.tone === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+              : 'bg-sky-500/15 border-sky-500/30 text-sky-400'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} className="text-[10px] underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Interactive SVG Canvas */}
+      <div className="flex-1 relative overflow-hidden bg-[var(--nl-bg-canvas)]">
+        <svg
+          ref={svgRef}
+          viewBox="0 0 900 500"
+          className="w-full h-full select-none touch-none"
+          style={{ cursor: cableMode !== 'off' ? 'crosshair' : 'grab' }}
+          onPointerDown={(e) => {
+            if (e.target === svgRef.current) {
+              onSelectPlacement(null);
+              onSelectRoom(null);
+              dragRef.current = {
+                type: 'pan',
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: pan.x,
+                origY: pan.y,
+              };
+            }
+          }}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={handlePointerUp}
+        >
+          <defs>
+            <pattern id="dept-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+              <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(148,163,184,0.12)" strokeWidth="0.6" />
+            </pattern>
+          </defs>
+
+          <g transform={`scale(${zoom}) translate(${pan.x}, ${pan.y})`}>
+            <rect x="-400" y="-400" width="1800" height="1400" fill="url(#dept-grid)" />
+
+            {/* Rooms Layer */}
+            {rooms.map((rm) => {
+              const isSelected = rm.id === selectedRoomId;
+              const isUncovered = coverage.uncoveredRooms.some((u) => u.id === rm.id);
+              return (
+                <g
+                  key={rm.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const pt = toSvgCoords(e.clientX, e.clientY);
+                    dragRef.current = {
+                      type: 'room',
+                      id: rm.id,
+                      startX: pt.x,
+                      startY: pt.y,
+                      origX: rm.x,
+                      origY: rm.y,
+                    };
+                    onSelectRoom(rm.id);
+                    onSelectPlacement(null);
+                  }}
+                  style={{ cursor: 'move' }}
+                >
+                  <rect
+                    x={rm.x}
+                    y={rm.y}
+                    width={rm.width}
+                    height={rm.height}
+                    rx={6}
+                    fill={`${rm.color}18`}
+                    stroke={isSelected ? '#38bdf8' : rm.color}
+                    strokeWidth={isSelected ? 3 : 2}
+                    strokeDasharray={isUncovered && showFov ? '6 3' : undefined}
+                  />
+                  {/* Openings (Doors / Windows) */}
+                  {rm.openings.map((op) => {
+                    const isHoriz = op.wall === 'top' || op.wall === 'bottom';
+                    const ox =
+                      op.wall === 'left'
+                        ? rm.x
+                        : op.wall === 'right'
+                        ? rm.x + rm.width
+                        : rm.x + rm.width * op.offsetRatio;
+                    const oy =
+                      op.wall === 'top'
+                        ? rm.y
+                        : op.wall === 'bottom'
+                        ? rm.y + rm.height
+                        : rm.y + rm.height * op.offsetRatio;
+                    return (
+                      <rect
+                        key={op.id}
+                        x={isHoriz ? ox - op.widthPx / 2 : oy - 3}
+                        y={isHoriz ? oy - 3 : oy - op.widthPx / 2}
+                        width={isHoriz ? op.widthPx : 6}
+                        height={isHoriz ? 6 : op.widthPx}
+                        fill={op.kind === 'door' ? '#f59e0b' : '#38bdf8'}
+                        rx={2}
+                      />
+                    );
+                  })}
+                  <text
+                    x={rm.x + 10}
+                    y={rm.y + 18}
+                    fontSize="11"
+                    fontWeight="700"
+                    fill={rm.color}
+                  >
+                    {rm.name}
+                  </text>
+                  {isUncovered && showFov && (
+                    <text
+                      x={rm.x + rm.width - 8}
+                      y={rm.y + 16}
+                      fontSize="9"
+                      textAnchor="end"
+                      fill="#f59e0b"
+                    >
+                      Blind Spot
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Camera FOV Cones Layer */}
+            {showFov &&
+              equipment
+                .filter((e) => e.kind === 'cctv' && typeof e.cameraAngleDeg === 'number')
+                .map((cam) => {
+                  const radPx = (cam.rangeMeters || 10) * ppm;
+                  const d = buildCameraFovPath(cam.x, cam.y, cam.cameraAngleDeg || 0, cam.fovDeg || 82, radPx);
+                  return (
+                    <path
+                      key={`fov-${cam.id}`}
+                      d={d}
+                      fill="rgba(20,184,166,0.16)"
+                      stroke="rgba(45,212,191,0.55)"
+                      strokeWidth="1"
+                      pointerEvents="none"
+                    />
+                  );
+                })}
+
+            {/* Links Layer */}
+            {showLinks &&
+              netLinks.map((lk) => (
+                <line
+                  key={lk.id}
+                  x1={lk.s.x}
+                  y1={lk.s.y}
+                  x2={lk.t.x}
+                  y2={lk.t.y}
+                  stroke={lk.isUp ? '#38bdf8' : '#ef4444'}
+                  strokeWidth={lk.cableType === 'fiber' ? 3 : 2}
+                  strokeDasharray={lk.cableType === 'wireless' ? '4 4' : undefined}
+                  opacity={0.8}
+                  pointerEvents="none"
+                />
+              ))}
+            {showLinks &&
+              cctvLinks.map((lk) => (
+                <line
+                  key={lk.id}
+                  x1={lk.s.x}
+                  y1={lk.s.y}
+                  x2={lk.t.x}
+                  y2={lk.t.y}
+                  stroke={lk.isUp ? '#2dd4bf' : '#ef4444'}
+                  strokeWidth={2}
+                  strokeDasharray="5 3"
+                  opacity={0.85}
+                  pointerEvents="none"
+                />
+              ))}
+
+            {/* Equipment Nodes Layer */}
+            {equipment.map((eq) => {
+              const palette = NODE_COLORS[eq.kind];
+              const isSelected = eq.id === selectedPlacementId;
+              const isCableSrc = eq.deviceRefId && eq.deviceRefId === cableSourceId;
+              const extCount = eq.deviceRefId ? externalLinkCounts[eq.deviceRefId] || 0 : 0;
+              const camDiag = eq.kind === 'cctv' && eq.deviceRefId ? cctvDiag?.cameraDiagnostics[eq.deviceRefId] : undefined;
+              const isOfflineCam = camDiag && !camDiag.online;
+
+              return (
+                <g
+                  key={eq.id}
+                  transform={`translate(${eq.x}, ${eq.y})`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (cableMode !== 'off') return;
+                    const pt = toSvgCoords(e.clientX, e.clientY);
+                    dragRef.current = {
+                      type: 'device',
+                      id: eq.id,
+                      startX: pt.x,
+                      startY: pt.y,
+                      origX: eq.x,
+                      origY: eq.y,
+                    };
+                  }}
+                  onClick={(e) => handleDeviceClick(eq, e)}
+                  style={{ cursor: cableMode !== 'off' ? 'crosshair' : 'pointer' }}
+                >
+                  {(isSelected || isCableSrc) && (
+                    <circle r={24} fill="none" stroke={isCableSrc ? '#f59e0b' : '#38bdf8'} strokeWidth={2.5} strokeDasharray="4 2" />
+                  )}
+                  <circle
+                    r={18}
+                    fill={isOfflineCam ? '#7f1d1d' : palette.fill}
+                    stroke={isOfflineCam ? '#ef4444' : palette.stroke}
+                    strokeWidth={2}
+                  />
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize="9"
+                    fontWeight="800"
+                    fill="#ffffff"
+                    pointerEvents="none"
+                  >
+                    {getShortLabel(String(eq.deviceType))}
+                  </text>
+                  {/* External uplink badge */}
+                  {extCount > 0 && (
+                    <g transform="translate(14, -14)">
+                      <circle r={7} fill="#6366f1" stroke="#0f172a" strokeWidth={1.5} />
+                      <text textAnchor="middle" dominantBaseline="central" fontSize="7" fontWeight="700" fill="#fff">
+                        ↑{extCount}
+                      </text>
+                    </g>
+                  )}
+                  <text
+                    y={29}
+                    textAnchor="middle"
+                    fontSize="9"
+                    fontWeight="600"
+                    fill="var(--nl-text-primary, #e2e8f0)"
+                    pointerEvents="none"
+                  >
+                    {eq.label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        </svg>
+
+        {/* Bottom Legend Overlay */}
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div className="px-2.5 py-1 rounded-lg bg-[var(--nl-bg-surface)]/90 border border-[var(--nl-border)] text-[10px] text-[var(--nl-text-secondary)] flex items-center gap-3 backdrop-blur-xs">
+            <span className="flex items-center gap-1"><Move className="w-3 h-3" /> Drag rooms/devices</span>
+            <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-sky-500" /> Network</span>
+            <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-teal-500" /> CCTV (SIM)</span>
+            <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500" /> Infra</span>
+            <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-indigo-500" /> ↑ Uplink</span>
+          </div>
+
+          {(coverage.overlappingPairs.length > 0 || coverage.uncoveredRooms.length > 0) && (
+            <div className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[10px] text-amber-300 flex items-center gap-1.5 backdrop-blur-xs">
+              <AlertTriangle className="w-3 h-3" />
+              {coverage.overlappingPairs.length} overlaps • {coverage.uncoveredRooms.length} blind spots
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

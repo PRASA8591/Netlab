@@ -30,10 +30,15 @@ import {
   mergeAcademyCatalog,
 } from './data/curriculum';
 import { validateLabTopology } from './engine/labValidator';
-import { createStarterOfficeProject } from './engine/officeEngine';
+import {
+  createFourFloorStarterProject,
+  normalizeOfficeProject,
+} from './engine/officeBuildingEngine';
 import { CCTV_TEMPLATES } from './models/cctvCatalog';
 import { STARTER_TEMPLATES } from './models/starterTopologies';
 import {
+  deleteCloudOfficeProject,
+  deleteGuestOfficeProject,
   loadCloudCareerProgress,
   loadCloudChallengeResults,
   loadCloudOfficeProjects,
@@ -231,11 +236,11 @@ export default function App() {
 
   // Virtual IT World state (integrated Office, Challenges, Career Mode)
   const [officeProjects, setOfficeProjects] = useState<VirtualOfficeProject[]>(() =>
-    loadGuestOfficeProjects()
+    loadGuestOfficeProjects().map(normalizeOfficeProject)
   );
   const [activeOfficeProject, setActiveOfficeProject] = useState<VirtualOfficeProject>(() => {
     const saved = loadGuestOfficeProjects();
-    return saved[0] || createStarterOfficeProject();
+    return saved[0] ? normalizeOfficeProject(saved[0]) : createFourFloorStarterProject();
   });
   const [challengeResults, setChallengeResults] = useState<
     Record<string, ChallengeCompletionRecord>
@@ -429,8 +434,9 @@ export default function App() {
         setLearningProgress(profile.learningProgress || createEmptyLearningProgress());
         setQuizAttempts(quizzes);
         setCertificates(certs);
-        setOfficeProjects(cOffice);
-        if (cOffice.length > 0) setActiveOfficeProject(cOffice[0]);
+        const normalizedOffice = cOffice.map(normalizeOfficeProject);
+        setOfficeProjects(normalizedOffice);
+        if (normalizedOffice.length > 0) setActiveOfficeProject(normalizedOffice[0]);
         setChallengeResults(cChallenges);
         setCareerProgress(cCareer);
         return claims;
@@ -463,9 +469,9 @@ export default function App() {
         setLearningProgress(loadGuestLearningProgress());
         setQuizAttempts(loadGuestQuizResults());
         setCertificates(loadGuestCertificates());
-        const gOff = loadGuestOfficeProjects();
+        const gOff = loadGuestOfficeProjects().map(normalizeOfficeProject);
         setOfficeProjects(gOff);
-        setActiveOfficeProject(gOff[0] || createStarterOfficeProject());
+        setActiveOfficeProject(gOff[0] || createFourFloorStarterProject());
         setChallengeResults(loadGuestChallengeResults());
         setCareerProgress(loadGuestCareerProgress());
         setAuthReady(true);
@@ -1115,14 +1121,29 @@ export default function App() {
   // ---------- Virtual IT World Handlers ----------
 
   const handleSaveOfficeProject = async (proj: VirtualOfficeProject) => {
+    const normalized = normalizeOfficeProject(proj);
     if (user) {
-      const saved = await saveCloudOfficeProject(user.uid, proj);
+      const saved = normalizeOfficeProject(await saveCloudOfficeProject(user.uid, normalized));
       setActiveOfficeProject(saved);
       setOfficeProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
     } else {
-      const saved = saveGuestOfficeProject(proj);
+      const saved = normalizeOfficeProject(saveGuestOfficeProject(normalized));
       setActiveOfficeProject(saved);
-      setOfficeProjects(loadGuestOfficeProjects());
+      setOfficeProjects(loadGuestOfficeProjects().map(normalizeOfficeProject));
+    }
+  };
+
+  const handleDeleteOfficeProject = async (projectId: string) => {
+    if (user) {
+      await deleteCloudOfficeProject(user.uid, projectId);
+      const remaining = officeProjects.filter((p) => p.id !== projectId);
+      setOfficeProjects(remaining);
+      setActiveOfficeProject(remaining[0] || createFourFloorStarterProject());
+    } else {
+      deleteGuestOfficeProject(projectId);
+      const remaining = loadGuestOfficeProjects().map(normalizeOfficeProject);
+      setOfficeProjects(remaining);
+      setActiveOfficeProject(remaining[0] || createFourFloorStarterProject());
     }
   };
 
@@ -1445,8 +1466,9 @@ export default function App() {
           project={activeOfficeProject}
           savedProjects={officeProjects}
           onSaveProject={handleSaveOfficeProject}
-          onSelectProject={(proj) => setActiveOfficeProject(proj)}
-          onNewProject={() => setActiveOfficeProject(createStarterOfficeProject())}
+          onDeleteProject={handleDeleteOfficeProject}
+          onSelectProject={(proj) => setActiveOfficeProject(normalizeOfficeProject(proj))}
+          onNewProject={() => setActiveOfficeProject(createFourFloorStarterProject())}
           onUpdateProject={(proj) => setActiveOfficeProject(proj)}
           onOpenNetworkSimulator={() => {
             const netProj = createNewProject(
