@@ -44,6 +44,7 @@ export function parseAppRoute(pathname: string): {
   if (clean === '/career') return { view: 'career', adminSection: 'overview' };
   if (clean === '/achievements') return { view: 'achievements', adminSection: 'overview' };
   if (clean === '/cctv-control') return { view: 'cctv-control', adminSection: 'overview' };
+  if (clean === '/guide') return { view: 'guide', adminSection: 'overview' };
   return { view: 'dashboard', adminSection: 'overview' };
 }
 

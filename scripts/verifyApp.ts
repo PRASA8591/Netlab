@@ -2517,9 +2517,14 @@ async function runMultiFloorOfficeBuilderTests() {
     createFourFloorStarterProject,
     duplicateDepartmentInBuilding,
     duplicateFloorInBuilding,
+    moveDepartmentBetweenFloors,
     normalizeOfficeProject,
+    OFFICE_DEVICE_LIBRARY,
+    runOfficePingTest,
     validateOfficeBuilding,
   } = await import('../src/engine/officeBuildingEngine');
+  const { OFFICE_GUIDE_PART_1 } = await import('../src/data/officeUserGuide');
+  const { OFFICE_GUIDE_PART_2 } = await import('../src/data/officeUserGuidePart2');
 
   // 1. Complete 4-floor starter corporate building verification
   const corp = createFourFloorStarterProject();
@@ -2644,6 +2649,95 @@ async function runMultiFloorOfficeBuilderTests() {
   assert.equal(invalidLink.ok, false);
   passedCount += 1;
   console.log('PASS: Duplication, duplicate-IP validation, and invalid cable rejection verified');
+
+  // 5. Move department across floors without losing rooms, equipment, or links
+  const equipCountBefore = reloaded.equipment.length;
+  const linkCountBefore = reloaded.networkTopology.connections.length;
+  const movedProj = moveDepartmentBetweenFloors(reloaded, fl1.floor.id, acc.department!.id, fl2.floor.id);
+  const srcAfterMove = movedProj.floors!.find((f) => f.id === fl1.floor.id)!;
+  const tgtAfterMove = movedProj.floors!.find((f) => f.id === fl2.floor.id)!;
+  assert.equal(srcAfterMove.departments.some((d) => d.id === acc.department!.id), false);
+  const movedAcc = tgtAfterMove.departments.find((d) => d.id === acc.department!.id);
+  assert.ok(movedAcc, 'Department should appear on target floor');
+  assert.equal(movedAcc!.floorId, fl2.floor.id);
+  assert.ok(movedAcc!.rooms.every((r) => r.floorId === fl2.floor.id));
+  assert.equal(movedProj.equipment.length, equipCountBefore);
+  assert.equal(movedProj.networkTopology.connections.length, linkCountBefore);
+  assert.ok(
+    movedProj.equipment
+      .filter((e) => e.scope === 'department' && e.departmentId === acc.department!.id)
+      .every((e) => e.floorId === fl2.floor.id)
+  );
+  passedCount += 1;
+  console.log('PASS: moveDepartmentBetweenFloors preserves rooms, equipment, and links');
+
+  // 6. Categorized device library covers all 8 required categories
+  const requiredCategories = [
+    'end-user',
+    'network',
+    'server',
+    'infra',
+    'cameras',
+    'recording',
+    'cctv-net',
+    'cctv-other',
+  ];
+  for (const cat of requiredCategories) {
+    assert.ok(
+      OFFICE_DEVICE_LIBRARY.some((item) => item.category === cat),
+      `OFFICE_DEVICE_LIBRARY missing category: ${cat}`
+    );
+  }
+  passedCount += 1;
+  console.log('PASS: OFFICE_DEVICE_LIBRARY covers all 8 Network & CCTV categories');
+
+  // 7. Real interactive simulation ping inside Office Builder
+  let pingLab = createBlankBuildingProject('Ping Test Office');
+  const pFloor = pingLab.floors![0];
+  const pDept = addDepartmentToFloor(pingLab, pFloor.id, { name: 'IT', code: 'IT', type: 'it', vlanId: 10 });
+  pingLab = pDept.project;
+  const pSw = addBuildingDevice(pingLab, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: pFloor.id, departmentId: pDept.department!.id, x: 200, y: 120, label: 'P-SW', vlanId: 10 });
+  pingLab = pSw.project;
+  const p1 = addBuildingDevice(pingLab, { kind: 'network', deviceType: 'pc', scope: 'department', floorId: pFloor.id, departmentId: pDept.department!.id, x: 80, y: 120, label: 'P-PC1', ipAddress: '192.168.10.10', vlanId: 10 });
+  pingLab = p1.project;
+  const p2 = addBuildingDevice(pingLab, { kind: 'network', deviceType: 'pc', scope: 'department', floorId: pFloor.id, departmentId: pDept.department!.id, x: 320, y: 120, label: 'P-PC2', ipAddress: '192.168.10.11', vlanId: 10 });
+  pingLab = p2.project;
+  pingLab = connectNetworkDevicesInOffice(pingLab, p1.placement.deviceRefId!, pSw.placement.deviceRefId!, 'straight-through').project;
+  pingLab = connectNetworkDevicesInOffice(pingLab, p2.placement.deviceRefId!, pSw.placement.deviceRefId!, 'straight-through').project;
+
+  const okPing = runOfficePingTest(pingLab, p1.placement.deviceRefId!, '192.168.10.11');
+  assert.equal(okPing.success, true, 'Connected PCs in same subnet should ping successfully');
+  const failPing = runOfficePingTest(pingLab, p1.placement.deviceRefId!, '192.168.99.250');
+  assert.equal(failPing.success, false, 'Unreachable target should fail ping');
+  passedCount += 1;
+  console.log('PASS: runOfficePingTest executes real simulatePing (reachable succeeds, unreachable fails)');
+
+  // 8. Bilingual 40-section How to Use Help Center & public /guide route
+  assert.equal(parseAppRoute('/guide').view, 'guide');
+  const allGuideSections = [...OFFICE_GUIDE_PART_1, ...OFFICE_GUIDE_PART_2];
+  assert.equal(allGuideSections.length, 40, `Expected 40 guide sections, got ${allGuideSections.length}`);
+  const seenGuideIds = new Set<string>();
+  allGuideSections.forEach((sec, idx) => {
+    assert.equal(sec.number, idx + 1, `Expected sequential section number ${idx + 1}, got ${sec.number}`);
+    assert.ok(!seenGuideIds.has(sec.id), `Duplicate guide section id: ${sec.id}`);
+    seenGuideIds.add(sec.id);
+    assert.ok(sec.title.en.trim().length > 2, `Missing EN title on section ${sec.number}`);
+    assert.ok(sec.title.si.trim().length > 2, `Missing SI title on section ${sec.number}`);
+    assert.ok(sec.whatItDoes.en.trim().length > 10, `Missing EN whatItDoes on section ${sec.number}`);
+    assert.ok(sec.whatItDoes.si.trim().length > 10, `Missing SI whatItDoes on section ${sec.number}`);
+    assert.ok(sec.whyUseful.en.trim().length > 10, `Missing EN whyUseful on section ${sec.number}`);
+    assert.ok(sec.whyUseful.si.trim().length > 10, `Missing SI whyUseful on section ${sec.number}`);
+    assert.ok(sec.whereToFind.en.trim().length > 4, `Missing EN whereToFind on section ${sec.number}`);
+    assert.ok(sec.whereToFind.si.trim().length > 4, `Missing SI whereToFind on section ${sec.number}`);
+    assert.ok(sec.steps.en.length >= 1 && sec.steps.en.every((s) => s.trim().length > 3), `Missing EN steps on section ${sec.number}`);
+    assert.ok(sec.steps.si.length >= 1 && sec.steps.si.every((s) => s.trim().length > 3), `Missing SI steps on section ${sec.number}`);
+    assert.ok(sec.example.en.trim().length > 5, `Missing EN example on section ${sec.number}`);
+    assert.ok(sec.example.si.trim().length > 5, `Missing SI example on section ${sec.number}`);
+    assert.ok(sec.tips.en.length >= 1 && sec.tips.en.every((t) => t.trim().length > 3), `Missing EN tips on section ${sec.number}`);
+    assert.ok(sec.tips.si.length >= 1 && sec.tips.si.every((t) => t.trim().length > 3), `Missing SI tips on section ${sec.number}`);
+  });
+  passedCount += 1;
+  console.log('PASS: 40-section bilingual EN/SI How to Use guide & /guide route verified');
 }
 
 runOtpAuthTests()

@@ -5,6 +5,7 @@ import {
   Camera,
   Eye,
   EyeOff,
+  Grid3x3,
   Maximize2,
   Move,
   Plus,
@@ -25,10 +26,9 @@ import type {
 import type { CctvDeviceType } from '../../../types/cctv';
 import type { DeviceType } from '../../../types/network';
 import {
-  BUILDING_CCTV_PALETTE,
-  BUILDING_INFRA_PALETTE,
-  BUILDING_NETWORK_PALETTE,
+  OFFICE_DEVICE_LIBRARY,
   detectCameraCoverageIssues,
+  type OfficeLibraryPaletteItem,
 } from '../../../engine/officeBuildingEngine';
 import { buildCameraFovPath } from '../../../engine/officeEngine';
 import { evaluateConnectionStatus } from '../../../engine/simulationEngine';
@@ -46,7 +46,8 @@ interface OfficeDepartmentCanvasProps {
   onSelectRoom: (id: string | null) => void;
   onMovePlacement: (id: string, x: number, y: number) => void;
   onMoveRoom: (id: string, x: number, y: number) => void;
-  onAddDevice: (kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number) => void;
+  onResizeRoom?: (id: string, width: number, height: number) => void;
+  onAddDevice: (kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number, label?: string) => void;
   onAddRoom: (name: string) => void;
   onConnectDevices: (kind: 'network' | 'cctv', srcRefId: string, dstRefId: string) => { ok: boolean; reason?: string };
   onRotatePlacement: (id: string) => void;
@@ -102,13 +103,15 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   onSelectRoom,
   onMovePlacement,
   onMoveRoom,
+  onResizeRoom,
   onAddDevice,
   onAddRoom,
   onConnectDevices,
   onRotatePlacement,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [paletteTab, setPaletteTab] = useState<'network' | 'cctv' | 'infra' | 'room'>('network');
+  const [paletteTab, setPaletteTab] = useState<OfficeLibraryPaletteItem['category'] | 'room'>('end-user');
+  const [snapToGrid, setSnapToGrid] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showFov, setShowFov] = useState(true);
@@ -119,13 +122,15 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   const [newRoomName, setNewRoomName] = useState('');
 
   const dragRef = useRef<{
-    type: 'device' | 'room' | 'pan';
+    type: 'device' | 'room' | 'resize-room' | 'pan';
     id?: string;
     startX: number;
     startY: number;
     origX: number;
     origY: number;
   } | null>(null);
+
+  const snap = (v: number) => (snapToGrid ? Math.round(v / 20) * 20 : Math.round(v));
 
   const ppm = project.pixelsPerMeter || 20;
 
@@ -169,8 +174,14 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
       return;
     }
     const cur = toSvgCoords(e.clientX, e.clientY);
-    const nx = Math.max(20, Math.min(860, Math.round(d.origX + (cur.x - d.startX))));
-    const ny = Math.max(20, Math.min(460, Math.round(d.origY + (cur.y - d.startY))));
+    if (d.type === 'resize-room' && d.id && onResizeRoom) {
+      const nw = Math.max(80, Math.min(760, snap(d.origX + (cur.x - d.startX))));
+      const nh = Math.max(60, Math.min(440, snap(d.origY + (cur.y - d.startY))));
+      onResizeRoom(d.id, nw, nh);
+      return;
+    }
+    const nx = Math.max(20, Math.min(860, snap(d.origX + (cur.x - d.startX))));
+    const ny = Math.max(20, Math.min(460, snap(d.origY + (cur.y - d.startY))));
     if (d.type === 'device' && d.id) {
       onMovePlacement(d.id, nx, ny);
     } else if (d.type === 'room' && d.id) {
@@ -257,12 +268,12 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
     return counts;
   }, [eqByRef, project.cctvTopology.connections, project.networkTopology.connections]);
 
-  const handleQuickAdd = (kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType) => {
+  const handleQuickAdd = (item: OfficeLibraryPaletteItem, customX?: number, customY?: number) => {
     const baseRoom = rooms[0];
-    const x = (baseRoom ? baseRoom.x + 80 : 180) + (equipment.length % 6) * 65;
-    const y = (baseRoom ? baseRoom.y + 80 : 150) + Math.floor((equipment.length % 18) / 6) * 65;
-    onAddDevice(kind, type, Math.min(820, x), Math.min(430, y));
-    setBanner({ tone: 'ok', text: `Placed ${type} inside ${mode === 'server-room' ? 'Central Server Room' : department?.name || 'Department'}.` });
+    const x = customX ?? (baseRoom ? baseRoom.x + 80 : 180) + (equipment.length % 6) * 65;
+    const y = customY ?? (baseRoom ? baseRoom.y + 80 : 150) + Math.floor((equipment.length % 18) / 6) * 65;
+    onAddDevice(item.kind, item.type, snap(Math.min(840, Math.max(30, x))), snap(Math.min(440, Math.max(30, y))), item.defaultLabel);
+    setBanner({ tone: 'ok', text: `Placed ${item.label} inside ${mode === 'server-room' ? 'Central Server Room' : department?.name || 'Department'}.` });
   };
 
   return (
@@ -333,6 +344,18 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setSnapToGrid((v) => !v)}
+            title="Toggle 20px Snap-to-Grid"
+            className={`px-2 py-1 rounded text-[11px] border flex items-center gap-1 ${
+              snapToGrid
+                ? 'bg-sky-500/15 border-sky-500/50 text-sky-400 font-semibold'
+                : 'border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)]'
+            }`}
+          >
+            <Grid3x3 className="w-3 h-3" /> Snap
+          </button>
+          <button
+            type="button"
             onClick={() => setShowLinks((v) => !v)}
             title="Toggle Link Lines"
             className="px-2 py-1 rounded text-[11px] border border-[var(--nl-border)] bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] hover:border-sky-500"
@@ -364,55 +387,58 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
         </div>
       </div>
 
-      {/* Interactive Device & Room Palette */}
+      {/* Categorized Drag-and-Drop Device & Room Library */}
       <div className="px-3 py-1.5 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)]/60 flex items-center gap-2 overflow-x-auto shrink-0">
         <div className="flex items-center rounded-md border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 shrink-0">
-          {(['network', 'cctv', 'infra', 'room'] as const).map((t) => (
+          {(
+            [
+              ['end-user', 'End User'],
+              ['network', 'Network'],
+              ['server', 'Servers'],
+              ['infra', 'Infra'],
+              ['cameras', 'Cameras'],
+              ['recording', 'Recording'],
+              ['cctv-net', 'CCTV Net'],
+              ['cctv-other', 'Other'],
+              ['room', 'Room'],
+            ] as Array<[typeof paletteTab, string]>
+          ).map(([id, label]) => (
             <button
-              key={t}
+              key={id}
               type="button"
-              onClick={() => setPaletteTab(t)}
-              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                paletteTab === t ? 'bg-sky-600 text-white' : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]'
+              onClick={() => setPaletteTab(id)}
+              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase whitespace-nowrap ${
+                paletteTab === id
+                  ? 'bg-sky-600 text-white'
+                  : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)]'
               }`}
             >
-              {t}
+              {label}
             </button>
           ))}
         </div>
 
         <div className="flex items-center gap-1.5 flex-nowrap">
-          {paletteTab === 'network' &&
-            BUILDING_NETWORK_PALETTE.map((item) => (
+          {paletteTab !== 'room' &&
+            OFFICE_DEVICE_LIBRARY.filter((it) => it.category === paletteTab).map((item) => (
               <button
-                key={item.type}
+                key={item.id}
                 type="button"
-                onClick={() => handleQuickAdd('network', item.type)}
-                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-sky-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/netlab-office-item', JSON.stringify(item));
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
+                onClick={() => handleQuickAdd(item)}
+                title={`Click or drag ${item.label} onto canvas`}
+                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-sky-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1 cursor-grab active:cursor-grabbing"
               >
-                <Plus className="w-2.5 h-2.5 text-sky-400" /> {item.label}
-              </button>
-            ))}
-          {paletteTab === 'cctv' &&
-            BUILDING_CCTV_PALETTE.map((item) => (
-              <button
-                key={item.type}
-                type="button"
-                onClick={() => handleQuickAdd('cctv', item.type)}
-                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-teal-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
-              >
-                <Plus className="w-2.5 h-2.5 text-teal-400" /> {item.label}
-              </button>
-            ))}
-          {paletteTab === 'infra' &&
-            BUILDING_INFRA_PALETTE.map((item) => (
-              <button
-                key={item.type}
-                type="button"
-                onClick={() => handleQuickAdd('infra', item.type)}
-                className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-amber-500 text-[10px] font-medium text-[var(--nl-text-primary)] whitespace-nowrap flex items-center gap-1"
-              >
-                <Plus className="w-2.5 h-2.5 text-amber-400" /> {item.label}
+                <Plus
+                  className={`w-2.5 h-2.5 ${
+                    item.kind === 'cctv' ? 'text-teal-400' : item.kind === 'infra' ? 'text-amber-400' : 'text-sky-400'
+                  }`}
+                />
+                {item.label}
               </button>
             ))}
           {paletteTab === 'room' && (
@@ -462,7 +488,25 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
       )}
 
       {/* Main Interactive SVG Canvas */}
-      <div className="flex-1 relative overflow-hidden bg-[var(--nl-bg-canvas)]">
+      <div
+        className="flex-1 relative overflow-hidden bg-[var(--nl-bg-canvas)]"
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const raw = e.dataTransfer.getData('application/netlab-office-item');
+          if (!raw) return;
+          try {
+            const item = JSON.parse(raw) as OfficeLibraryPaletteItem;
+            const pt = toSvgCoords(e.clientX, e.clientY);
+            handleQuickAdd(item, pt.x, pt.y);
+          } catch {
+            // ignore malformed drag payloads
+          }
+        }}
+      >
         <svg
           ref={svgRef}
           viewBox="0 0 900 500"
@@ -574,6 +618,31 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
                     >
                       Blind Spot
                     </text>
+                  )}
+                  {isSelected && onResizeRoom && (
+                    <rect
+                      x={rm.x + rm.width - 8}
+                      y={rm.y + rm.height - 8}
+                      width={12}
+                      height={12}
+                      rx={2}
+                      fill="#38bdf8"
+                      stroke="#0f172a"
+                      strokeWidth={1.5}
+                      style={{ cursor: 'nwse-resize' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const pt = toSvgCoords(e.clientX, e.clientY);
+                        dragRef.current = {
+                          type: 'resize-room',
+                          id: rm.id,
+                          startX: pt.x,
+                          startY: pt.y,
+                          origX: rm.width,
+                          origY: rm.height,
+                        };
+                      }}
+                    />
                   )}
                 </g>
               );

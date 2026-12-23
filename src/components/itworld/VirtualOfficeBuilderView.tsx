@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   Building2,
   Camera,
   ChevronRight,
@@ -47,6 +48,7 @@ import {
   duplicateDepartmentInBuilding,
   duplicateFloorInBuilding,
   findDepartmentById,
+  moveDepartmentBetweenFloors,
   normalizeOfficeProject,
   removeBuildingDevice,
   removeDepartmentFromBuilding,
@@ -75,11 +77,13 @@ interface VirtualOfficeBuilderViewProps {
   onOpenNetworkSimulator: () => void;
   onOpenCctvLab: () => void;
   onOpenControlRoom: () => void;
+  onOpenHowToUse?: () => void;
 }
 
 const MAX_HISTORY = 25;
 
 export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> = ({
+  lang = 'en',
   project: rawProject,
   savedProjects,
   onSaveProject,
@@ -89,6 +93,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   onOpenNetworkSimulator,
   onOpenCctvLab,
   onOpenControlRoom,
+  onOpenHowToUse,
 }) => {
   const project = useMemo(() => normalizeOfficeProject(rawProject), [rawProject]);
   const floors = project.floors || [];
@@ -462,6 +467,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           >
             <Download className="w-3.5 h-3.5" />
           </button>
+          {onOpenHowToUse && (
+            <button
+              type="button"
+              onClick={onOpenHowToUse}
+              className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:border-emerald-400 text-[11px] font-semibold text-emerald-400 flex items-center gap-1"
+              title={lang === 'si' ? 'භාවිතා කරන ආකාරය' : 'How to Use'}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{lang === 'si' ? 'භාවිතා කරන ආකාරය' : 'How to Use'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setReportOpen(true)}
@@ -858,7 +874,8 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 );
               }}
               onMoveRoom={(id, x, y) => updateRoom(id, (r) => ({ ...r, x, y }))}
-              onAddDevice={(kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number) => {
+              onResizeRoom={(id, width, height) => updateRoom(id, (r) => ({ ...r, width, height }))}
+              onAddDevice={(kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number, label?: string) => {
                 const res = addBuildingDevice(project, {
                   kind,
                   deviceType: type,
@@ -867,6 +884,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   departmentId: activeView === 'department' ? activeDept?.id : undefined,
                   x,
                   y,
+                  label,
                 });
                 commit(res.project);
                 setSelectedPlacementId(res.placement.id);
@@ -939,13 +957,13 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               project={project}
               selectedFloorId={selectedFloorId}
               selectedDepartmentId={selectedDepartmentId}
-              onConnectNetwork={(src, dst, cable: CableType) => {
-                const res = connectNetworkDevicesInOffice(project, src, dst, cable);
+              onConnectNetwork={(src, dst, cable: CableType, srcPortId?: string, dstPortId?: string) => {
+                const res = connectNetworkDevicesInOffice(project, src, dst, cable, srcPortId, dstPortId);
                 if (res.ok) commit(res.project);
                 return { ok: res.ok, reason: res.reason };
               }}
-              onConnectCctv={(src, dst, cable: CctvCableType) => {
-                const res = connectCctvDevicesInOffice(project, src, dst, cable);
+              onConnectCctv={(src, dst, cable: CctvCableType, srcPortId?: string, dstPortId?: string) => {
+                const res = connectCctvDevicesInOffice(project, src, dst, cable, srcPortId, dstPortId);
                 if (res.ok) commit(res.project);
                 return { ok: res.ok, reason: res.reason };
               }}
@@ -1182,6 +1200,21 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                             className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                           />
                         </div>
+                        {selectedNetDevice.interfaces[0]?.macAddress && (
+                          <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                            <span className="text-[var(--nl-text-muted)]">MAC (Sim)</span>
+                            <span className="font-mono text-[var(--nl-text-primary)]">{selectedNetDevice.interfaces[0].macAddress}</span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                          <span className="text-[var(--nl-text-muted)]">Interfaces</span>
+                          <span className="font-mono text-[var(--nl-text-primary)]">{selectedNetDevice.interfaces.length} port(s)</span>
+                        </div>
+                        {selectedNetDevice.type === 'server' && (
+                          <div className="px-2 py-1.5 rounded bg-sky-500/10 border border-sky-500/25 text-[10px] text-sky-300 leading-snug">
+                            Configure full server services (DNS, DHCP, Web, File, Mail) in the integrated Network Simulator.
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1299,12 +1332,93 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                             </div>
                           </>
                         )}
+                        {selectedCctvDevice.recorderConfig && (
+                          <div className="space-y-2 pt-2 border-t border-[var(--nl-border)]/70">
+                            <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                              <span className="text-[var(--nl-text-muted)]">Registered Cameras</span>
+                              <span className="font-mono text-[var(--nl-text-primary)]">
+                                {selectedCctvDevice.recorderConfig.registeredCameraIds.length} / {selectedCctvDevice.recorderConfig.channels}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
+                              <span className="text-[var(--nl-text-muted)]">HDD Capacity</span>
+                              <span className="font-mono text-[var(--nl-text-primary)]">
+                                {selectedCctvDevice.recorderConfig.builtInHddTb} TB
+                              </span>
+                            </div>
+                            <label className="flex items-center justify-between text-[11px]">
+                              <span>HDD Formatted (Sim)</span>
+                              <input
+                                type="checkbox"
+                                checked={selectedCctvDevice.recorderConfig.hddFormatted}
+                                onChange={(e) =>
+                                  commit({
+                                    ...project,
+                                    cctvTopology: {
+                                      ...project.cctvTopology,
+                                      devices: project.cctvTopology.devices.map((d) =>
+                                        d.id === selectedCctvDevice.id && d.recorderConfig
+                                          ? {
+                                              ...d,
+                                              recorderConfig: {
+                                                ...d.recorderConfig,
+                                                hddFormatted: e.target.checked,
+                                              },
+                                            }
+                                          : d
+                                      ),
+                                    },
+                                  })
+                                }
+                              />
+                            </label>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 ) : selectedRoom ? (
                   <div className="space-y-2.5">
-                    <div className="font-bold text-[var(--nl-text-primary)]">Room Properties</div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--nl-text-primary)]">Room Properties</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          requestDelete({
+                            variant: 'delete',
+                            title: 'Delete Room?',
+                            message: `Are you sure you want to delete room "${selectedRoom.name}"?`,
+                            itemName: selectedRoom.name,
+                            confirmLabel: 'Confirm Delete',
+                            onConfirm: () => {
+                              const targetId = selectedRoom.id;
+                              commit({
+                                ...project,
+                                serverRoom: project.serverRoom
+                                  ? {
+                                      ...project.serverRoom,
+                                      rooms: project.serverRoom.rooms.filter((r) => r.id !== targetId),
+                                    }
+                                  : undefined,
+                                floors: floors.map((fl) => ({
+                                  ...fl,
+                                  departments: fl.departments.map((d) => ({
+                                    ...d,
+                                    rooms: d.rooms.filter((r) => r.id !== targetId),
+                                  })),
+                                })),
+                              });
+                              setSelectedRoomId(null);
+                              flash('ok', `Deleted room "${selectedRoom.name}".`);
+                            },
+                          });
+                        }}
+                        className="p-1 rounded hover:bg-red-500/15 text-red-400"
+                        title="Delete room"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     <div>
                       <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Room Name</label>
                       <input
@@ -1331,6 +1445,59 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                           onChange={(e) => updateRoom(selectedRoom.id, (r) => ({ ...r, height: Math.max(60, Number(e.target.value) || 140) }))}
                           className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                         />
+                      </div>
+                    </div>
+                    <div className="pt-2 border-t border-[var(--nl-border)]/70 space-y-1.5">
+                      <div className="text-[10px] uppercase text-[var(--nl-text-muted)]">
+                        Wall Openings ({selectedRoom.openings.length})
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const walls: Array<'top' | 'bottom' | 'left' | 'right'> = ['bottom', 'top', 'left', 'right'];
+                            const wall = walls[selectedRoom.openings.length % walls.length];
+                            updateRoom(selectedRoom.id, (r) => ({
+                              ...r,
+                              openings: [
+                                ...r.openings,
+                                {
+                                  id: `op_${Date.now().toString(36)}`,
+                                  kind: 'door',
+                                  wall,
+                                  offsetRatio: 0.5,
+                                  widthPx: 38,
+                                },
+                              ],
+                            }));
+                          }}
+                          className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-amber-500 text-[10px] font-semibold"
+                        >
+                          + Add Door
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const walls: Array<'top' | 'bottom' | 'left' | 'right'> = ['top', 'right', 'left', 'bottom'];
+                            const wall = walls[selectedRoom.openings.length % walls.length];
+                            updateRoom(selectedRoom.id, (r) => ({
+                              ...r,
+                              openings: [
+                                ...r.openings,
+                                {
+                                  id: `op_${Date.now().toString(36)}`,
+                                  kind: 'window',
+                                  wall,
+                                  offsetRatio: 0.5,
+                                  widthPx: 46,
+                                },
+                              ],
+                            }));
+                          }}
+                          className="px-2 py-1 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[10px] font-semibold"
+                        >
+                          + Add Window
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1365,9 +1532,85 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                         className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
                       />
                     </div>
+                    {floors.length > 1 && activeFloor && (
+                      <div className="pt-2 border-t border-[var(--nl-border)]/70">
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-1">
+                          Move Department to Floor
+                        </label>
+                        <select
+                          value={activeFloor.id}
+                          onChange={(e) => {
+                            const targetFloorId = e.target.value;
+                            if (!targetFloorId || targetFloorId === activeFloor.id) return;
+                            const nextProj = moveDepartmentBetweenFloors(
+                              project,
+                              activeFloor.id,
+                              activeDept.id,
+                              targetFloorId
+                            );
+                            commit(nextProj);
+                            setSelectedFloorId(targetFloorId);
+                            const tgtName = floors.find((f) => f.id === targetFloorId)?.name || 'selected floor';
+                            flash('ok', `Moved "${activeDept.name}" to ${tgtName}.`);
+                          }}
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-[11px]"
+                        >
+                          {floors.map((fl) => (
+                            <option key={fl.id} value={fl.id}>
+                              {fl.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <p className="text-[10px] text-[var(--nl-text-muted)] leading-relaxed pt-1">
                       Select any device or room on the canvas to edit its IP, VLAN, power state, or camera FOV.
                     </p>
+                  </div>
+                ) : activeView === 'floor-view' && activeFloor ? (
+                  <div className="space-y-2.5">
+                    <div className="font-bold text-[var(--nl-text-primary)]">Floor Dimensions</div>
+                    <div className="text-[10px] text-[var(--nl-text-muted)]">{activeFloor.name}</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Width (m)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={200}
+                          value={activeFloor.widthMeters ?? 32}
+                          onChange={(e) => {
+                            const w = Math.max(5, Math.min(200, Number(e.target.value) || 32));
+                            commit({
+                              ...project,
+                              floors: floors.map((fl) =>
+                                fl.id === activeFloor.id ? { ...fl, widthMeters: w } : fl
+                              ),
+                            }, false);
+                          }}
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Depth (m)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={200}
+                          value={activeFloor.heightMeters ?? 20}
+                          onChange={(e) => {
+                            const h = Math.max(5, Math.min(200, Number(e.target.value) || 20));
+                            commit({
+                              ...project,
+                              floors: floors.map((fl) =>
+                                fl.id === activeFloor.id ? { ...fl, heightMeters: h } : fl
+                              ),
+                            }, false);
+                          }}
+                          className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="text-[11px] text-[var(--nl-text-muted)] leading-relaxed">

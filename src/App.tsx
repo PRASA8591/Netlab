@@ -19,6 +19,7 @@ import { ChallengeModeView } from './components/itworld/ChallengeModeView';
 import { ItToolsCenterView } from './components/itworld/ItToolsCenterView';
 import { TrafficMonitorView } from './components/itworld/TrafficMonitorView';
 import { VirtualOfficeBuilderView } from './components/itworld/VirtualOfficeBuilderView';
+import { OfficeHowToUseView } from './components/itworld/office/OfficeHowToUseView';
 import { VirtualWindowsPcView } from './components/itworld/VirtualWindowsPcView';
 import { NetworkToolsModal } from './components/modals/NetworkToolsModal';
 import { ShareProjectModal } from './components/modals/ShareProjectModal';
@@ -293,6 +294,7 @@ export default function App() {
         career: '/career',
         achievements: '/achievements',
         'cctv-control': '/cctv-control',
+        guide: '/guide',
       };
       pushUrlPath(pathMap[view]);
     },
@@ -1500,6 +1502,13 @@ export default function App() {
             navigateToView('cctv');
           }}
           onOpenControlRoom={() => navigateToView('cctv-control')}
+          onOpenHowToUse={() => navigateToView('guide')}
+        />
+      ) : currentView === 'guide' ? (
+        <OfficeHowToUseView
+          lang={lang}
+          onChangeLang={handleChangeLanguage}
+          onOpenOfficeBuilder={() => navigateToView('office')}
         />
       ) : currentView === 'virtual-pc' ? (
         <VirtualWindowsPcView

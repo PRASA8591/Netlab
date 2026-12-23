@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Activity,
+  BookOpen,
   Bot,
   Briefcase,
   Building2,
@@ -285,6 +286,19 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <Wrench className="w-3.5 h-3.5 shrink-0" />
           <span>{t.tools}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('guide')}
+          className={`py-1 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+            currentView === 'guide'
+              ? 'border-emerald-600 dark:border-emerald-400 text-emerald-700 dark:text-emerald-400 font-semibold'
+              : 'text-[var(--nl-text-muted)] hover:text-[var(--nl-text-primary)] border-transparent'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>{lang === 'si' ? 'භාවිතා කරන ආකාරය' : 'How to Use'}</span>
         </button>
 
         {isAdmin && (

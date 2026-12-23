@@ -1,6 +1,6 @@
 import { evaluateCctvSystem, validateCctvConnection } from './cctvEngine';
 import { isSameSubnet, isValidIPv4, isValidSubnetMask } from './ipUtils';
-import { evaluateConnectionStatus, validateCableConnection } from './simulationEngine';
+import { evaluateConnectionStatus, simulatePing, validateCableConnection } from './simulationEngine';
 import { createCctvDevice } from '../models/cctvCatalog';
 import { createDevice } from '../models/deviceFactory';
 import type { CctvCableType, CctvDevice, CctvDeviceType, CctvTopologyState } from '../types/cctv';
@@ -108,10 +108,90 @@ export const BUILDING_INFRA_PALETTE: Array<{
   short: string;
 }> = [
   { kind: 'infra', type: 'network-rack', label: 'Network Rack', short: 'RCK' },
+  { kind: 'infra', type: 'network-cabinet', label: 'Network Cabinet', short: 'CAB' },
   { kind: 'infra', type: 'patch-panel', label: 'Patch Panel', short: 'PPL' },
+  { kind: 'infra', type: 'fiber-termination-box', label: 'Fiber Term Box', short: 'FTB' },
   { kind: 'infra', type: 'ups', label: 'UPS Backup', short: 'UPS' },
-  { kind: 'infra', type: 'network-outlet', label: 'Wall Outlet', short: 'OUT' },
+  { kind: 'infra', type: 'network-outlet', label: 'Ethernet Outlet', short: 'ETH' },
+  { kind: 'infra', type: 'fiber-outlet', label: 'Fiber Outlet', short: 'FIB' },
   { kind: 'infra', type: 'storage-array', label: 'SAN/NAS Array', short: 'NAS' },
+  { kind: 'infra', type: 'control-workstation', label: 'Control Workstation', short: 'CTL' },
+];
+
+export interface OfficeLibraryPaletteItem {
+  id: string;
+  kind: OfficeEquipmentKind;
+  type: DeviceType | CctvDeviceType | OfficeInfraDeviceType;
+  label: string;
+  short: string;
+  category:
+    | 'end-user'
+    | 'network'
+    | 'server'
+    | 'infra'
+    | 'cameras'
+    | 'recording'
+    | 'cctv-net'
+    | 'cctv-other';
+  defaultLabel?: string;
+}
+
+export const OFFICE_DEVICE_LIBRARY: OfficeLibraryPaletteItem[] = [
+  // End-user devices
+  { id: 'eu-pc', kind: 'network', type: 'pc', label: 'Desktop PC', short: 'PC', category: 'end-user' },
+  { id: 'eu-lap', kind: 'network', type: 'laptop', label: 'Laptop', short: 'LAP', category: 'end-user' },
+  { id: 'eu-ws', kind: 'network', type: 'pc', label: 'Workstation', short: 'WS', category: 'end-user', defaultLabel: 'WS' },
+  { id: 'eu-prt', kind: 'network', type: 'network-printer', label: 'Network Printer', short: 'PRT', category: 'end-user' },
+  { id: 'eu-voip', kind: 'network', type: 'ip-phone', label: 'IP Phone', short: 'VOIP', category: 'end-user' },
+  // Network devices
+  { id: 'net-sw2', kind: 'network', type: 'switch-l2', label: 'Managed Switch (L2)', short: 'SW2', category: 'network' },
+  { id: 'net-swu', kind: 'network', type: 'switch-l2', label: 'Unmanaged Switch', short: 'SW', category: 'network', defaultLabel: 'UNM-SW' },
+  { id: 'net-sw3', kind: 'network', type: 'switch-l3', label: 'Layer 3 Core/Dist SW', short: 'SW3', category: 'network' },
+  { id: 'net-rtr', kind: 'network', type: 'router', label: 'Router', short: 'RTR', category: 'network' },
+  { id: 'net-wrtr', kind: 'network', type: 'wireless-router', label: 'Wireless Router', short: 'WRT', category: 'network' },
+  { id: 'net-fw', kind: 'network', type: 'firewall', label: 'Firewall', short: 'FW', category: 'network' },
+  { id: 'net-ap', kind: 'network', type: 'access-point', label: 'Wireless AP', short: 'AP', category: 'network' },
+  { id: 'net-brg', kind: 'network', type: 'bridge', label: 'Network Bridge', short: 'BRG', category: 'network' },
+  { id: 'net-mod', kind: 'network', type: 'modem', label: 'Broadband Modem', short: 'MOD', category: 'network' },
+  // Server equipment (real PT-SRV-E500 instances with role labels)
+  { id: 'srv-web', kind: 'network', type: 'server', label: 'Web Server (HTTP/S)', short: 'WEB', category: 'server', defaultLabel: 'WEB-SRV' },
+  { id: 'srv-file', kind: 'network', type: 'server', label: 'File Server (SMB/FTP)', short: 'FILE', category: 'server', defaultLabel: 'FILE-SRV' },
+  { id: 'srv-dhcp', kind: 'network', type: 'server', label: 'DHCP Server', short: 'DHCP', category: 'server', defaultLabel: 'DHCP-SRV' },
+  { id: 'srv-dns', kind: 'network', type: 'server', label: 'DNS Server', short: 'DNS', category: 'server', defaultLabel: 'DNS-SRV' },
+  { id: 'srv-db', kind: 'network', type: 'server', label: 'Database Server', short: 'DB', category: 'server', defaultLabel: 'DB-SRV' },
+  { id: 'srv-app', kind: 'network', type: 'server', label: 'Application Server', short: 'APP', category: 'server', defaultLabel: 'APP-SRV' },
+  { id: 'srv-dc', kind: 'network', type: 'server', label: 'Domain Controller', short: 'DC', category: 'server', defaultLabel: 'DC-SRV' },
+  { id: 'srv-sto', kind: 'network', type: 'server', label: 'Storage Server', short: 'STO', category: 'server', defaultLabel: 'STO-SRV' },
+  // Infrastructure
+  { id: 'inf-rck', kind: 'infra', type: 'network-rack', label: 'Network Rack', short: 'RCK', category: 'infra' },
+  { id: 'inf-cab', kind: 'infra', type: 'network-cabinet', label: 'Network Cabinet', short: 'CAB', category: 'infra' },
+  { id: 'inf-ppl', kind: 'infra', type: 'patch-panel', label: 'Patch Panel', short: 'PPL', category: 'infra' },
+  { id: 'inf-ftb', kind: 'infra', type: 'fiber-termination-box', label: 'Fiber Term Box', short: 'FTB', category: 'infra' },
+  { id: 'inf-ups', kind: 'infra', type: 'ups', label: 'UPS Backup', short: 'UPS', category: 'infra' },
+  { id: 'inf-eth', kind: 'infra', type: 'network-outlet', label: 'Ethernet Outlet', short: 'ETH', category: 'infra' },
+  { id: 'inf-fib', kind: 'infra', type: 'fiber-outlet', label: 'Fiber Outlet', short: 'FIB', category: 'infra' },
+  { id: 'inf-nas', kind: 'infra', type: 'storage-array', label: 'SAN/NAS Array', short: 'NAS', category: 'infra' },
+  // CCTV Cameras
+  { id: 'cam-dom', kind: 'cctv', type: 'ip-dome', label: 'IP Dome Camera', short: 'DOM', category: 'cameras' },
+  { id: 'cam-bul', kind: 'cctv', type: 'ip-bullet', label: 'IP Bullet Camera', short: 'BUL', category: 'cameras' },
+  { id: 'cam-tur', kind: 'cctv', type: 'ip-dome', label: 'Turret Camera', short: 'TUR', category: 'cameras', defaultLabel: 'TUR-CAM' },
+  { id: 'cam-ptz', kind: 'cctv', type: 'ptz-camera', label: 'PTZ Camera', short: 'PTZ', category: 'cameras' },
+  { id: 'cam-ind', kind: 'cctv', type: 'indoor-camera', label: 'Indoor Camera', short: 'IND', category: 'cameras' },
+  { id: 'cam-out', kind: 'cctv', type: 'outdoor-camera', label: 'Outdoor Camera', short: 'OUT', category: 'cameras' },
+  // CCTV Recording
+  { id: 'rec-nvr', kind: 'cctv', type: 'nvr', label: 'NVR Recorder', short: 'NVR', category: 'recording' },
+  { id: 'rec-dvr', kind: 'cctv', type: 'dvr', label: 'DVR Recorder', short: 'DVR', category: 'recording' },
+  { id: 'rec-hyb', kind: 'cctv', type: 'hybrid-dvr', label: 'Hybrid XVR/DVR', short: 'XVR', category: 'recording' },
+  { id: 'rec-hdd', kind: 'cctv', type: 'hdd-storage', label: 'HDD Storage', short: 'HDD', category: 'recording' },
+  // CCTV Network
+  { id: 'cnet-poe', kind: 'cctv', type: 'poe-switch', label: 'PoE Switch', short: 'PoE', category: 'cctv-net' },
+  { id: 'cnet-sw', kind: 'cctv', type: 'ethernet-switch', label: 'CCTV Eth Switch', short: 'SW', category: 'cctv-net' },
+  { id: 'cnet-rtr', kind: 'cctv', type: 'cctv-router', label: 'CCTV Router', short: 'RTR', category: 'cctv-net' },
+  // CCTV Other
+  { id: 'coth-mon', kind: 'cctv', type: 'cctv-monitor', label: 'CCTV Monitor', short: 'MON', category: 'cctv-other' },
+  { id: 'coth-ws', kind: 'infra', type: 'control-workstation', label: 'Control Workstation', short: 'CTL', category: 'cctv-other' },
+  { id: 'coth-rck', kind: 'infra', type: 'network-rack', label: 'CCTV Rack', short: 'RCK', category: 'cctv-other', defaultLabel: 'CCTV-RCK' },
+  { id: 'coth-ups', kind: 'infra', type: 'ups', label: 'CCTV UPS', short: 'UPS', category: 'cctv-other', defaultLabel: 'CCTV-UPS' },
 ];
 
 function makeDeptRoom(
@@ -258,14 +338,20 @@ export function addBuildingDevice(
       dev.interfaces[0].ipAddress = opts.ipAddress;
       dev.interfaces[0].subnetMask = '255.255.255.0';
     }
-    if (vlanId && dev.interfaces[0] && !dev.interfaces[0].isL3) {
-      dev.interfaces[0].accessVlan = vlanId;
-    }
     if (vlanId && (dt === 'switch-l2' || dt === 'switch-l3')) {
       if (!dev.vlans) dev.vlans = [];
       if (!dev.vlans.some((v) => v.id === vlanId)) {
         dev.vlans.push({ id: vlanId, name: `${deptPrefix}-VLAN` });
       }
+      if (opts.scope === 'department') {
+        for (const iface of dev.interfaces) {
+          if (!iface.isL3 && iface.vlanMode !== 'trunk') {
+            iface.accessVlan = vlanId;
+          }
+        }
+      }
+    } else if (vlanId && dev.interfaces[0] && !dev.interfaces[0].isL3) {
+      dev.interfaces[0].accessVlan = vlanId;
     }
     netDevices.push(dev);
     deviceRefId = dev.id;
@@ -1411,6 +1497,59 @@ export function duplicateDepartmentInBuilding(
   departmentId: string
 ): { project: VirtualOfficeProject; department: OfficeDepartment | null } {
   return duplicateDepartmentIntoFloor(project, floorId, departmentId, floorId);
+}
+
+export function moveDepartmentBetweenFloors(
+  project: VirtualOfficeProject,
+  sourceFloorId: string,
+  departmentId: string,
+  targetFloorId: string
+): VirtualOfficeProject {
+  if (sourceFloorId === targetFloorId) return project;
+  const norm = normalizeOfficeProject(project);
+  const srcFloor = (norm.floors || []).find((f) => f.id === sourceFloorId);
+  const tgtFloor = (norm.floors || []).find((f) => f.id === targetFloorId);
+  const dept = srcFloor?.departments.find((d) => d.id === departmentId);
+  if (!srcFloor || !tgtFloor || !dept) return norm;
+
+  const movedDept: OfficeDepartment = {
+    ...dept,
+    floorId: targetFloorId,
+    order: tgtFloor.departments.length,
+    rooms: dept.rooms.map((r) => ({ ...r, floorId: targetFloorId })),
+  };
+
+  return {
+    ...norm,
+    floors: (norm.floors || []).map((f) => {
+      if (f.id === sourceFloorId) {
+        return { ...f, departments: f.departments.filter((d) => d.id !== departmentId) };
+      }
+      if (f.id === targetFloorId) {
+        return { ...f, departments: [...f.departments, movedDept] };
+      }
+      return f;
+    }),
+    equipment: norm.equipment.map((eq) =>
+      eq.scope === 'department' && eq.departmentId === departmentId
+        ? { ...eq, floorId: targetFloorId }
+        : eq
+    ),
+    updatedAt: Date.now(),
+  };
+}
+
+export function runOfficePingTest(
+  project: VirtualOfficeProject,
+  sourceDeviceId: string,
+  targetIp: string
+) {
+  return simulatePing(
+    sourceDeviceId,
+    targetIp,
+    project.networkTopology.devices,
+    project.networkTopology.connections
+  );
 }
 
 export function removeDepartmentFromBuilding(

@@ -15,6 +15,7 @@ export type AppView =
   | 'career'
   | 'achievements'
   | 'cctv-control'
+  | 'guide'
   | 'admin';
 
 export type OfficeRoomType =
@@ -65,9 +66,13 @@ export type OfficeEquipmentKind = 'network' | 'cctv' | 'infra';
 export type OfficeInfraDeviceType =
   | 'patch-panel'
   | 'network-rack'
+  | 'network-cabinet'
+  | 'fiber-termination-box'
   | 'network-outlet'
+  | 'fiber-outlet'
   | 'ups'
-  | 'storage-array';
+  | 'storage-array'
+  | 'control-workstation';
 
 export interface OfficeRoom {
   id: string;
@@ -137,6 +142,9 @@ export interface OfficeFloor {
   color: string;
   order: number;
   description?: string;
+  /** Optional physical floor dimensions in meters */
+  widthMeters?: number;
+  heightMeters?: number;
   /** Floor-level shared distribution room metadata */
   idfRoomName?: string;
   departments: OfficeDepartment[];

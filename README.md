@@ -62,7 +62,13 @@ The platform runs in modern browsers as a React 19 + TypeScript Single-Page Appl
 - **PrasaTek NetLab Academy**: 10 progressive levels, **90 complete bilingual lessons** (EN/SI), SVG diagrams, 6-type quiz runner, real simulator labs, bookmarks, notes, streaks, achievements, and SVG completion certificates.
 - **10-in-1 Network Engineering Toolbox**: Subnet Calculator, VLSM Planner, IP Planner, Binary/Hex Converter, Protocol Reference, Bilingual Glossary, DHCP Scope Calculator, MAC Lookup, Topology Analyzer, and Platform Docs.
 - **Admin & Super Admin Console (`/admin/*`)**: Custom Claim RBAC, course/lesson/quiz management, student analytics, certificate verification, announcements, immutable audit logs, server-side quiz grading, and 5-state Admin SDK health diagnostics (`/api/admin/health`).
-- **Persistence & Sharing**: Guest Mode (`localStorage`), Cloud Firestore separation of `network` vs `cctv` projects (`projectType`), shared projects (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration.
+- **Complete Virtual IT Office Builder (`/office`)**: Educational multi-floor, department-based building & IT infrastructure designer allowing users to **start completely blank from scratch** (or load an optional 4-floor starter template). Features:
+  - Unlimited floors (with `widthMeters` / `heightMeters` dimensions, rename, reorder, duplicate, delete with confirmation) and independent departments per floor (move across floors, duplicate, own VLAN/subnet/gateway/rooms).
+  - 2D interactive floor plan designer with **20px grid & Snap-to-Grid**, room creation/resize handle/delete confirmation, visual doors & windows, drag-and-drop placement from a categorized **Network Device Library** (`end-user`, `network`, `server`, `infra`) and **CCTV Equipment Library** (`cameras`, `recording`, `cctv-net`, `cctv-other` — clearly labeled `SIMULATED`), camera rotation & FOV coverage cones.
+  - Optional **Central Server Room** and multiple network/CCTV architectures (`centralized`, `distributed`, `hybrid`, `independent` / `floor-nvr` / `department-nvr`).
+  - Exact source/destination **free-port cabling picker**, cross-floor backbone/uplink support, real `simulatePing()` connectivity test directly inside Topology view, device-specific inspector (simulated MAC, switch interfaces, server services note, NVR HDD format & registered camera count), live building/floor/department validation, PoE budget summary, 10 printable PDF report types, Undo/Redo, and JSON export/import.
+- **40-Section Bilingual "How to Use" Help Center (`/guide`)**: Publicly accessible (no login or admin permission required) from the top Navbar **"How to Use" / "භාවිතා කරන ආකාරය"** button and inside the Office Builder toolbar. Complete **English & natural Sinhala (`සිංහල`)** guide with live search, category filters, Table of Contents, and inline SVG diagrams.
+- **Persistence & Sharing**: Guest Mode (`localStorage`), Cloud Firestore separation of `network` vs `cctv` projects (`projectType`), cloud-synced `officeProjects`, shared projects (`view` / `edit`), revision history, JSON/SVG/PNG export, JSON import, and verified guest-to-cloud migration.
 
 ### Planned Features (Roadmap)
 - Dual-stack IPv6 dynamic routing table exchange (OSPFv3) across multi-hop WAN topologies.
@@ -183,6 +189,7 @@ Accessible from the CCTV Lab toolbar (`CctvPreviewModal.tsx`). Supports **1 / 4 
 ```text
 users/{uid}                             # Profile, role, preferredLanguage, learningProgress
 users/{uid}/projects/{projectId}        # Cloud-saved topology (network | cctv) & simulationSettings
+users/{uid}/officeProjects/{projectId}  # Multi-floor Virtual IT Office Builder projects
 users/{uid}/progress/{progressId}       # Academy progress checkpoint
 users/{uid}/quizResults/{resultId}      # Immutable quiz score & attempt records
 users/{uid}/certificates/{certId}       # Immutable earned PrasaTek certificates
@@ -291,7 +298,7 @@ npx tsc --noEmit
 npx tsx scripts/verifyApp.ts
 npm run build
 ```
-`scripts/verifyApp.ts` covers Firebase config/sanitization, `firestore.rules` RBAC, 90-lesson curriculum integrity, interactive labs L1–L10, IPv4/VLSM/HTTP/HTTPS/FTP/SMB/ACL engines, Admin SDK credential parser (BOM, double-JSON, Base64, raw newlines, secret redaction), live HTTP RBAC & `/api/admin/health` leak checks, all 14 Network Templates, all 4 CCTV architectures + PoE/HDD gates, **212 Network Guided tasks**, **228 CCTV Guided tasks**, **Network & CCTV Troubleshooters**, and **Equipment Checklist PoE headroom calculations**.
+`scripts/verifyApp.ts` covers Firebase config/sanitization, `firestore.rules` RBAC, 90-lesson curriculum integrity, interactive labs L1–L10, IPv4/VLSM/HTTP/HTTPS/FTP/SMB/ACL engines, Admin SDK credential parser (BOM, double-JSON, Base64, raw newlines, secret redaction), live HTTP RBAC & `/api/admin/health` leak checks, all 14 Network Templates, all 4 CCTV architectures + PoE/HDD gates, **212 Network Guided tasks**, **228 CCTV Guided tasks**, **Network & CCTV Troubleshooters**, **Equipment Checklist PoE headroom calculations**, **Multi-Floor Virtual IT Office Builder** (`blank`/`template`, `moveDepartmentBetweenFloors`, categorized device library, `runOfficePingTest`), and the **40-section bilingual English/Sinhala How to Use guide** (`/guide`).
 
 ## 27. Production Build
 ```bash
@@ -352,15 +359,17 @@ npm start
     │   ├── academy/          # AcademyHome, LessonView, LessonDiagram, QuizRunner, CertificateModal
     │   ├── admin/            # AdminDashboard, AdminContentManager
     │   ├── cctv/             # CctvStartupScreen, CctvLabWorkspace, CctvCanvas, CctvPreviewModal, CctvGuidedTaskModal
+    │   ├── itworld/          # VirtualOfficeBuilderView, VirtualWindowsPcView, TrafficMonitorView, AiNetworkEngineerView, CctvControlRoomView, ChallengeModeView, CareerModeView, ItToolsCenterView, AchievementsView
+    │   │   └── office/       # OfficeSidebarTree, OfficeOverviewDashboard, OfficeFloorPlanView, OfficeDepartmentCanvas, OfficeTopologyView, OfficeReportModal, OfficeHowToUseView
     │   ├── modals/           # DeviceConfigModal, SwitchPortManagerPanel, ProNetworkSuiteModal, ProCctvToolsModal, GuidedTaskSelectorModal, TroubleshootModal, EquipmentChecklistModal, DiagnosticReportModal, NetworkToolsModal, NetworkTemplatesModal, ShareProjectModal
     │   └── workspace/        # TopologyCanvas, GuidedSetupPanel, DeviceLibrarySidebar, PropertiesSidebar, ConsoleBottomPanel
-    ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts
-    ├── engine/               # ipUtils, ipAssistant, cableAssistant, switchPortEngine, advancedNetworkEngine, proToolsEngine, securityAuditEngine, guidedSetupEngine, guidedTasks/, networkTroubleshooter, cctvTroubleshooter, equipmentChecklist, routingEngine, stpEngine, simulationEngine, cctvEngine, iosCliEngine, labValidator, topologyAnalyzer
+    ├── data/                 # curriculum/, networkTemplates.ts, cctvGuidedSteps.ts, cctvGuidedCatalog.ts, cctvGuidedPro.ts, officeUserGuide.ts, officeUserGuidePart2.ts
+    ├── engine/               # ipUtils, ipAssistant, cableAssistant, switchPortEngine, advancedNetworkEngine, proToolsEngine, securityAuditEngine, guidedSetupEngine, guidedTasks/, networkTroubleshooter, cctvTroubleshooter, equipmentChecklist, routingEngine, stpEngine, simulationEngine, cctvEngine, officeEngine, officeBuildingEngine, iosCliEngine, labValidator, topologyAnalyzer
     ├── i18n/                 # translations.ts (EN + SI)
     ├── models/               # deviceCatalog.ts, deviceFactory.ts, cctvCatalog.ts, starterTopologies.ts
     ├── server/               # apiApp.ts, firebaseAdmin.ts, otpService.ts, emailService.ts, emailTemplates.ts
-    ├── services/             # firebase.ts, authService.ts, otpAuthService.ts, projectService.ts, academyService.ts, adminService.ts
-    ├── types/                # network.ts, academy.ts, admin.ts, cctv.ts
+    ├── services/             # firebase.ts, authService.ts, otpAuthService.ts, projectService.ts, itWorldService.ts, academyService.ts, adminService.ts
+    ├── types/                # network.ts, academy.ts, admin.ts, cctv.ts, itWorld.ts
     └── workspace/            # useWorkspaceHistory.ts
 ```
 
@@ -381,8 +390,9 @@ npm start
 - **API Key Restrictions**: Restrict Firebase Web API keys in Google Cloud Console by HTTP referrer (`localhost:*`, `https://netlab.prasatek.lk/*`).
 
 ## 31. Known Limitations
-- **Simulated Hardware & Video**: Network packet flows, diagnostics, and CCTV preview tiles are deterministic browser simulations—not live RTSP/ONVIF video streams or real physical hardware telemetry.
-- **PDF Export**: Diagnostic Report PDF output uses the browser's native Print / Save as PDF dialog (`window.print()`).
+- **Simulated Hardware & Video**: Network packet flows, diagnostics, Office Builder CCTV cameras/NVRs, and CCTV preview tiles are deterministic browser simulations—not a real building management system, physical network installation tool, live RTSP/ONVIF video stream, or real physical hardware telemetry.
+- **Educational Scope**: The Virtual IT Office Builder is designed for learning, practice, experimentation, and infrastructure planning in an educational environment. Physical distances, PoE wattage estimates, and rack/cable calculations are approximate engineering models.
+- **PDF Export**: Diagnostic and Office Builder PDF reports use the browser's native Print / Save as PDF dialog (`window.print()`).
 - **Local Guided Progress**: Guided task step progress is stored per project in browser `localStorage` and does not yet sync across devices via Firestore.
 - **IPv6 Routing**: IPv6 syntax validation is implemented; full multi-hop OSPFv3 dynamic routing exchange is planned.
 

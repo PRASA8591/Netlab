@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   Cable,
   Camera,
+  CheckCircle2,
   Link2,
   Network,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import type { CableType } from '../../../types/network';
 import type { CctvCableType } from '../../../types/cctv';
 import type { OfficeEquipmentPlacement, VirtualOfficeProject } from '../../../types/itWorld';
-import { getPlacementScopeLabel } from '../../../engine/officeBuildingEngine';
+import { getPlacementScopeLabel, runOfficePingTest } from '../../../engine/officeBuildingEngine';
 import { evaluateConnectionStatus } from '../../../engine/simulationEngine';
 import { evaluateCctvSystem } from '../../../engine/cctvEngine';
 
@@ -17,8 +20,8 @@ interface OfficeTopologyViewProps {
   project: VirtualOfficeProject;
   selectedFloorId: string;
   selectedDepartmentId: string;
-  onConnectNetwork: (srcId: string, dstId: string, cableType: CableType) => { ok: boolean; reason?: string };
-  onConnectCctv: (srcId: string, dstId: string, cableType: CctvCableType) => { ok: boolean; reason?: string };
+  onConnectNetwork: (srcId: string, dstId: string, cableType: CableType, srcPortId?: string, dstPortId?: string) => { ok: boolean; reason?: string };
+  onConnectCctv: (srcId: string, dstId: string, cableType: CctvCableType, srcPortId?: string, dstPortId?: string) => { ok: boolean; reason?: string };
   onRequestDeleteConnection: (system: 'network' | 'cctv', connId: string, label: string) => void;
 }
 
@@ -36,9 +39,16 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
   const [connSystem, setConnSystem] = useState<'network' | 'cctv'>('network');
   const [srcId, setSrcId] = useState('');
   const [dstId, setDstId] = useState('');
+  const [srcPortId, setSrcPortId] = useState('');
+  const [dstPortId, setDstPortId] = useState('');
   const [netCableType, setNetCableType] = useState<CableType>('straight-through');
   const [cctvCableType, setCctvCableType] = useState<CctvCableType>('ethernet-poe');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  // Live Ping Test state
+  const [pingSrcId, setPingSrcId] = useState('');
+  const [pingDstId, setPingDstId] = useState('');
+  const [pingResult, setPingResult] = useState<{ ok: boolean; summary: string; trace: string[] } | null>(null);
 
   const scopedEquipment = useMemo(() => {
     return project.equipment.filter((eq) => {
@@ -104,6 +114,33 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
   const cctvOptions = project.equipment.filter((e) => e.kind === 'cctv' && e.deviceRefId);
   const activeOptions = connSystem === 'network' ? netOptions : cctvOptions;
 
+  const getFreePorts = (devRefId: string) => {
+    if (!devRefId) return [];
+    if (connSystem === 'network') {
+      const dev = project.networkTopology.devices.find((d) => d.id === devRefId);
+      if (!dev) return [];
+      const busy = new Set(
+        project.networkTopology.connections.flatMap((c) => [
+          c.sourceDeviceId === dev.id ? c.sourceInterfaceId : '',
+          c.targetDeviceId === dev.id ? c.targetInterfaceId : '',
+        ])
+      );
+      return dev.interfaces.filter((i) => !busy.has(i.id)).map((i) => ({ id: i.id, name: `${i.name} (${i.medium})` }));
+    }
+    const cdev = project.cctvTopology.devices.find((d) => d.id === devRefId);
+    if (!cdev) return [];
+    const busy = new Set(
+      project.cctvTopology.connections.flatMap((c) => [
+        c.sourceDeviceId === cdev.id ? c.sourcePortId : '',
+        c.targetDeviceId === cdev.id ? c.targetPortId : '',
+      ])
+    );
+    return cdev.ports.filter((p) => !busy.has(p.id)).map((p) => ({ id: p.id, name: `${p.name} (${p.medium})` }));
+  };
+
+  const srcPorts = getFreePorts(srcId);
+  const dstPorts = getFreePorts(dstId);
+
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!srcId || !dstId) {
@@ -112,15 +149,44 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
     }
     const res =
       connSystem === 'network'
-        ? onConnectNetwork(srcId, dstId, netCableType)
-        : onConnectCctv(srcId, dstId, cctvCableType);
+        ? onConnectNetwork(srcId, dstId, netCableType, srcPortId || undefined, dstPortId || undefined)
+        : onConnectCctv(srcId, dstId, cctvCableType, srcPortId || undefined, dstPortId || undefined);
     if (res.ok) {
       setFeedback({ tone: 'ok', text: `${connSystem.toUpperCase()} connection created and validated by simulator engine.` });
       setSrcId('');
       setDstId('');
+      setSrcPortId('');
+      setDstPortId('');
     } else {
       setFeedback({ tone: 'error', text: res.reason || 'Connection rejected by simulator validation.' });
     }
+  };
+
+  const pingCandidates = useMemo(
+    () =>
+      project.networkTopology.devices.filter((d) =>
+        d.interfaces.some((i) => Boolean(i.ipAddress))
+      ),
+    [project.networkTopology.devices]
+  );
+
+  const handleRunPing = (e: React.FormEvent) => {
+    e.preventDefault();
+    const srcDev = pingCandidates.find((d) => d.id === pingSrcId);
+    const dstDev = pingCandidates.find((d) => d.id === pingDstId);
+    const targetIp = dstDev?.interfaces.find((i) => i.ipAddress)?.ipAddress;
+    if (!srcDev || !targetIp) {
+      setPingResult({ ok: false, summary: 'Select two devices with valid IPv4 addresses.', trace: [] });
+      return;
+    }
+    const res = runOfficePingTest(project, srcDev.id, targetIp);
+    setPingResult({
+      ok: res.success,
+      summary: res.success
+        ? `Reply from ${targetIp} (${srcDev.name} → ${dstDev.name}) — ${res.hops.length} hop(s).`
+        : res.errorReason || `Ping failed from ${srcDev.name} to ${targetIp}.`,
+      trace: res.traceLines.slice(0, 8),
+    });
   };
 
   return (
@@ -278,14 +344,14 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
           <div>
             <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
               Source Device
             </label>
             <select
               value={srcId}
-              onChange={(e) => setSrcId(e.target.value)}
+              onChange={(e) => { setSrcId(e.target.value); setSrcPortId(''); }}
               className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)]"
             >
               <option value="">Select source...</option>
@@ -296,6 +362,22 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
               ))}
             </select>
           </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
+              Source Port
+            </label>
+            <select
+              value={srcPortId}
+              onChange={(e) => setSrcPortId(e.target.value)}
+              disabled={!srcId}
+              className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)] disabled:opacity-50"
+            >
+              <option value="">Auto-select</option>
+              {srcPorts.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </div>
 
           <div>
             <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
@@ -303,7 +385,7 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
             </label>
             <select
               value={dstId}
-              onChange={(e) => setDstId(e.target.value)}
+              onChange={(e) => { setDstId(e.target.value); setDstPortId(''); }}
               className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)]"
             >
               <option value="">Select destination...</option>
@@ -314,6 +396,22 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
                     {eq.label} ({getPlacementScopeLabel(project, eq)})
                   </option>
                 ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
+              Dest Port
+            </label>
+            <select
+              value={dstPortId}
+              onChange={(e) => setDstPortId(e.target.value)}
+              disabled={!dstId}
+              className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)] disabled:opacity-50"
+            >
+              <option value="">Auto-select</option>
+              {dstPorts.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
             </select>
           </div>
 
@@ -363,6 +461,81 @@ export const OfficeTopologyView: React.FC<OfficeTopologyViewProps> = ({
             }`}
           >
             {feedback.text}
+          </div>
+        )}
+      </form>
+
+      {/* Real Simulated Connectivity Test (ICMP Ping) */}
+      <form
+        onSubmit={handleRunPing}
+        className="rounded-xl bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--nl-text-muted)] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-emerald-400" />
+            Interactive Connectivity Test (Real Simulator Engine)
+          </h3>
+          <span className="text-[10px] font-mono text-amber-400">SIMULATED ICMP PING</span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+          <div>
+            <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
+              From Device
+            </label>
+            <select
+              value={pingSrcId}
+              onChange={(e) => setPingSrcId(e.target.value)}
+              className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)]"
+            >
+              <option value="">Select source host...</option>
+              {pingCandidates.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.interfaces.find((i) => i.ipAddress)?.ipAddress})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-wider text-[var(--nl-text-muted)] mb-1">
+              Target Device
+            </label>
+            <select
+              value={pingDstId}
+              onChange={(e) => setPingDstId(e.target.value)}
+              className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)]"
+            >
+              <option value="">Select target host...</option>
+              {pingCandidates.filter((d) => d.id !== pingSrcId).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.interfaces.find((i) => i.ipAddress)?.ipAddress})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+          >
+            Run Ping Test
+          </button>
+        </div>
+        {pingResult && (
+          <div
+            className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+              pingResult.ok
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                : 'bg-red-500/10 border-red-500/30 text-red-400'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold">
+              {pingResult.ok ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+              <span>{pingResult.summary}</span>
+            </div>
+            {pingResult.trace.length > 0 && (
+              <pre className="text-[10px] font-mono text-[var(--nl-text-secondary)] whitespace-pre-wrap pt-1 border-t border-current/15">
+                {pingResult.trace.join('\n')}
+              </pre>
+            )}
           </div>
         )}
       </form>
