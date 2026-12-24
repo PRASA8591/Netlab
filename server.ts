@@ -28,6 +28,24 @@ async function startServer() {
     app.get('/{*path}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+    app.use(
+      (
+        _err: unknown,
+        req: express.Request,
+        res: express.Response,
+        next: express.NextFunction
+      ) => {
+        if (res.headersSent) {
+          next(_err);
+          return;
+        }
+        if (req.path.startsWith('/api')) {
+          res.status(500).json({ error: 'Internal server error.' });
+          return;
+        }
+        res.status(500).sendFile(path.join(distDir, '500.html'));
+      }
+    );
   }
 
   app.listen(PORT, '0.0.0.0', () => {

@@ -45,7 +45,8 @@ export function parseAppRoute(pathname: string): {
   if (clean === '/achievements') return { view: 'achievements', adminSection: 'overview' };
   if (clean === '/cctv-control') return { view: 'cctv-control', adminSection: 'overview' };
   if (clean === '/guide') return { view: 'guide', adminSection: 'overview' };
-  return { view: 'dashboard', adminSection: 'overview' };
+  if (clean === '/') return { view: 'dashboard', adminSection: 'overview' };
+  return { view: 'not-found', adminSection: 'overview' };
 }
 
 export function adminSectionToPath(section: AdminRouteSection): string {

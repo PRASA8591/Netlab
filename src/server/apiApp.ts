@@ -1825,5 +1825,22 @@ export function createApiApp(customDeps?: Partial<ApiDependencies>): Express {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  // Safe global API error handler (never expose stack traces, secrets, or internal details)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api')) {
+      next(err);
+      return;
+    }
+    console.error(
+      '[PrasaTek API Error]',
+      sanitizeDiagnosticMessage(err instanceof Error ? err.message : 'Unhandled API error.')
+    );
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    res.status(500).json({ error: 'Internal server error. Please try again later.' });
+  });
+
   return app;
 }

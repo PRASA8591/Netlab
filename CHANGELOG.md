@@ -2,6 +2,25 @@
 
 All notable changes to **PrasaTek NetLab** by **PrasaTek System Solutions** are documented in this file.
 
+## [Unreleased]
+- Future releases, curriculum additions, and platform enhancements will be documented here.
+
+## [2.5.0] - 2026-12-23
+
+### Added — SEO, PWA, Browser Configuration, Social Previews & Error Pages
+- **Website Root Files**: Added `public/robots.txt`, `public/sitemap.xml` (14 verified public routes only), `public/manifest.json`, `public/site.webmanifest`, `public/browserconfig.xml`, `public/humans.txt`, `public/changelog.md`, `public/404.html`, and `public/500.html`.
+- **Favicon & PWA Icon Suite**: Generated `favicon.ico` (16/32/48 multi-size), `favicon.svg`, `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png` (180x180), `pwa-192x192.png`, `pwa-512x512.png`, `pwa-maskable-512x512.png` (15% safe-zone margin), and `mstile-150x150.png` directly from the official PrasaTek NetLab logo (`public/assets/aistudio/logo_fafb7d08.png`).
+- **PWA Service Worker & In-App Install Prompt**: Added zero-dependency `public/sw.js` caching only public static app-shell assets while strictly bypassing `/api/*`, `/admin/*`, authenticated headers, and Firebase/Google Auth/Firestore traffic. Added `PWAInstallButton` (`src/components/PWAInstallButton.tsx`) in `Navbar.tsx` with `beforeinstallprompt` support and iOS Safari Add to Home Screen instructions.
+- **Open Graph, Twitter/X Cards & Route SEO**: Upgraded `index.html` with canonical URL, complete Open Graph & Twitter metadata targeting `https://netlab.prasatek.lk/og-image.png`, browser tile config, and Schema.org `WebApplication` JSON-LD. Added `src/utils/seoMeta.ts` to update per-route titles, descriptions, canonical URLs, and `noindex, nofollow` on `/admin` and `404` views.
+- **Branded 404 & 500 Error Handling**: Added `ErrorPage.tsx` and `ErrorBoundary.tsx` wrapping `<App />` in `src/main.tsx`, updated `parseAppRoute()` to route unknown URLs to the branded in-app 404 screen, and added global Express error handlers in `src/server/apiApp.ts` and `server.ts` that never expose stack traces or internal secrets.
+
+### Improved — Unified Virtual Office Builder & Vercel Static Headers
+- **Unified Virtual Office Workspace**: Integrated unified Network & CCTV department floor-plan workspace, 10-category searchable device panel, validated cross-department/cross-floor/cross-system linking, BFS reachability-based NVR camera discovery, Global Office View, Connection Manager, and Global Device Inventory inside the Virtual Office Builder without modifying standalone simulators.
+- **Vercel Headers & Rewrite Safety**: Updated `vercel.json` to preserve existing serverless API bundling and rewrites while adding explicit `Content-Type`, `Cache-Control`, `Service-Worker-Allowed`, and security headers plus static-file exclusions on the SPA catch-all rewrite.
+
+### Fixed
+- **NVR Camera Reachability Check**: Ensured `assignCameraToNvr()` validates live graph reachability before returning success on already-registered cameras so disconnected bridge links immediately fail assignment checks.
+
 ## [2.4.0] - 2026-12-18
 
 ### Fixed — Vercel Serverless API Bundling & Admin Telemetry Resilience

@@ -1,0 +1,28 @@
+# PrasaTek NetLab — Search Engine Crawling Policy
+# Website: https://netlab.prasatek.lk
+# Note: robots.txt is NOT a security mechanism. Private data and authenticated
+# workspaces are enforced by Firebase Authentication and Firestore Security Rules.
+
+User-agent: *
+Allow: /
+Allow: /academy
+Allow: /simulator
+Allow: /cctv
+Allow: /office
+Allow: /guide
+Allow: /tools
+Allow: /challenges
+Allow: /career
+Allow: /virtual-pc
+Allow: /traffic
+Allow: /ai-engineer
+Allow: /cctv-control
+Allow: /achievements
+
+# Block private administration consoles and server API endpoints
+Disallow: /admin
+Disallow: /admin/
+Disallow: /api/
+
+# Canonical XML Sitemap
+Sitemap: https://netlab.prasatek.lk/sitemap.xml

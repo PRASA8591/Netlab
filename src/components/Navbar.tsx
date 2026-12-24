@@ -24,6 +24,7 @@ import {
 import { UI_TRANSLATIONS } from '../i18n/translations';
 import type { LanguageCode } from '../types/academy';
 import type { AppView } from '../types/itWorld';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavbarProps {
   currentView: AppView;
@@ -352,8 +353,9 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       )}
 
-      {/* Zone 3: Language Switcher, Theme & Account Actions */}
+      {/* Zone 3: Install App, Language Switcher, Theme & Account Actions */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <PWAInstallButton />
         <div
           className="inline-flex items-center rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 text-[11px]"
           role="group"

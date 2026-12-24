@@ -145,7 +145,9 @@ import {
   type UserProfile,
 } from './types/academy';
 import type { NetLabProject, ProjectShareEntry, ProjectType, TopologyState } from './types/network';
+import { ErrorPage } from './components/ErrorPage';
 import { adminSectionToPath, guardAdminRoute, parseAppRoute } from './utils/adminRoutes';
+import { applyRouteSeoMeta } from './utils/seoMeta';
 
 const THEME_KEY = 'prasatek_netlab_theme';
 const LANG_KEY = 'prasatek_netlab_lang';
@@ -353,11 +355,17 @@ export default function App() {
         achievements: '/achievements',
         'cctv-control': '/cctv-control',
         guide: '/guide',
+        'not-found': '/404',
       };
       pushUrlPath(pathMap[view]);
     },
     [adminSection, authClaims, user]
   );
+
+  // Sync page title, description, canonical URL, and social tags on route change
+  useEffect(() => {
+    applyRouteSeoMeta(currentView);
+  }, [currentView]);
 
   // Handle browser back/forward navigation
   useEffect(() => {
@@ -1969,6 +1977,8 @@ export default function App() {
           onViewCertificate={(cert) => setViewingCertificate(cert)}
           onOpenAuth={() => setAuthModalOpen(true)}
         />
+      ) : currentView === 'not-found' ? (
+        <ErrorPage mode="404" onGoHome={() => navigateToView('dashboard')} />
       ) : (
         <Dashboard
           user={user}

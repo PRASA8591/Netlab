@@ -16,7 +16,8 @@ export type AppView =
   | 'achievements'
   | 'cctv-control'
   | 'guide'
-  | 'admin';
+  | 'admin'
+  | 'not-found';
 
 export type OfficeRoomType =
   | 'reception'

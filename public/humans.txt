@@ -1,0 +1,19 @@
+/* PROJECT */
+Project Name: PrasaTek NetLab
+Organization: PrasaTek System Solutions
+Website: https://netlab.prasatek.lk
+Repository: https://github.com/PRASA8591/Netlab
+Platform Purpose: Networking and CCTV Learning & Simulation
+Languages: English, Sinhala
+
+/* TECHNOLOGY STACK */
+Frontend: React 19, TypeScript, Vite 8
+Styling: Tailwind CSS 4, Lucide Icons
+Typography: Plus Jakarta Sans, DM Sans, JetBrains Mono, Noto Sans Sinhala
+Backend & API: Node.js, Express 4, Firebase Admin SDK, esbuild
+Cloud & Auth: Firebase Authentication, Cloud Firestore
+Hosting: Vercel (Static SPA + Serverless API)
+Standards: HTML5, CSS3, SVG, JSON-LD, Web App Manifest, Service Worker
+
+/* LAST UPDATE */
+Date: 2026-12-23
