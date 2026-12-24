@@ -80,6 +80,9 @@ interface OfficeDepartmentCanvasProps {
     dstRefId: string
   ) => { ok: boolean; reason?: string };
   onRotatePlacement: (id: string) => void;
+  /** Shows Network, CCTV & cross-system links simultaneously on the shared floor plan */
+  unifiedMode?: boolean;
+  onOpenCrossConnect?: () => void;
 }
 
 const NODE_COLORS: Record<OfficeEquipmentKind, { fill: string; stroke: string; badge: string }> = {
@@ -150,6 +153,8 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   onRequestResizeDepartment,
   onConnectDevices,
   onRotatePlacement,
+  unifiedMode = true,
+  onOpenCrossConnect,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [paletteTab, setPaletteTab] = useState<OfficeLibraryPaletteItem['category'] | 'room' | 'wall'>(
@@ -477,6 +482,27 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
     [cctvDiag, eqByRef, project.cctvTopology.connections]
   );
 
+  const bridgeLinks = useMemo(
+    () =>
+      (project.crossSystemLinks || [])
+        .map((lk) => {
+          const s = eqByRef.get(lk.sourceDeviceId);
+          const t = eqByRef.get(lk.targetDeviceId);
+          if (!s || !t) return null;
+          const sPow =
+            lk.sourceKind === 'network'
+              ? project.networkTopology.devices.find((d) => d.id === lk.sourceDeviceId)?.powerOn !== false
+              : project.cctvTopology.devices.find((d) => d.id === lk.sourceDeviceId)?.powerOn !== false;
+          const tPow =
+            lk.targetKind === 'network'
+              ? project.networkTopology.devices.find((d) => d.id === lk.targetDeviceId)?.powerOn !== false
+              : project.cctvTopology.devices.find((d) => d.id === lk.targetDeviceId)?.powerOn !== false;
+          return { id: lk.id, s, t, isUp: sPow && tPow, cableType: lk.cableType };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [eqByRef, project.cctvTopology.devices, project.crossSystemLinks, project.networkTopology.devices]
+  );
+
   const externalLinkCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const c of project.networkTopology.connections) {
@@ -491,8 +517,14 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
       if (sIn && !tIn) counts[c.sourceDeviceId] = (counts[c.sourceDeviceId] || 0) + 1;
       if (tIn && !sIn) counts[c.targetDeviceId] = (counts[c.targetDeviceId] || 0) + 1;
     }
+    for (const lk of project.crossSystemLinks || []) {
+      const sIn = eqByRef.has(lk.sourceDeviceId);
+      const tIn = eqByRef.has(lk.targetDeviceId);
+      if (sIn && !tIn) counts[lk.sourceDeviceId] = (counts[lk.sourceDeviceId] || 0) + 1;
+      if (tIn && !sIn) counts[lk.targetDeviceId] = (counts[lk.targetDeviceId] || 0) + 1;
+    }
     return counts;
-  }, [eqByRef, project.cctvTopology.connections, project.networkTopology.connections]);
+  }, [eqByRef, project.cctvTopology.connections, project.crossSystemLinks, project.networkTopology.connections]);
 
   const handleQuickAdd = (item: OfficeLibraryPaletteItem, customX?: number, customY?: number) => {
     const baseRoom = rooms[0];
@@ -529,9 +561,9 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   const dispWM = dispW / ppm;
   const dispHM = dispH / ppm;
 
-  const isLayoutMode = mode === 'department' && deptSubView === 'layout';
-  const isNetworkFocus = mode === 'department' && deptSubView === 'network';
-  const isCctvFocus = mode === 'department' && deptSubView === 'cctv';
+  const isLayoutMode = !unifiedMode && mode === 'department' && deptSubView === 'layout';
+  const isNetworkFocus = !unifiedMode && mode === 'department' && deptSubView === 'network';
+  const isCctvFocus = !unifiedMode && mode === 'department' && deptSubView === 'cctv';
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--nl-bg-app)] overflow-hidden">
@@ -664,6 +696,16 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
           >
             <Camera className="w-3 h-3" /> Link CCTV
           </button>
+          {onOpenCrossConnect && (
+            <button
+              type="button"
+              onClick={onOpenCrossConnect}
+              title="Connect any compatible devices across departments, floors, or CCTV ↔ Network"
+              className="px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 border border-purple-500/50 bg-purple-500/15 text-purple-300 hover:bg-purple-500/25"
+            >
+              <Cable className="w-3 h-3" /> Cross-Link
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowFov((v) => !v)}
@@ -1382,6 +1424,21 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
                     strokeWidth={2}
                     strokeDasharray="5 3"
                     opacity={isLayoutMode ? 0.35 : 0.9}
+                    pointerEvents="none"
+                  />
+                ))}
+              {showLinks &&
+                bridgeLinks.map((lk) => (
+                  <line
+                    key={`brg-${lk.id}`}
+                    x1={lk.s.x}
+                    y1={lk.s.y}
+                    x2={lk.t.x}
+                    y2={lk.t.y}
+                    stroke={lk.isUp ? '#a855f7' : '#ef4444'}
+                    strokeWidth={lk.cableType === 'fiber' ? 3 : 2.4}
+                    strokeDasharray="7 3"
+                    opacity={0.95}
                     pointerEvents="none"
                   />
                 ))}

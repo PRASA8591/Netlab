@@ -1102,11 +1102,19 @@ export function removeBuildingDevice(
     );
   }
 
+  const crossSystemLinks = (norm.crossSystemLinks || []).filter((lk) => {
+    if (!target.deviceRefId) return true;
+    const hitSrc = lk.sourceKind === target.kind && lk.sourceDeviceId === target.deviceRefId;
+    const hitDst = lk.targetKind === target.kind && lk.targetDeviceId === target.deviceRefId;
+    return !hitSrc && !hitDst;
+  });
+
   return {
     ...norm,
     equipment,
     networkTopology: { ...norm.networkTopology, devices: netDevices, connections: netConns },
     cctvTopology: { ...norm.cctvTopology, devices: cctvDevices, connections: cctvConns },
+    crossSystemLinks,
     updatedAt: Date.now(),
   };
 }
@@ -1264,6 +1272,7 @@ export function connectCctvDevicesInOffice(
  * without dropping a single room, device, placement, or connection.
  */
 export function normalizeOfficeProject(raw: VirtualOfficeProject): VirtualOfficeProject {
+  const crossSystemLinks = Array.isArray(raw.crossSystemLinks) ? raw.crossSystemLinks : [];
   if (raw.floors && raw.floors.length > 0 && raw.serverRoom) {
     return {
       ...raw,
@@ -1271,6 +1280,7 @@ export function normalizeOfficeProject(raw: VirtualOfficeProject): VirtualOffice
       infrastructureMode: raw.infrastructureMode || 'centralized',
       cctvArchitecture: raw.cctvArchitecture || 'centralized',
       version: typeof raw.version === 'number' ? raw.version : 1,
+      crossSystemLinks,
       floors: raw.floors.map((fl) => ({
         ...fl,
         departments: (fl.departments || []).map((d) => {
@@ -1455,6 +1465,7 @@ export function createBlankBuildingProject(name = 'New Virtual IT Building'): Vi
     equipment: [],
     networkTopology: { devices: [], connections: [], groups: [] },
     cctvTopology: { systemMode: 'ip', devices: [], connections: [] },
+    crossSystemLinks: [],
     vlanPlan: [
       { id: 10, name: 'General Office', subnet: '192.168.10.0/24', gateway: '192.168.10.1', purpose: 'office' },
       { id: 50, name: 'IP CCTV', subnet: '192.168.50.0/24', gateway: '192.168.50.1', purpose: 'cctv' },
@@ -2381,10 +2392,16 @@ export function validateOfficeBuilding(project: VirtualOfficeProject): OfficeVal
       }
     }
 
-    // Check disconnected devices
-    const connected = norm.networkTopology.connections.some(
-      (c) => c.sourceDeviceId === dev.id || c.targetDeviceId === dev.id
-    );
+    // Check disconnected devices (including cross-system bridge links)
+    const connected =
+      norm.networkTopology.connections.some(
+        (c) => c.sourceDeviceId === dev.id || c.targetDeviceId === dev.id
+      ) ||
+      (norm.crossSystemLinks || []).some(
+        (lk) =>
+          (lk.sourceKind === 'network' && lk.sourceDeviceId === dev.id) ||
+          (lk.targetKind === 'network' && lk.targetDeviceId === dev.id)
+      );
     if (!connected) {
       issues.push({
         id: `disc-net-${dev.id}`,
@@ -2592,6 +2609,16 @@ export function computeBuildingStats(
     (c) => scopedCctvIds.has(c.sourceDeviceId) || scopedCctvIds.has(c.targetDeviceId)
   );
 
+  const crossConns = (norm.crossSystemLinks || []).filter((lk) => {
+    const srcHit =
+      (lk.sourceKind === 'network' && scopedNetIds.has(lk.sourceDeviceId)) ||
+      (lk.sourceKind === 'cctv' && scopedCctvIds.has(lk.sourceDeviceId));
+    const dstHit =
+      (lk.targetKind === 'network' && scopedNetIds.has(lk.targetDeviceId)) ||
+      (lk.targetKind === 'cctv' && scopedCctvIds.has(lk.targetDeviceId));
+    return srcHit || dstHit;
+  });
+
   let activeLinks = 0;
   netConns.forEach((c) => {
     if (evaluateConnectionStatus(c, norm.networkTopology.devices).isUp) activeLinks += 1;
@@ -2600,9 +2627,26 @@ export function computeBuildingStats(
   cctvConns.forEach((c) => {
     if (cctvDiag?.connectionStates[c.id]?.up) activeLinks += 1;
   });
+  crossConns.forEach((lk) => {
+    const sDev =
+      lk.sourceKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.sourceDeviceId)
+        : norm.cctvTopology.devices.find((d) => d.id === lk.sourceDeviceId);
+    const tDev =
+      lk.targetKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.targetDeviceId)
+        : norm.cctvTopology.devices.find((d) => d.id === lk.targetDeviceId);
+    if (sDev?.powerOn && tDev?.powerOn) activeLinks += 1;
+  });
 
   const disconnected = eq.filter((e) => {
     if (!e.deviceRefId) return false;
+    const inCross = (norm.crossSystemLinks || []).some(
+      (lk) =>
+        (lk.sourceKind === e.kind && lk.sourceDeviceId === e.deviceRefId) ||
+        (lk.targetKind === e.kind && lk.targetDeviceId === e.deviceRefId)
+    );
+    if (inCross) return false;
     if (e.kind === 'network') {
       return !norm.networkTopology.connections.some(
         (c) => c.sourceDeviceId === e.deviceRefId || c.targetDeviceId === e.deviceRefId
@@ -2637,7 +2681,7 @@ export function computeBuildingStats(
     totalNvrs: eq.filter((e) => ['nvr', 'dvr', 'hybrid-dvr'].includes(e.deviceType as string)).length,
     totalInfraUnits: eq.filter((e) => e.kind === 'infra').length,
     activeConnections: activeLinks,
-    totalConnections: netConns.length + cctvConns.length,
+    totalConnections: netConns.length + cctvConns.length + crossConns.length,
     disconnectedDevices: disconnected,
     configurationErrors: filteredIssues.filter((i) => i.severity === 'critical').length,
     configurationWarnings: filteredIssues.filter((i) => i.severity === 'warning').length,
@@ -2762,6 +2806,43 @@ export function buildHierarchicalCableSchedule(project: VirtualOfficeProject): O
       system: 'CCTV',
       estimatedLengthMeters: c.cableType === 'sata-storage' ? 0.5 : calcMeters(sEq, dEq),
       status: src.powerOn && dst.powerOn ? 'UP' : 'DOWN',
+    });
+  });
+
+  (norm.crossSystemLinks || []).forEach((lk, idx) => {
+    const sDev =
+      lk.sourceKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.sourceDeviceId)
+        : norm.cctvTopology.devices.find((d) => d.id === lk.sourceDeviceId);
+    const tDev =
+      lk.targetKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.targetDeviceId)
+        : norm.cctvTopology.devices.find((d) => d.id === lk.targetDeviceId);
+    if (!sDev || !tDev) return;
+    const sEq = eqByRef.get(sDev.id);
+    const dEq = eqByRef.get(tDev.id);
+    const sPortName =
+      lk.sourceKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.sourceDeviceId)?.interfaces.find((i) => i.id === lk.sourcePortId)?.name || 'eth'
+        : norm.cctvTopology.devices.find((d) => d.id === lk.sourceDeviceId)?.ports.find((p) => p.id === lk.sourcePortId)?.name || 'P';
+    const tPortName =
+      lk.targetKind === 'network'
+        ? norm.networkTopology.devices.find((d) => d.id === lk.targetDeviceId)?.interfaces.find((i) => i.id === lk.targetPortId)?.name || 'eth'
+        : norm.cctvTopology.devices.find((d) => d.id === lk.targetDeviceId)?.ports.find((p) => p.id === lk.targetPortId)?.name || 'P';
+    rows.push({
+      cableId: `BRG-${String(idx + 1).padStart(3, '0')}`,
+      sourceName: sDev.name,
+      sourcePort: sPortName,
+      sourceScope: getPlacementScopeLabel(norm, sEq),
+      destinationName: tDev.name,
+      destinationPort: tPortName,
+      destinationScope: getPlacementScopeLabel(norm, dEq),
+      cableType: lk.cableType === 'fiber' ? 'OS2 Fiber' : lk.cableType === 'ethernet-poe' ? 'Cat6 PoE' : 'Cat6 UTP',
+      speedLabel: lk.cableType === 'fiber' ? '10 Gbps' : '1 Gbps',
+      vlanLabel: 'Trunk / CCTV',
+      system: 'Backbone',
+      estimatedLengthMeters: calcMeters(sEq, dEq),
+      status: sDev.powerOn && tDev.powerOn ? 'UP' : 'DOWN',
     });
   });
 

@@ -194,9 +194,16 @@ export function applyOfficeScopePatch(
   let next: VirtualOfficeProject = { ...base };
   for (const sc of scopes) {
     if (sc === 'network') {
-      next = { ...next, networkTopology: incoming.networkTopology };
+      next = { ...next, networkTopology: incoming.networkTopology, crossSystemLinks: incoming.crossSystemLinks ?? next.crossSystemLinks ?? [] };
     } else if (sc === 'cctv') {
-      next = { ...next, cctvTopology: incoming.cctvTopology };
+      next = { ...next, cctvTopology: incoming.cctvTopology, crossSystemLinks: incoming.crossSystemLinks ?? next.crossSystemLinks ?? [] };
+    } else if (sc === 'connections') {
+      next = {
+        ...next,
+        networkTopology: incoming.networkTopology,
+        cctvTopology: incoming.cctvTopology,
+        crossSystemLinks: incoming.crossSystemLinks ?? [],
+      };
     } else if (sc === 'layout') {
       next = {
         ...next,
@@ -403,8 +410,19 @@ export async function saveCloudOfficeProjectComponent(
           lastSavedAt: now,
           updatedAt: now,
         };
-        if (scopes.includes('network')) patch.networkTopology = baseProj.networkTopology;
-        if (scopes.includes('cctv')) patch.cctvTopology = baseProj.cctvTopology;
+        if (scopes.includes('network')) {
+          patch.networkTopology = baseProj.networkTopology;
+          patch.crossSystemLinks = baseProj.crossSystemLinks ?? [];
+        }
+        if (scopes.includes('cctv')) {
+          patch.cctvTopology = baseProj.cctvTopology;
+          patch.crossSystemLinks = baseProj.crossSystemLinks ?? [];
+        }
+        if (scopes.includes('connections')) {
+          patch.networkTopology = baseProj.networkTopology;
+          patch.cctvTopology = baseProj.cctvTopology;
+          patch.crossSystemLinks = baseProj.crossSystemLinks ?? [];
+        }
         if (scopes.includes('layout')) {
           patch.floors = baseProj.floors;
           patch.serverRoom = baseProj.serverRoom;

@@ -22,6 +22,25 @@ import {
   getDeterministicMigratedId,
 } from '../src/services/projectService';
 import { createEmptyLearningProgress } from '../src/types/academy';
+import type { VirtualOfficeProject } from '../src/types/itWorld';
+import {
+  addBuildingDevice,
+  addDepartmentToFloor,
+  addFloorToBuilding,
+  buildValidatedOfficeSimulatorContext,
+  createBlankBuildingProject,
+  normalizeOfficeProject,
+} from '../src/engine/officeBuildingEngine';
+import {
+  UNIFIED_DEVICE_CATEGORIES,
+  assignCameraToNvr,
+  connectAnyOfficeDevices,
+  disconnectAnyOfficeConnection,
+  discoverReachableCamerasForNvr,
+  getAllOfficeConnections,
+  getAllOfficeDevices,
+} from '../src/engine/officeUnifiedEngine';
+import { validateOfficeFirestorePayload } from '../src/services/itWorldService';
 
 let passedCount = 0;
 function test(name: string, fn: () => void) {
@@ -3541,12 +3560,144 @@ async function runOfficeSaveDiagnosticsTests() {
   console.log('PASS: Test 9 — Save diagnostics catch invalid IDs/names/payloads/size/auth & classify errors cleanly');
 }
 
+async function runUnifiedOfficeBuilderTests() {
+  // Verify all 10 unified device categories exist and are populated
+  assert.equal(UNIFIED_DEVICE_CATEGORIES.length, 10);
+  for (const cat of UNIFIED_DEVICE_CATEGORIES) {
+    assert.ok(cat.items.length > 0, `Category ${cat.id} should have items`);
+  }
+
+  // Build blank 2-floor building from scratch
+  let proj = createBlankBuildingProject('Unified Test HQ');
+  const fl1 = proj.floors![0];
+  const fl2Res = addFloorToBuilding(proj, 'First Floor');
+  proj = fl2Res.project;
+  const fl2 = fl2Res.floor;
+
+  // Test 1: Security Dept (4 IP cameras + 1 PoE switch connected)
+  const secDeptRes = addDepartmentToFloor(proj, fl1.id, { name: 'Security Department', code: 'SEC', type: 'cctv-control' });
+  proj = secDeptRes.project;
+  const secDept = secDeptRes.department!;
+
+  const poeRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'poe-switch', scope: 'department', floorId: fl1.id, departmentId: secDept.id, x: 200, y: 200, label: 'SEC-POE-1' });
+  proj = poeRes.project;
+  const camIds: string[] = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const cRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'ip-bullet', scope: 'department', floorId: fl1.id, departmentId: secDept.id, x: 100 + i * 80, y: 100, label: `SEC-CAM-${i}`, ipAddress: `192.168.50.${10 + i}` });
+    proj = cRes.project;
+    camIds.push(cRes.placement.deviceRefId!);
+    const linkRes = connectAnyOfficeDevices(proj, { kind: 'cctv', deviceId: cRes.placement.deviceRefId! }, { kind: 'cctv', deviceId: poeRes.placement.deviceRefId! }, { cableType: 'ethernet-poe' });
+    assert.equal(linkRes.ok, true, `Camera ${i} should connect to PoE switch: ${linkRes.reason}`);
+    proj = linkRes.project;
+  }
+  passedCount += 1;
+  console.log('PASS: Unified Test 1 — Security Dept created with 4 IP cameras connected to 1 PoE switch');
+
+  // Test 2: IT Dept (1 network switch + 1 NVR connected together)
+  const itDeptRes = addDepartmentToFloor(proj, fl1.id, { name: 'IT Department', code: 'ITD', type: 'it' });
+  proj = itDeptRes.project;
+  const itDept = itDeptRes.department!;
+
+  const itSwRes = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: fl1.id, departmentId: itDept.id, x: 200, y: 200, label: 'IT-SW-1' });
+  proj = itSwRes.project;
+  const nvrRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'nvr', scope: 'department', floorId: fl1.id, departmentId: itDept.id, x: 340, y: 200, label: 'IT-NVR-1', ipAddress: '192.168.50.5' });
+  proj = nvrRes.project;
+
+  const nvrToSw = connectAnyOfficeDevices(proj, { kind: 'cctv', deviceId: nvrRes.placement.deviceRefId! }, { kind: 'network', deviceId: itSwRes.placement.deviceRefId! }, { cableType: 'ethernet', label: 'IT NVR to IT Switch' });
+  assert.equal(nvrToSw.ok, true, `IT NVR should connect to IT Network Switch: ${nvrToSw.reason}`);
+  assert.equal(nvrToSw.system, 'cross-system');
+  proj = nvrToSw.project;
+  passedCount += 1;
+  console.log('PASS: Unified Test 2 — IT Dept created with 1 network switch + 1 NVR bridged');
+
+  // Before bridging Security → IT, NVR MUST NOT discover any Security cameras!
+  const beforeBridge = discoverReachableCamerasForNvr(proj, nvrRes.placement.deviceRefId!)!;
+  assert.equal(beforeBridge.reachable.length, 0, 'Cameras must be unreachable before inter-dept bridge exists');
+  assert.equal(beforeBridge.unreachable.length, 4);
+
+  // Test 3: Connect Security PoE switch → IT Network switch (cross-dept, cross-system bridge)
+  const secToIt = connectAnyOfficeDevices(proj, { kind: 'cctv', deviceId: poeRes.placement.deviceRefId! }, { kind: 'network', deviceId: itSwRes.placement.deviceRefId! }, { cableType: 'ethernet', label: 'Security PoE Uplink to IT Switch' });
+  assert.equal(secToIt.ok, true, `Security PoE switch should bridge to IT Network switch: ${secToIt.reason}`);
+  assert.equal(secToIt.system, 'cross-system');
+  const bridgeConnId = secToIt.connectionId!;
+  proj = secToIt.project;
+  passedCount += 1;
+  console.log('PASS: Unified Test 3 — Security PoE switch bridged to IT Network switch');
+
+  // Test 4: IT NVR discovers all 4 Security cameras via real BFS path & adds them
+  const disc = discoverReachableCamerasForNvr(proj, nvrRes.placement.deviceRefId!)!;
+  assert.equal(disc.reachable.length, 4, 'All 4 Security cameras must be discovered across departments');
+  assert.equal(disc.unreachable.length, 0);
+  assert.ok(disc.reachable[0].pathNames.includes('IT-NVR-1'));
+  assert.ok(disc.reachable[0].pathNames.includes('IT-SW-1'));
+  assert.ok(disc.reachable[0].pathNames.includes('SEC-POE-1'));
+  for (const cid of camIds) {
+    const addRes = assignCameraToNvr(proj, nvrRes.placement.deviceRefId!, cid);
+    assert.equal(addRes.ok, true, addRes.reason);
+    proj = addRes.project;
+  }
+  const nvrAfterAdd = proj.cctvTopology.devices.find((d) => d.id === nvrRes.placement.deviceRefId!)!;
+  assert.equal(nvrAfterAdd.recorderConfig!.registeredCameraIds.length, 4);
+  passedCount += 1;
+  console.log('PASS: Unified Test 4 — IT NVR discovered and added all 4 Security cameras via real path');
+
+  // Test 5: Disconnect inter-department link → camera connectivity MUST be lost immediately!
+  const projDisconnected = disconnectAnyOfficeConnection(proj, bridgeConnId, 'cross-system');
+  const discAfterBreak = discoverReachableCamerasForNvr(projDisconnected, nvrRes.placement.deviceRefId!)!;
+  assert.equal(discAfterBreak.reachable.length, 0, 'Disconnecting inter-dept link must break reachability');
+  assert.equal(discAfterBreak.unreachable.length, 4);
+  const assignFail = assignCameraToNvr(projDisconnected, nvrRes.placement.deviceRefId!, camIds[0]);
+  assert.equal(assignFail.ok, false, 'Assigning unreachable camera must fail');
+  passedCount += 1;
+  console.log('PASS: Unified Test 5 — Disconnecting inter-dept link immediately breaks camera discovery/connectivity');
+
+  // Test 6: 2 floors → connect Floor 1 device to Floor 2 device
+  const fl2DeptRes = addDepartmentToFloor(proj, fl2.id, { name: 'Executive Dept', code: 'EXE', type: 'manager' });
+  proj = fl2DeptRes.project;
+  const fl2Dept = fl2DeptRes.department!;
+  const fl2SwRes = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: fl2.id, departmentId: fl2Dept.id, x: 200, y: 200, label: 'FL2-SW-1' });
+  proj = fl2SwRes.project;
+  const fl1ToFl2 = connectAnyOfficeDevices(proj, { kind: 'network', deviceId: itSwRes.placement.deviceRefId! }, { kind: 'network', deviceId: fl2SwRes.placement.deviceRefId! }, { cableType: 'fiber' });
+  assert.equal(fl1ToFl2.ok, true, fl1ToFl2.reason);
+  proj = fl1ToFl2.project;
+  const allConns = getAllOfficeConnections(proj);
+  assert.ok(allConns.some((c) => c.connectionScope === 'cross-floor' && c.isUp));
+  passedCount += 1;
+  console.log('PASS: Unified Test 6 — Floor 1 device connected to Floor 2 device over active fiber link');
+
+  // Test 7: Save (validate payload), reload (JSON roundtrip + normalize), verify zero loss or duplicates
+  const cleanSave = validateOfficeFirestorePayload(
+    proj as unknown as Record<string, unknown>,
+    `users/uid_test/officeProjects/${proj.id}`
+  );
+  const reloaded = normalizeOfficeProject(JSON.parse(JSON.stringify(cleanSave)) as VirtualOfficeProject);
+  assert.equal(reloaded.floors!.length, 2);
+  assert.equal(reloaded.crossSystemLinks!.length, 2);
+  assert.equal(getAllOfficeDevices(reloaded).length, getAllOfficeDevices(proj).length);
+  assert.equal(getAllOfficeConnections(reloaded).length, getAllOfficeConnections(proj).length);
+  const reloadedDisc = discoverReachableCamerasForNvr(reloaded, nvrRes.placement.deviceRefId!)!;
+  assert.equal(reloadedDisc.reachable.length, 4);
+  assert.equal(reloadedDisc.assignedCount, 4);
+  passedCount += 1;
+  console.log('PASS: Unified Test 7 — Save, reload & normalize restores all floors/depts/devices/bridge links/NVR assignments');
+
+  // Test 8: Reject invalid cross-system link (HDD/analog cam to Ethernet switch) & verify standalone simulator isolation
+  const hddRes = addBuildingDevice(reloaded, { kind: 'cctv', deviceType: 'hdd-storage', scope: 'department', floorId: fl1.id, departmentId: itDept.id, x: 400, y: 200, label: 'IT-HDD-1' });
+  const badBridge = connectAnyOfficeDevices(hddRes.project, { kind: 'cctv', deviceId: hddRes.placement.deviceRefId! }, { kind: 'network', deviceId: itSwRes.placement.deviceRefId! });
+  assert.equal(badBridge.ok, false, 'SATA HDD must never connect to an Ethernet network switch');
+  const standaloneCtx = buildValidatedOfficeSimulatorContext(undefined, undefined, undefined, 'network');
+  assert.equal(standaloneCtx, null);
+  passedCount += 1;
+  console.log('PASS: Unified Test 8 — Hardware port validation blocks invalid bridges & standalone simulators stay isolated');
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
   .then(() => runMultiFloorOfficeBuilderTests())
   .then(() => runDepartmentLayoutAndPersistenceTests())
   .then(() => runIntegratedSimulatorTests())
   .then(() => runOfficeSaveDiagnosticsTests())
+  .then(() => runUnifiedOfficeBuilderTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

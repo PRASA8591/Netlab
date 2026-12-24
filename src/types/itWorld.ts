@@ -58,7 +58,7 @@ export type OfficeMeasurementUnit = 'm' | 'ft';
 
 export type OfficeDepartmentSubView = 'layout' | 'network' | 'cctv';
 
-export type OfficeSaveScope = 'full' | 'metadata' | 'layout' | 'network' | 'cctv' | 'equipment';
+export type OfficeSaveScope = 'full' | 'metadata' | 'layout' | 'network' | 'cctv' | 'equipment' | 'connections';
 
 export interface OfficeSimulatorContext {
   officeProjectId: string;
@@ -99,15 +99,122 @@ export interface OfficeWall {
 
 export type OfficeMainView =
   | 'overview'
+  | 'global-office'
   | 'floor-view'
   | 'department'
   | 'topology'
+  | 'connections'
+  | 'inventory'
   | 'server-room'
   | 'virtual-pc'
   | 'traffic'
   | 'ai-engineer'
   | 'cctv-control'
   | 'it-tools';
+
+export interface OfficeCrossSystemLink {
+  id: string;
+  sourceKind: 'network' | 'cctv';
+  sourceDeviceId: string;
+  sourcePortId: string;
+  targetKind: 'network' | 'cctv';
+  targetDeviceId: string;
+  targetPortId: string;
+  cableType: 'ethernet' | 'ethernet-poe' | 'fiber';
+  label?: string;
+  purpose?: 'network' | 'cctv' | 'uplink' | 'backbone';
+  createdAt: number;
+}
+
+export interface OfficeDeviceRef {
+  kind: 'network' | 'cctv';
+  deviceId: string;
+  portId?: string;
+}
+
+export interface OfficeUnifiedDeviceRecord {
+  placementId: string;
+  deviceRefId?: string;
+  kind: OfficeEquipmentKind;
+  name: string;
+  deviceType: string;
+  category: string;
+  floorId?: string;
+  floorName: string;
+  departmentId?: string;
+  departmentName: string;
+  scope: OfficePlacementScope;
+  ipAddress: string;
+  macAddress: string;
+  vlanId?: number;
+  powerOn: boolean;
+  connectionCount: number;
+  connectionStatus: 'connected' | 'disconnected' | 'infra';
+  configStatus: 'configured' | 'partial' | 'unconfigured';
+  x: number;
+  y: number;
+}
+
+export type OfficeConnectionScope = 'same-room' | 'same-dept' | 'cross-dept' | 'cross-floor' | 'server-room';
+
+export interface OfficeUnifiedConnectionRecord {
+  id: string;
+  system: 'network' | 'cctv' | 'cross-system';
+  sourceKind: 'network' | 'cctv';
+  sourceDeviceId: string;
+  sourceName: string;
+  sourceType: string;
+  sourcePortId: string;
+  sourcePortName: string;
+  sourceFloorId?: string;
+  sourceFloorName: string;
+  sourceDepartmentId?: string;
+  sourceDepartmentName: string;
+  targetKind: 'network' | 'cctv';
+  targetDeviceId: string;
+  targetName: string;
+  targetType: string;
+  targetPortId: string;
+  targetPortName: string;
+  targetFloorId?: string;
+  targetFloorName: string;
+  targetDepartmentId?: string;
+  targetDepartmentName: string;
+  cableType: string;
+  connectionScope: OfficeConnectionScope;
+  isUp: boolean;
+  statusLabel: 'active' | 'down';
+  reason?: string;
+  label?: string;
+  estimatedLengthMeters: number;
+}
+
+export interface OfficeCameraDiscoveryEntry {
+  cameraId: string;
+  name: string;
+  type: string;
+  ipAddress: string;
+  floorId?: string;
+  floorName: string;
+  departmentId?: string;
+  departmentName: string;
+  powerOn: boolean;
+  reachable: boolean;
+  assignedToThisNvr: boolean;
+  assignedToOtherNvrName?: string;
+  pathNames: string[];
+  hopCount: number;
+  reason: string;
+}
+
+export interface OfficeCameraDiscoveryResult {
+  nvrId: string;
+  nvrName: string;
+  channels: number;
+  assignedCount: number;
+  reachable: OfficeCameraDiscoveryEntry[];
+  unreachable: OfficeCameraDiscoveryEntry[];
+}
 
 export type OfficeEquipmentKind = 'network' | 'cctv' | 'infra';
 
@@ -298,6 +405,8 @@ export interface VirtualOfficeProject {
   equipment: OfficeEquipmentPlacement[];
   networkTopology: TopologyState;
   cctvTopology: CctvTopologyState;
+  /** Persistent cross-system links bridging CCTV PoE/NVR/IP-Camera ↔ Network switches/routers/core */
+  crossSystemLinks?: OfficeCrossSystemLink[];
   vlanPlan: Array<{
     id: number;
     name: string;

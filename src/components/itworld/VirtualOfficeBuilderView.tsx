@@ -8,11 +8,14 @@ import {
   Bot,
   Briefcase,
   Building2,
+  Cable,
   Camera,
   ChevronRight,
+  Database,
   Download,
   ExternalLink,
   FileText,
+  Globe2,
   Layers,
   Menu,
   Monitor,
@@ -34,6 +37,7 @@ import type {
   OfficeCctvArchitecture,
   OfficeDepartment,
   OfficeDepartmentSubView,
+  OfficeDeviceRef,
   OfficeEquipmentKind,
   OfficeFloor,
   OfficeInfraDeviceType,
@@ -42,6 +46,7 @@ import type {
   OfficeMeasurementUnit,
   OfficeRoom,
   OfficeSaveScope,
+  OfficeUnifiedDeviceRecord,
   OfficeValidationIssue,
   OfficeWall,
   VirtualOfficeProject,
@@ -95,6 +100,13 @@ import { OfficeFloorPlanView } from './office/OfficeFloorPlanView';
 import { OfficeDepartmentCanvas } from './office/OfficeDepartmentCanvas';
 import { OfficeTopologyView } from './office/OfficeTopologyView';
 import { OfficeReportModal } from './office/OfficeReportModal';
+import { GlobalOfficeView } from './office/GlobalOfficeView';
+import { UnifiedConnectionManagerView } from './office/UnifiedConnectionManagerView';
+import { GlobalDeviceInventoryView } from './office/GlobalDeviceInventoryView';
+import { UnifiedDevicePanel } from './office/UnifiedDevicePanel';
+import { UnifiedConnectModal } from './office/UnifiedConnectModal';
+import { UnifiedDeviceConfigPanel } from './office/UnifiedDeviceConfigPanel';
+import { disconnectAnyOfficeConnection } from '../../engine/officeUnifiedEngine';
 import { VirtualWindowsPcView } from './VirtualWindowsPcView';
 import { TrafficMonitorView } from './TrafficMonitorView';
 import { AiNetworkEngineerView } from './AiNetworkEngineerView';
@@ -171,6 +183,9 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   const [statusMsg, setStatusMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [confirmConfig, setConfirmConfig] = useState<AdminConfirmConfig | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [connectInitialSource, setConnectInitialSource] = useState<OfficeDeviceRef | null>(null);
+  const [showUnifiedPalette, setShowUnifiedPalette] = useState(true);
 
   // Undo / Redo stack
   const [past, setPast] = useState<VirtualOfficeProject[]>([]);
@@ -582,6 +597,64 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
     setConfirmConfig(config);
   };
 
+  const openConnectModal = (src?: OfficeDeviceRef | null) => {
+    setConnectInitialSource(src || null);
+    setConnectModalOpen(true);
+  };
+
+  const handleRequestDisconnectUnified = (
+    connId: string,
+    system: 'network' | 'cctv' | 'cross-system',
+    label: string
+  ) => {
+    requestDelete({
+      variant: 'delete',
+      title: 'Remove Connection?',
+      message: `Disconnect ${system === 'cross-system' ? 'cross-system bridge' : system.toUpperCase()} link "${label}"?`,
+      itemName: label,
+      confirmLabel: 'Disconnect',
+      onConfirm: () => {
+        const next = disconnectAnyOfficeConnection(project, connId, system);
+        commit(next, true, 'connections');
+        flash('ok', `Disconnected "${label}".`);
+      },
+    });
+  };
+
+  const handleJumpToUnifiedDevice = (
+    kind: 'network' | 'cctv' | 'infra',
+    deviceId: string | undefined,
+    floorId?: string,
+    departmentId?: string,
+    placementId?: string
+  ) => {
+    const eq = placementId
+      ? project.equipment.find((e) => e.id === placementId)
+      : project.equipment.find((e) => e.kind === kind && e.deviceRefId === deviceId);
+    const targetFloor = floorId || eq?.floorId;
+    const targetDept = departmentId || eq?.departmentId;
+    if (eq?.scope === 'server-room' || (!targetDept && eq?.scope !== 'floor')) {
+      setActiveView('server-room');
+    } else if (targetDept && targetFloor) {
+      setSelectedFloorId(targetFloor);
+      setSelectedDepartmentId(targetDept);
+      setActiveView('department');
+    } else if (targetFloor) {
+      setSelectedFloorId(targetFloor);
+      setActiveView('floor-view');
+    }
+    if (eq) {
+      setSelectedPlacementId(eq.id);
+      setSelectedRoomId(null);
+      setSelectedWallId(null);
+      setInspectorTab('props');
+    }
+  };
+
+  const handleJumpToInventoryRecord = (rec: OfficeUnifiedDeviceRecord) => {
+    handleJumpToUnifiedDevice(rec.kind, rec.deviceRefId, rec.floorId, rec.departmentId, rec.placementId);
+  };
+
   const executeConfirm = async () => {
     if (!confirmConfig) return;
     setConfirmBusy(true);
@@ -701,8 +774,11 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
         <div className="flex items-center gap-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 overflow-x-auto max-w-full">
           {[
             { id: 'overview', label: 'Overview', icon: Building2 },
+            { id: 'global-office', label: 'Global Office', icon: Globe2 },
             { id: 'floor-view', label: 'Floor Plan', icon: Layers },
-            { id: 'department', label: 'Department', icon: SlidersHorizontal },
+            { id: 'department', label: 'Unified Lab', icon: SlidersHorizontal },
+            { id: 'connections', label: 'Connections', icon: Cable },
+            { id: 'inventory', label: 'Inventory', icon: Database },
             { id: 'topology', label: 'Topology', icon: Network },
             { id: 'server-room', label: 'Server Room', icon: Server },
           ].map((tab) => {
@@ -1207,6 +1283,39 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             />
           )}
 
+          {activeView === 'global-office' && (
+            <GlobalOfficeView
+              project={project}
+              onOpenDepartment={(flId, deptId) => {
+                setSelectedFloorId(flId);
+                setSelectedDepartmentId(deptId);
+                setSelectedPlacementId(null);
+                setActiveView('department');
+              }}
+              onOpenServerRoom={() => setActiveView('server-room')}
+              onOpenConnectModal={() => openConnectModal(null)}
+              onOpenConnectionManager={() => setActiveView('connections')}
+            />
+          )}
+
+          {activeView === 'connections' && (
+            <UnifiedConnectionManagerView
+              project={project}
+              onOpenConnectModal={() => openConnectModal(null)}
+              onRequestDisconnect={handleRequestDisconnectUnified}
+              onJumpToDevice={(kind, deviceId, flId, deptId) =>
+                handleJumpToUnifiedDevice(kind, deviceId, flId, deptId)
+              }
+            />
+          )}
+
+          {activeView === 'inventory' && (
+            <GlobalDeviceInventoryView
+              project={project}
+              onSelectDevice={handleJumpToInventoryRecord}
+            />
+          )}
+
           {activeView === 'floor-view' && activeFloor && (
             <OfficeFloorPlanView
               project={project}
@@ -1264,17 +1373,61 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           )}
 
           {(activeView === 'department' || activeView === 'server-room') && (
-            <OfficeDepartmentCanvas
-              project={project}
-              mode={activeView === 'server-room' ? 'server-room' : 'department'}
-              deptSubView={deptSubView}
-              onChangeDeptSubView={setDeptSubView}
-              department={activeView === 'department' ? activeDept : undefined}
-              rooms={scopedCanvasRooms}
-              equipment={scopedCanvasEquipment}
-              selectedPlacementId={selectedPlacementId}
-              selectedRoomId={selectedRoomId}
-              selectedWallId={selectedWallId}
+            <div className="flex-1 flex min-h-0 overflow-hidden relative">
+              {showUnifiedPalette && (
+                <div className="hidden md:flex w-56 xl:w-60 shrink-0 min-h-0">
+                  <UnifiedDevicePanel
+                    onAddDevice={(item) => {
+                      const baseX = 120 + (scopedCanvasEquipment.length % 6) * 70;
+                      const baseY = 120 + Math.floor((scopedCanvasEquipment.length % 18) / 6) * 70;
+                      const res = addBuildingDevice(project, {
+                        kind: item.kind,
+                        deviceType: item.type,
+                        scope: activeView === 'server-room' ? 'server-room' : 'department',
+                        floorId: activeFloor?.id,
+                        departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                        x: baseX,
+                        y: baseY,
+                        label: item.defaultLabel,
+                      });
+                      commit(res.project, true, 'full');
+                      setSelectedPlacementId(res.placement.id);
+                      setInspectorTab('props');
+                      flash('ok', `Added ${res.placement.label} to workspace.`);
+                    }}
+                    onCloseMobile={() => setShowUnifiedPalette(false)}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowUnifiedPalette((v) => !v)}
+                title={showUnifiedPalette ? 'Hide Unified Device Panel' : 'Show Unified Device Panel'}
+                className="hidden md:flex items-center justify-center absolute top-1/2 -translate-y-1/2 z-10 w-5 h-16 rounded-r-md border border-l-0 border-[var(--nl-border)] bg-[var(--nl-bg-surface)] text-[10px] font-bold text-[var(--nl-text-muted)] hover:text-sky-400 shadow"
+                style={{ left: showUnifiedPalette ? '14rem' : '0px' }}
+              >
+                {showUnifiedPalette ? '‹' : '›'}
+              </button>
+              <OfficeDepartmentCanvas
+                project={project}
+                mode={activeView === 'server-room' ? 'server-room' : 'department'}
+                deptSubView={deptSubView}
+                onChangeDeptSubView={setDeptSubView}
+                department={activeView === 'department' ? activeDept : undefined}
+                rooms={scopedCanvasRooms}
+                equipment={scopedCanvasEquipment}
+                selectedPlacementId={selectedPlacementId}
+                selectedRoomId={selectedRoomId}
+                selectedWallId={selectedWallId}
+                unifiedMode={true}
+                onOpenCrossConnect={() =>
+                  openConnectModal(
+                    selectedPlacement?.deviceRefId &&
+                      (selectedPlacement.kind === 'network' || selectedPlacement.kind === 'cctv')
+                      ? { kind: selectedPlacement.kind, deviceId: selectedPlacement.deviceRefId }
+                      : null
+                  )
+                }
               onSelectPlacement={(id) => {
                 setSelectedPlacementId(id);
                 if (id) {
@@ -1413,6 +1566,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 }, true, 'layout');
               }}
             />
+            </div>
           )}
 
           {activeView === 'topology' && (
@@ -1518,9 +1672,9 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           )}
         </main>
 
-        {/* Right-Hand Properties & Diagnostics Inspector (hidden during full-width live IT World lab tabs) */}
-        {!['virtual-pc', 'traffic', 'ai-engineer', 'cctv-control', 'it-tools'].includes(activeView) && (
-        <aside className="hidden xl:flex flex-col w-72 shrink-0 bg-[var(--nl-bg-surface)] border-l border-[var(--nl-border)] overflow-hidden">
+        {/* Right-Hand Properties & Diagnostics Inspector (hidden during full-width live views) */}
+        {!['virtual-pc', 'traffic', 'ai-engineer', 'cctv-control', 'it-tools', 'global-office', 'connections', 'inventory'].includes(activeView) && (
+        <aside className="hidden lg:flex flex-col w-72 xl:w-80 shrink-0 bg-[var(--nl-bg-surface)] border-l border-[var(--nl-border)] overflow-hidden">
           <div className="grid grid-cols-4 border-b border-[var(--nl-border)] shrink-0">
             {[
               { id: 'props', label: 'Props' },
@@ -1547,356 +1701,30 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             {inspectorTab === 'props' && (
               <>
                 {selectedPlacement ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[var(--nl-text-primary)]">Device Properties</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          requestDelete({
-                            variant: 'delete',
-                            title: 'Remove Equipment?',
-                            message: `Remove "${selectedPlacement.label}" and all of its attached cables?`,
-                            itemName: selectedPlacement.label,
-                            onConfirm: () => {
-                              commit(removeBuildingDevice(project, selectedPlacement.id));
-                              setSelectedPlacementId(null);
-                            },
-                          });
-                        }}
-                        className="p-1 rounded hover:bg-red-500/15 text-red-400"
-                        title="Remove device"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-1">Label / Hostname</label>
-                      <input
-                        value={selectedPlacement.label}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          commit({
-                            ...project,
-                            equipment: project.equipment.map((eq) =>
-                              eq.id === selectedPlacement.id ? { ...eq, label: val } : eq
-                            ),
-                            networkTopology: selectedNetDevice
-                              ? {
-                                  ...project.networkTopology,
-                                  devices: project.networkTopology.devices.map((d) =>
-                                    d.id === selectedNetDevice.id ? { ...d, name: val } : d
-                                  ),
-                                }
-                              : project.networkTopology,
-                            cctvTopology: selectedCctvDevice
-                              ? {
-                                  ...project.cctvTopology,
-                                  devices: project.cctvTopology.devices.map((d) =>
-                                    d.id === selectedCctvDevice.id ? { ...d, name: val } : d
-                                  ),
-                                }
-                              : project.cctvTopology,
-                          }, false);
-                        }}
-                        className="w-full px-2 py-1.5 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs"
-                      />
-                    </div>
-
-                    {selectedNetDevice && (
-                      <div className="space-y-2.5 pt-2 border-t border-[var(--nl-border)]/70">
-                        <label className="flex items-center justify-between text-[11px]">
-                          <span>Power State</span>
-                          <input
-                            type="checkbox"
-                            checked={selectedNetDevice.powerOn}
-                            onChange={(e) =>
-                              commit({
-                                ...project,
-                                networkTopology: {
-                                  ...project.networkTopology,
-                                  devices: project.networkTopology.devices.map((d) =>
-                                    d.id === selectedNetDevice.id ? { ...d, powerOn: e.target.checked } : d
-                                  ),
-                                },
-                              }, true, 'network')
-                            }
-                          />
-                        </label>
-                        {selectedNetDevice.interfaces[0] && (
-                          <>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">
-                                IPv4 Address ({selectedNetDevice.interfaces[0].name})
-                              </label>
-                              <input
-                                value={selectedNetDevice.interfaces[0].ipAddress || ''}
-                                onChange={(e) => {
-                                  const ip = e.target.value;
-                                  commit({
-                                    ...project,
-                                    networkTopology: {
-                                      ...project.networkTopology,
-                                      devices: project.networkTopology.devices.map((d) =>
-                                        d.id === selectedNetDevice.id
-                                          ? {
-                                              ...d,
-                                              interfaces: d.interfaces.map((iface, idx) =>
-                                                idx === 0 ? { ...iface, ipAddress: ip } : iface
-                                              ),
-                                            }
-                                          : d
-                                      ),
-                                    },
-                                  }, false, 'network');
-                                }}
-                                placeholder="192.168.20.10"
-                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Subnet Mask</label>
-                              <input
-                                value={selectedNetDevice.interfaces[0].subnetMask || '255.255.255.0'}
-                                onChange={(e) => {
-                                  const mask = e.target.value;
-                                  commit({
-                                    ...project,
-                                    networkTopology: {
-                                      ...project.networkTopology,
-                                      devices: project.networkTopology.devices.map((d) =>
-                                        d.id === selectedNetDevice.id
-                                          ? {
-                                              ...d,
-                                              interfaces: d.interfaces.map((iface, idx) =>
-                                                idx === 0 ? { ...iface, subnetMask: mask } : iface
-                                              ),
-                                            }
-                                          : d
-                                      ),
-                                    },
-                                  }, false, 'network');
-                                }}
-                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
-                              />
-                            </div>
-                          </>
-                        )}
-                        <div>
-                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Default Gateway</label>
-                          <input
-                            value={selectedNetDevice.defaultGateway || ''}
-                            onChange={(e) => {
-                              const gw = e.target.value;
-                              commit({
-                                ...project,
-                                networkTopology: {
-                                  ...project.networkTopology,
-                                  devices: project.networkTopology.devices.map((d) =>
-                                    d.id === selectedNetDevice.id ? { ...d, defaultGateway: gw } : d
-                                  ),
-                                },
-                              }, false, 'network');
-                            }}
-                            placeholder="192.168.20.1"
-                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">VLAN ID</label>
-                          <input
-                            type="number"
-                            value={selectedPlacement.vlanId ?? ''}
-                            onChange={(e) => {
-                              const v = Number(e.target.value) || undefined;
-                              commit({
-                                ...project,
-                                equipment: project.equipment.map((eq) =>
-                                  eq.id === selectedPlacement.id ? { ...eq, vlanId: v } : eq
-                                ),
-                              }, false, 'layout');
-                            }}
-                            className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
-                          />
-                        </div>
-                        {selectedNetDevice.interfaces[0]?.macAddress && (
-                          <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                            <span className="text-[var(--nl-text-muted)]">MAC (Sim)</span>
-                            <span className="font-mono text-[var(--nl-text-primary)]">{selectedNetDevice.interfaces[0].macAddress}</span>
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                          <span className="text-[var(--nl-text-muted)]">Interfaces</span>
-                          <span className="font-mono text-[var(--nl-text-primary)]">{selectedNetDevice.interfaces.length} port(s)</span>
-                        </div>
-                        {selectedNetDevice.type === 'server' && (
-                          <div className="px-2 py-1.5 rounded bg-sky-500/10 border border-sky-500/25 text-[10px] text-sky-300 leading-snug">
-                            Configure full server services (DNS, DHCP, Web, File, Mail) in the integrated Network Simulator.
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {selectedCctvDevice && (
-                      <div className="space-y-2.5 pt-2 border-t border-[var(--nl-border)]/70">
-                        <div className="px-2 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-400">
-                          SIMULATED CCTV Hardware Config
-                        </div>
-                        <label className="flex items-center justify-between text-[11px]">
-                          <span>Power State</span>
-                          <input
-                            type="checkbox"
-                            checked={selectedCctvDevice.powerOn}
-                            onChange={(e) =>
-                              commit({
-                                ...project,
-                                cctvTopology: {
-                                  ...project.cctvTopology,
-                                  devices: project.cctvTopology.devices.map((d) =>
-                                    d.id === selectedCctvDevice.id ? { ...d, powerOn: e.target.checked } : d
-                                  ),
-                                },
-                              }, true, 'cctv')
-                            }
-                          />
-                        </label>
-                        {selectedCctvDevice.cameraConfig && (
-                          <>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)] mb-0.5">Camera IP</label>
-                              <input
-                                value={selectedCctvDevice.cameraConfig.ipAddress || ''}
-                                onChange={(e) => {
-                                  const ip = e.target.value;
-                                  commit({
-                                    ...project,
-                                    cctvTopology: {
-                                      ...project.cctvTopology,
-                                      devices: project.cctvTopology.devices.map((d) =>
-                                        d.id === selectedCctvDevice.id && d.cameraConfig
-                                          ? { ...d, cameraConfig: { ...d.cameraConfig, ipAddress: ip } }
-                                          : d
-                                      ),
-                                    },
-                                  }, false, 'cctv');
-                                }}
-                                className="w-full px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)] font-mono text-[11px]"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
-                                Aim Angle: {selectedPlacement.cameraAngleDeg ?? 0}°
-                              </label>
-                              <input
-                                type="range"
-                                min={0}
-                                max={360}
-                                value={selectedPlacement.cameraAngleDeg ?? 0}
-                                onChange={(e) =>
-                                  commit({
-                                    ...project,
-                                    equipment: project.equipment.map((eq) =>
-                                      eq.id === selectedPlacement.id
-                                        ? { ...eq, cameraAngleDeg: Number(e.target.value) }
-                                        : eq
-                                    ),
-                                  }, false, 'layout')
-                                }
-                                className="w-full"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
-                                FOV: {selectedPlacement.fovDeg ?? 82}°
-                              </label>
-                              <input
-                                type="range"
-                                min={30}
-                                max={140}
-                                value={selectedPlacement.fovDeg ?? 82}
-                                onChange={(e) =>
-                                  commit({
-                                    ...project,
-                                    equipment: project.equipment.map((eq) =>
-                                      eq.id === selectedPlacement.id
-                                        ? { ...eq, fovDeg: Number(e.target.value) }
-                                        : eq
-                                    ),
-                                  }, false, 'layout')
-                                }
-                                className="w-full"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] uppercase text-[var(--nl-text-muted)]">
-                                Range: {selectedPlacement.rangeMeters ?? 12}m
-                              </label>
-                              <input
-                                type="range"
-                                min={4}
-                                max={40}
-                                value={selectedPlacement.rangeMeters ?? 12}
-                                onChange={(e) =>
-                                  commit({
-                                    ...project,
-                                    equipment: project.equipment.map((eq) =>
-                                      eq.id === selectedPlacement.id
-                                        ? { ...eq, rangeMeters: Number(e.target.value) }
-                                        : eq
-                                    ),
-                                  }, false, 'layout')
-                                }
-                                className="w-full"
-                              />
-                            </div>
-                          </>
-                        )}
-                        {selectedCctvDevice.recorderConfig && (
-                          <div className="space-y-2 pt-2 border-t border-[var(--nl-border)]/70">
-                            <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                              <span className="text-[var(--nl-text-muted)]">Registered Cameras</span>
-                              <span className="font-mono text-[var(--nl-text-primary)]">
-                                {selectedCctvDevice.recorderConfig.registeredCameraIds.length} / {selectedCctvDevice.recorderConfig.channels}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[var(--nl-bg-app)] border border-[var(--nl-border)]">
-                              <span className="text-[var(--nl-text-muted)]">HDD Capacity</span>
-                              <span className="font-mono text-[var(--nl-text-primary)]">
-                                {selectedCctvDevice.recorderConfig.builtInHddTb} TB
-                              </span>
-                            </div>
-                            <label className="flex items-center justify-between text-[11px]">
-                              <span>HDD Formatted (Sim)</span>
-                              <input
-                                type="checkbox"
-                                checked={selectedCctvDevice.recorderConfig.hddFormatted}
-                                onChange={(e) =>
-                                  commit({
-                                    ...project,
-                                    cctvTopology: {
-                                      ...project.cctvTopology,
-                                      devices: project.cctvTopology.devices.map((d) =>
-                                        d.id === selectedCctvDevice.id && d.recorderConfig
-                                          ? {
-                                              ...d,
-                                              recorderConfig: {
-                                                ...d.recorderConfig,
-                                                hddFormatted: e.target.checked,
-                                              },
-                                            }
-                                          : d
-                                      ),
-                                    },
-                                  }, true, 'cctv')
-                                }
-                              />
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <UnifiedDeviceConfigPanel
+                    project={project}
+                    placement={selectedPlacement}
+                    netDevice={selectedNetDevice}
+                    cctvDevice={selectedCctvDevice}
+                    onCommit={commit}
+                    onRequestDeleteDevice={(pl) => {
+                      requestDelete({
+                        variant: 'delete',
+                        title: 'Remove Equipment?',
+                        message: `Remove "${pl.label}" and all of its attached cables?`,
+                        itemName: pl.label,
+                        confirmLabel: 'Confirm Delete',
+                        onConfirm: () => {
+                          commit(removeBuildingDevice(project, pl.id), true, 'full');
+                          setSelectedPlacementId(null);
+                          flash('ok', `Removed "${pl.label}".`);
+                        },
+                      });
+                    }}
+                    onRequestDisconnect={handleRequestDisconnectUnified}
+                    onOpenConnectFromDevice={(src) => openConnectModal(src)}
+                    onFlash={flash}
+                  />
                 ) : selectedRoom ? (
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
@@ -2527,6 +2355,18 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
         defaultFloorId={selectedFloorId}
         defaultDepartmentId={selectedDepartmentId}
         onClose={() => setReportOpen(false)}
+      />
+
+      {/* Reusable Cross-Department / Cross-System Connect Modal */}
+      <UnifiedConnectModal
+        open={connectModalOpen}
+        project={project}
+        initialSource={connectInitialSource}
+        onClose={() => setConnectModalOpen(false)}
+        onConnected={(nextProj, summary) => {
+          commit(nextProj, true, 'connections');
+          flash('ok', summary);
+        }}
       />
 
       {/* Reusable Delete Confirmation Modal */}
