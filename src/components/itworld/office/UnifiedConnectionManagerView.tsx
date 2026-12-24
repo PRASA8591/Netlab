@@ -2,22 +2,31 @@ import React, { useMemo, useState } from 'react';
 import {
   Cable,
   ExternalLink,
+  GitBranch,
+  Info,
   Link2,
   Plus,
   Search,
+  Trash2,
   Unlink,
 } from 'lucide-react';
 import type {
   OfficeConnectionScope,
+  OfficeStructuralLink,
   OfficeUnifiedConnectionRecord,
   VirtualOfficeProject,
 } from '../../../types/itWorld';
-import { getAllOfficeConnections } from '../../../engine/officeUnifiedEngine';
+import {
+  getAllOfficeConnections,
+  resolveStructuralEndpointLabel,
+} from '../../../engine/officeUnifiedEngine';
 
 interface UnifiedConnectionManagerViewProps {
   project: VirtualOfficeProject;
   onOpenConnectModal: () => void;
+  onOpenStructuralConnect: () => void;
   onRequestDisconnect: (connId: string, system: 'network' | 'cctv' | 'cross-system', label: string) => void;
+  onRequestRemoveStructuralLink: (link: OfficeStructuralLink, label: string) => void;
   onJumpToDevice: (kind: 'network' | 'cctv', deviceId: string, floorId?: string, departmentId?: string) => void;
 }
 
@@ -32,7 +41,9 @@ const SCOPE_LABELS: Record<OfficeConnectionScope, { label: string; cls: string }
 export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerViewProps> = ({
   project,
   onOpenConnectModal,
+  onOpenStructuralConnect,
   onRequestDisconnect,
+  onRequestRemoveStructuralLink,
   onJumpToDevice,
 }) => {
   const [search, setSearch] = useState('');
@@ -41,6 +52,7 @@ export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerView
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'down'>('all');
   const [selectedConn, setSelectedConn] = useState<OfficeUnifiedConnectionRecord | null>(null);
 
+  const structuralLinks = project.structuralLinks || [];
   const allConnections = useMemo(() => getAllOfficeConnections(project), [project]);
 
   const filtered = useMemo(() => {
@@ -65,47 +77,56 @@ export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerView
 
   const summary = useMemo(() => {
     return {
+      structural: structuralLinks.length,
       total: allConnections.length,
       network: allConnections.filter((c) => c.system === 'network').length,
       cctv: allConnections.filter((c) => c.system === 'cctv').length,
       bridge: allConnections.filter((c) => c.system === 'cross-system').length,
-      crossFloor: allConnections.filter((c) => c.connectionScope === 'cross-floor').length,
       down: allConnections.filter((c) => !c.isUp).length,
     };
-  }, [allConnections]);
+  }, [allConnections, structuralLinks.length]);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--nl-bg-app)]">
+    <div className="flex-1 flex flex-col min-h-0 overflow-y-auto bg-[var(--nl-bg-app)]">
       {/* Header */}
       <div className="px-4 py-3 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface)] flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2">
           <Cable className="w-5 h-5 text-sky-400" />
           <div>
             <h2 className="text-sm font-bold text-[var(--nl-text-primary)]">
-              Global Connection Manager
+              Office Connections Manager
             </h2>
             <p className="text-[11px] text-[var(--nl-text-muted)]">
-              Project-wide view of all Network, CCTV, Cross-Department, Cross-Floor &amp; Cross-System Bridge links.
+              Manage Structural Building Relationships separately from Simulated Device-to-Device Links.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenConnectModal}
-          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5"
-        >
-          <Plus className="w-3.5 h-3.5" /> New Connection
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={onOpenStructuralConnect}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <GitBranch className="w-3.5 h-3.5" /> Connect Depts / Floors
+          </button>
+          <button
+            type="button"
+            onClick={onOpenConnectModal}
+            className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> Link Devices
+          </button>
+        </div>
       </div>
 
       {/* Summary KPIs */}
       <div className="px-4 py-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 shrink-0">
         {[
-          { label: 'Total Links', val: summary.total, cls: 'text-[var(--nl-text-primary)]' },
+          { label: 'Structural Links', val: summary.structural, cls: 'text-emerald-400' },
+          { label: 'Device Links', val: summary.total, cls: 'text-[var(--nl-text-primary)]' },
           { label: 'Network Links', val: summary.network, cls: 'text-sky-400' },
           { label: 'CCTV Links', val: summary.cctv, cls: 'text-teal-400' },
           { label: 'Bridge Links', val: summary.bridge, cls: 'text-purple-400' },
-          { label: 'Cross-Floor', val: summary.crossFloor, cls: 'text-amber-400' },
           { label: 'Down Links', val: summary.down, cls: summary.down > 0 ? 'text-red-400' : 'text-emerald-400' },
         ].map((k) => (
           <div
@@ -118,8 +139,99 @@ export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerView
         ))}
       </div>
 
-      {/* Filter Toolbar */}
-      <div className="px-4 pb-3 flex flex-wrap items-center gap-2 shrink-0">
+      {/* Section A: Structural Building Connections */}
+      <div className="px-4 pb-4 space-y-2">
+        <div className="rounded-xl border border-emerald-500/35 bg-[var(--nl-bg-surface)] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[var(--nl-border)] bg-emerald-500/5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--nl-text-primary)]">
+              <GitBranch className="w-4 h-4 text-emerald-400" />
+              Structural Office Connections ({structuralLinks.length})
+            </div>
+            <span className="text-[10px] text-[var(--nl-text-muted)] flex items-center gap-1">
+              <Info className="w-3 h-3 text-emerald-400" />
+              Does NOT create automatic device connectivity
+            </span>
+          </div>
+          {structuralLinks.length === 0 ? (
+            <div className="p-4 text-xs text-[var(--nl-text-muted)] text-center">
+              No structural department or floor connections defined yet. Click &ldquo;Connect Depts / Floors&rdquo; above.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs min-w-[680px]">
+                <thead className="bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] text-[10px] uppercase text-[var(--nl-text-muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Source Location</th>
+                    <th className="px-3 py-2">Destination Location</th>
+                    <th className="px-3 py-2">Type</th>
+                    <th className="px-3 py-2">Medium</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--nl-border)]/60">
+                  {structuralLinks.map((lk) => {
+                    const src = resolveStructuralEndpointLabel(project, {
+                      type: lk.sourceType,
+                      floorId: lk.sourceFloorId,
+                      departmentId: lk.sourceDepartmentId,
+                    });
+                    const dst = resolveStructuralEndpointLabel(project, {
+                      type: lk.targetType,
+                      floorId: lk.targetFloorId,
+                      departmentId: lk.targetDepartmentId,
+                    });
+                    return (
+                      <tr key={lk.id} className="hover:bg-[var(--nl-bg-surface-2)]/40">
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-[var(--nl-text-primary)]">{src.departmentName}</div>
+                          <div className="text-[10px] text-[var(--nl-text-muted)]">{src.floorName}</div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-[var(--nl-text-primary)]">{dst.departmentName}</div>
+                          <div className="text-[10px] text-[var(--nl-text-muted)]">{dst.floorName}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-emerald-300">{lk.linkKind}</td>
+                        <td className="px-3 py-2 font-mono text-[10px] text-[var(--nl-text-secondary)]">{lk.medium}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                              lk.status === 'provisioned'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : lk.status === 'planned'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-slate-500/20 text-slate-300'
+                            }`}
+                          >
+                            {lk.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestRemoveStructuralLink(lk, `${src.departmentName} ↔ ${dst.departmentName}`)
+                            }
+                            className="px-2 py-1 rounded bg-red-500/15 hover:bg-red-500/25 text-red-400 text-[10px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" /> Remove
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Section B: Simulated Device-to-Device Connections */}
+      <div className="px-4 pb-2 flex flex-wrap items-center gap-2 shrink-0">
+        <div className="text-xs font-bold text-[var(--nl-text-primary)] mr-2">
+          Simulated Device Links ({filtered.length})
+        </div>
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-[var(--nl-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
@@ -161,8 +273,7 @@ export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerView
         </select>
       </div>
 
-      {/* Connections Table */}
-      <div className="flex-1 overflow-auto px-4 pb-4">
+      <div className="px-4 pb-4">
         <div className="rounded-xl border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] overflow-x-auto">
           <table className="w-full text-left text-xs min-w-[820px]">
             <thead className="bg-[var(--nl-bg-surface-2)] border-b border-[var(--nl-border)] text-[10px] uppercase text-[var(--nl-text-muted)]">
@@ -267,37 +378,14 @@ export const UnifiedConnectionManagerView: React.FC<UnifiedConnectionManagerView
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-xs text-[var(--nl-text-muted)]">
-                    <Link2 className="w-5 h-5 mx-auto mb-1 opacity-50" />
-                    No connections match your current filter. Click &ldquo;New Connection&rdquo; to link any compatible devices across departments or floors.
+                    <Link2 className="w-5 h-5 mx-auto mb-1 opacity-40" />
+                    No simulated device connections match your filters. Open the Integrated Simulator or click &ldquo;Link Devices&rdquo;.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
-
-        {/* Selected Link Detail Bar */}
-        {selectedConn && (
-          <div className="mt-3 p-3 rounded-xl border border-sky-500/35 bg-sky-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-bold text-[var(--nl-text-primary)]">
-                {selectedConn.label || `${selectedConn.sourceName} ↔ ${selectedConn.targetName}`}
-              </div>
-              <div className="text-[11px] text-[var(--nl-text-secondary)]">
-                {selectedConn.sourceFloorName} / {selectedConn.sourceDepartmentName} ({selectedConn.sourcePortName}) →{' '}
-                {selectedConn.targetFloorName} / {selectedConn.targetDepartmentName} ({selectedConn.targetPortName}) ·{' '}
-                {selectedConn.reason || selectedConn.statusLabel}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedConn(null)}
-              className="text-[10px] underline text-[var(--nl-text-muted)]"
-            >
-              Close details
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -30,15 +30,19 @@ import {
   buildValidatedOfficeSimulatorContext,
   createBlankBuildingProject,
   normalizeOfficeProject,
+  removeDepartmentFromBuilding,
+  removeFloorFromBuilding,
 } from '../src/engine/officeBuildingEngine';
 import {
   UNIFIED_DEVICE_CATEGORIES,
+  addStructuralLink,
   assignCameraToNvr,
   connectAnyOfficeDevices,
   disconnectAnyOfficeConnection,
   discoverReachableCamerasForNvr,
   getAllOfficeConnections,
   getAllOfficeDevices,
+  removeStructuralLink,
 } from '../src/engine/officeUnifiedEngine';
 import { validateOfficeFirestorePayload } from '../src/services/itWorldService';
 
@@ -2768,11 +2772,15 @@ async function runMultiFloorOfficeBuilderTests() {
     'it-world',
     'academy',
     'tools',
-    'admin',
     'account',
     'office-builder',
   ];
-  assert.equal(APP_GUIDE_MODULES.length, 9, `Expected 9 guide modules, got ${APP_GUIDE_MODULES.length}`);
+  assert.equal(APP_GUIDE_MODULES.length, 8, `Expected 8 guide modules (admin removed), got ${APP_GUIDE_MODULES.length}`);
+  assert.equal(
+    APP_GUIDE_MODULES.some((m) => (m.id as string) === 'admin'),
+    false,
+    'APP_GUIDE_MODULES must not include admin-only module'
+  );
   expectedModuleIds.forEach((modId) => {
     assert.ok(
       APP_GUIDE_MODULES.some((m) => m.id === modId),
@@ -2781,7 +2789,7 @@ async function runMultiFloorOfficeBuilderTests() {
   });
 
   const allAppGuideSections = [...APP_GUIDE_PART_1, ...APP_GUIDE_PART_2];
-  assert.equal(allAppGuideSections.length, 34, `Expected 34 app-wide guide sections, got ${allAppGuideSections.length}`);
+  assert.equal(allAppGuideSections.length, 31, `Expected 31 app-wide guide sections, got ${allAppGuideSections.length}`);
   const seenAppGuideIds = new Set<string>();
   allAppGuideSections.forEach((sec, idx) => {
     assert.equal(sec.number, idx + 1, `Expected sequential app guide number ${idx + 1}, got ${sec.number}`);
@@ -2801,11 +2809,17 @@ async function runMultiFloorOfficeBuilderTests() {
     assert.ok(sec.example.si.trim().length > 5, `Missing SI example on app guide section ${sec.number}`);
     assert.ok(sec.tips.en.length >= 1 && sec.tips.en.every((t) => t.trim().length > 3), `Missing EN tips on app guide section ${sec.number}`);
     assert.ok(sec.tips.si.length >= 1 && sec.tips.si.every((t) => t.trim().length > 3), `Missing SI tips on app guide section ${sec.number}`);
-    if (sec.number >= 29 && sec.number <= 31) {
-      assert.equal(sec.adminOnly, true, `Admin guide section ${sec.number} must have adminOnly === true`);
-    }
+    assert.equal('adminOnly' in sec, false, `Guide section ${sec.number} must not contain adminOnly`);
+    const blob = JSON.stringify(sec).toLowerCase();
+    assert.ok(!blob.includes('super admin'), `Guide section ${sec.number} must not mention Super Admin`);
+    assert.ok(!blob.includes('punsaraprasanna'), `Guide section ${sec.number} must not expose private email`);
+    assert.ok(!blob.includes('quizkeys'), `Guide section ${sec.number} must not expose internal quizKeys collection`);
   });
-  assert.equal(allAppGuideSections.length + allGuideSections.length, 74, 'Combined User Guide must total 74 sections');
+  assert.equal(allAppGuideSections.length + allGuideSections.length, 71, 'Combined User Guide must total 71 sections');
+
+  const howToUseSrc = fs.readFileSync(path.resolve('src/components/itworld/office/OfficeHowToUseView.tsx'), 'utf8');
+  assert.ok(!howToUseSrc.includes('adminOnly'), 'OfficeHowToUseView must not render adminOnly badges');
+  assert.ok(!howToUseSrc.includes('Admin Only'), 'OfficeHowToUseView must not contain Admin Only text');
 
   // Verify Virtual IT Office Builder integrates all 5 live IT World labs
   const officeBuilderSrc = fs.readFileSync(path.resolve('src/components/itworld/VirtualOfficeBuilderView.tsx'), 'utf8');
@@ -2819,11 +2833,11 @@ async function runMultiFloorOfficeBuilderTests() {
     assert.ok(officeBuilderSrc.includes(viewName), `VirtualOfficeBuilderView must integrate ${viewName}`);
   }
   const itWorldTypesSrc = fs.readFileSync(path.resolve('src/types/itWorld.ts'), 'utf8');
-  for (const tabId of ["'virtual-pc'", "'traffic'", "'ai-engineer'", "'cctv-control'", "'it-tools'"]) {
+  for (const tabId of ["'virtual-pc'", "'traffic'", "'ai-engineer'", "'cctv-control'", "'it-tools'", "'integrated-simulator'"]) {
     assert.ok(itWorldTypesSrc.includes(tabId), `OfficeMainView must include tab ${tabId}`);
   }
   passedCount += 1;
-  console.log('PASS: 74-section bilingual User Guide (34 app-wide + 40 office), adminOnly markers & integrated IT World Office labs verified');
+  console.log('PASS: 71-section admin-free bilingual User Guide (31 app-wide + 40 office) & integrated IT World Office labs verified');
 }
 
 async function runDepartmentLayoutAndPersistenceTests() {
@@ -3691,6 +3705,129 @@ async function runUnifiedOfficeBuilderTests() {
   console.log('PASS: Unified Test 8 — Hardware port validation blocks invalid bridges & standalone simulators stay isolated');
 }
 
+async function runBuilderIntegratedSimulatorCorrectionTests() {
+  // Verify 2-floor / 3-dept building + structural links strictly separated from device links
+  let proj = createBlankBuildingProject('Architecture Correction HQ');
+  const fl1 = proj.floors![0];
+  const fl2Res = addFloorToBuilding(proj, 'Second Floor');
+  proj = fl2Res.project;
+  const fl2 = fl2Res.floor;
+
+  const secRes = addDepartmentToFloor(proj, fl1.id, { name: 'Security', code: 'SEC', type: 'cctv-control' });
+  proj = secRes.project;
+  const secDept = secRes.department!;
+
+  const itRes = addDepartmentToFloor(proj, fl1.id, { name: 'IT Dept', code: 'IT', type: 'it' });
+  proj = itRes.project;
+  const itDept = itRes.department!;
+
+  const execRes = addDepartmentToFloor(proj, fl2.id, { name: 'Executive', code: 'EXE', type: 'manager' });
+  proj = execRes.project;
+  const execDept = execRes.department!;
+
+  // Reject self-link
+  const selfRes = addStructuralLink(
+    proj,
+    { type: 'department', floorId: fl1.id, departmentId: secDept.id },
+    { type: 'department', floorId: fl1.id, departmentId: secDept.id }
+  );
+  assert.equal(selfRes.ok, false, 'Self structural link must be rejected');
+
+  // Add department <-> department, floor <-> floor, department <-> server-room structural links
+  const d2d = addStructuralLink(
+    proj,
+    { type: 'department', floorId: fl1.id, departmentId: secDept.id },
+    { type: 'department', floorId: fl1.id, departmentId: itDept.id },
+    { medium: 'ethernet', status: 'provisioned', label: 'Corridor Patch' }
+  );
+  assert.equal(d2d.ok, true, d2d.reason);
+  proj = d2d.project;
+
+  // Duplicate rejection (reversed order)
+  const dupRes = addStructuralLink(
+    proj,
+    { type: 'department', floorId: fl1.id, departmentId: itDept.id },
+    { type: 'department', floorId: fl1.id, departmentId: secDept.id }
+  );
+  assert.equal(dupRes.ok, false, 'Duplicate structural link must be rejected');
+
+  const f2f = addStructuralLink(
+    proj,
+    { type: 'floor', floorId: fl1.id },
+    { type: 'floor', floorId: fl2.id },
+    { medium: 'fiber', status: 'planned', label: 'Vertical Riser' }
+  );
+  assert.equal(f2f.ok, true, f2f.reason);
+  proj = f2f.project;
+
+  const d2sr = addStructuralLink(
+    proj,
+    { type: 'department', floorId: fl2.id, departmentId: execDept.id },
+    { type: 'server-room' },
+    { medium: 'fiber', status: 'provisioned', label: 'Exec to Server Room' }
+  );
+  assert.equal(d2sr.ok, true, d2sr.reason);
+  proj = d2sr.project;
+  assert.equal(proj.structuralLinks!.length, 3);
+
+  // Structural links MUST NOT create automatic device connectivity or NVR discovery
+  const poeRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'poe-switch', scope: 'department', floorId: fl1.id, departmentId: secDept.id, x: 140, y: 140, label: 'SEC-POE' });
+  proj = poeRes.project;
+  const camRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'ip-bullet', scope: 'department', floorId: fl1.id, departmentId: secDept.id, x: 240, y: 140, label: 'SEC-CAM-1', ipAddress: '192.168.40.11' });
+  proj = camRes.project;
+  const c2p = connectAnyOfficeDevices(proj, { kind: 'cctv', deviceId: camRes.placement.deviceRefId! }, { kind: 'cctv', deviceId: poeRes.placement.deviceRefId! }, { cableType: 'ethernet-poe' });
+  assert.equal(c2p.ok, true);
+  proj = c2p.project;
+
+  const swRes = addBuildingDevice(proj, { kind: 'network', deviceType: 'switch-l2', scope: 'department', floorId: fl1.id, departmentId: itDept.id, x: 140, y: 140, label: 'IT-SW' });
+  proj = swRes.project;
+  const nvrRes = addBuildingDevice(proj, { kind: 'cctv', deviceType: 'nvr', scope: 'department', floorId: fl1.id, departmentId: itDept.id, x: 260, y: 140, label: 'IT-NVR', ipAddress: '192.168.40.5' });
+  proj = nvrRes.project;
+  const n2s = connectAnyOfficeDevices(proj, { kind: 'cctv', deviceId: nvrRes.placement.deviceRefId! }, { kind: 'network', deviceId: swRes.placement.deviceRefId! }, { cableType: 'ethernet' });
+  assert.equal(n2s.ok, true);
+  proj = n2s.project;
+
+  assert.equal(
+    getAllOfficeConnections(proj).some((c) => c.id === d2d.link!.id),
+    false,
+    'structuralLinks must NEVER appear in device connections'
+  );
+  const discOnlyStructural = discoverReachableCamerasForNvr(proj, nvrRes.placement.deviceRefId!)!;
+  assert.equal(discOnlyStructural.reachable.length, 0, 'Structural link alone must NOT allow NVR to discover cameras');
+
+  // Persist / validate / reload preserves structuralLinks separately
+  const validated = validateOfficeFirestorePayload(
+    proj as unknown as Record<string, unknown>,
+    `users/uid_test/officeProjects/${proj.id}`
+  );
+  const reloaded = normalizeOfficeProject(JSON.parse(JSON.stringify(validated)) as VirtualOfficeProject);
+  assert.equal(reloaded.structuralLinks!.length, 3);
+  assert.equal(reloaded.crossSystemLinks!.length, 1);
+
+  // Removing a structural link works cleanly
+  const afterRemoveOne = removeStructuralLink(reloaded, d2d.link!.id);
+  assert.equal(afterRemoveOne.structuralLinks!.length, 2);
+
+  // Deleting a department prunes dangling structuralLinks targeting it
+  const afterDelDept = removeDepartmentFromBuilding(reloaded, fl2.id, execDept.id);
+  assert.equal(afterDelDept.structuralLinks!.some((l) => l.id === d2sr.link!.id), false);
+
+  // Deleting a floor prunes dangling structuralLinks targeting that floor
+  const afterDelFloor = removeFloorFromBuilding(reloaded, fl2.id);
+  assert.equal(afterDelFloor.structuralLinks!.some((l) => l.id === f2f.link!.id), false);
+  assert.equal(afterDelFloor.structuralLinks!.length, 1);
+
+  // Verify Builder UI uses single combined OPEN INTEGRATED SIMULATOR launcher and layoutOnly mode
+  const builderSrc = fs.readFileSync(path.resolve('src/components/itworld/VirtualOfficeBuilderView.tsx'), 'utf8');
+  assert.ok(builderSrc.includes('OPEN INTEGRATED SIMULATOR'), 'Builder must show OPEN INTEGRATED SIMULATOR button');
+  assert.ok(!builderSrc.includes('Standalone Control Room'), 'Old 3-button launcher must be replaced');
+  assert.ok(builderSrc.includes("layoutOnly={activeView === 'department' || activeView === 'server-room'}"), 'Department & Server Room views must enforce layoutOnly');
+  assert.ok(builderSrc.includes('StructuralConnectModal'), 'Builder must mount StructuralConnectModal');
+
+  passedCount += 1;
+  console.log('PASS: Builder vs Integrated Simulator architecture & structuralLinks separation verified');
+}
+
 runOtpAuthTests()
   .then(() => runVirtualItWorldTests())
   .then(() => runMultiFloorOfficeBuilderTests())
@@ -3698,6 +3835,7 @@ runOtpAuthTests()
   .then(() => runIntegratedSimulatorTests())
   .then(() => runOfficeSaveDiagnosticsTests())
   .then(() => runUnifiedOfficeBuilderTests())
+  .then(() => runBuilderIntegratedSimulatorCorrectionTests())
   .then(() => {
     console.log(`\nALL ${passedCount} AUTOMATED CHECKS PASSED!`);
   })

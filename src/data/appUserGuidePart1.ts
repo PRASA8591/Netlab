@@ -12,7 +12,6 @@ export type AppGuideModuleId =
   | 'it-world'
   | 'academy'
   | 'tools'
-  | 'admin'
   | 'account'
   | 'office-builder';
 
@@ -22,14 +21,12 @@ export interface AppGuideModuleMeta {
   description: BilingualText;
   routeLabel: string;
   targetView?: AppView;
-  adminOnly?: boolean;
 }
 
 export interface AppGuideSection {
   id: string;
   module: Exclude<AppGuideModuleId, 'office-builder'>;
   number: number;
-  adminOnly?: boolean;
   diagram?: 'app-overview' | 'net-lab' | 'cctv-flow' | 'otp-flow' | 'hierarchy' | 'fov' | 'cabling' | 'architectures';
   title: BilingualText;
   whatItDoes: BilingualText;
@@ -105,16 +102,6 @@ export const APP_GUIDE_MODULES: AppGuideModuleMeta[] = [
     targetView: 'tools',
   },
   {
-    id: 'admin',
-    label: { en: 'Admin Dashboard', si: 'Admin Dashboard' },
-    description: {
-      en: 'Authorized Admin & Super Admin management console (RBAC protected)',
-      si: 'බලයලත් Admin සහ Super Admin පාලන පුවරුව (RBAC ආරක්ෂිත)',
-    },
-    routeLabel: '/admin',
-    adminOnly: true,
-  },
-  {
     id: 'account',
     label: { en: 'Account & Help', si: 'ගිණුම සහ සහාය' },
     description: {
@@ -178,14 +165,12 @@ export const APP_GUIDE_PART_1: AppGuideSection[] = [
         'Dark / Light Theme Button — WCAG-readable engineering color palettes.',
         'IT World Dropdown — Opens Virtual IT Office, Virtual Windows PC, Traffic Monitor, AI Network Engineer, CCTV Control Room, Challenges, Career Mode, IT Tools Center, and Leaderboard & Badges.',
         'Sign In / Profile / Sign Out — Opens authentication modal or your profile summary.',
-        'Admin / Super Admin (Authorized Only) — Visible strictly when signed in with server-verified Admin custom claims.',
       ],
       si: [
         'EN | සිං භාෂා බොත්තම — ක්ෂණික ද්විභාෂා මාරුවීම.',
         'Dark / Light තේමා බොත්තම — ඇසට පහසු Dark සහ Light වර්ණ තේමා.',
         'IT World Dropdown — Virtual IT Office, Virtual Windows PC, Traffic Monitor, AI Network Engineer, CCTV Control Room, Challenges, Career Mode, IT Tools Center සහ Leaderboard & Badges විවෘත කරයි.',
         'Sign In / Profile / Sign Out — පිවිසීමේ කවුළුව හෝ ඔබගේ ගිණුම් තොරතුරු විවෘත කරයි.',
-        'Admin / Super Admin (බලයලත් පරිපාලකයින්ට පමණි) — සේවාදායකයෙන් තහවුරු කළ Admin claims ඇති විට පමණක් පෙන්වයි.',
       ],
     },
     example: {
@@ -265,8 +250,8 @@ export const APP_GUIDE_PART_1: AppGuideSection[] = [
       si: 'නිවේදන (Announcements), Cloud Sync තත්ත්වය සහ Guest → Cloud මාරු කිරීම',
     },
     whatItDoes: {
-      en: 'Displays published platform announcements from Super Admins, offline/online warnings when internet disconnects, Retry Cloud Sync controls when Firestore fails to load, and a one-click migration tool to upload local Guest projects into your signed-in Firebase account.',
-      si: 'Super Admin වරුන් ප්‍රකාශයට පත් කළ නිවේදන, අන්තර්ජාලය විසන්ධි වූ විට offline අනතුරු ඇඟවීම්, Firestore දෝෂයකදී Retry Cloud Sync බොත්තම, සහ Guest ව්‍යාපෘති ඔබගේ Firebase ගිණුමට උඩුගත කිරීමේ පහසුකම ලබා දෙයි.',
+      en: 'Displays published platform announcements, offline/online warnings when internet disconnects, Retry Cloud Sync controls when Firestore fails to load, and a one-click migration tool to upload local Guest projects into your signed-in Firebase account.',
+      si: 'ප්‍රකාශයට පත් කළ නිවේදන, අන්තර්ජාලය විසන්ධි වූ විට offline අනතුරු ඇඟවීම්, Firestore දෝෂයකදී Retry Cloud Sync බොත්තම, සහ Guest ව්‍යාපෘති ඔබගේ Firebase ගිණුමට උඩුගත කිරීමේ පහසුකම ලබා දෙයි.',
     },
     whyUseful: {
       en: 'You never lose practice labs created before creating an account, and you always know whether your data is saved locally or synced to the cloud.',
@@ -800,12 +785,12 @@ export const APP_GUIDE_PART_1: AppGuideSection[] = [
       si: 'Virtual IT Office Builder — ඒකාබද්ධ Virtual IT World මධ්‍යස්ථානය',
     },
     whatItDoes: {
-      en: 'Combines the complete multi-floor, department-based building designer (Blank Start from Scratch or optional 4-floor template, floors, departments, rooms, room focus filter, doors/windows, snap-to-grid, categorized Network & CCTV libraries, Central Server Room, exact port cabling, live ping test, validation, PoE summary, 10 PDF reports) WITH live embedded IT World tabs: Virtual Windows PC, Traffic Monitor, AI Network Engineer, CCTV Control Room, and IT Tools Center—all running directly on the active building topology!',
-      si: 'බහු-මහල් ගොඩනැගිලි නිර්මාණ පද්ධතිය (Blank Start හෝ 4-floor template, මහල්, දෙපාර්තමේන්තු, කාමර, Room Focus filter, දොර/ජනෙල්, snap-to-grid, Network & CCTV පුස්තකාල, Central Server Room, port cabling, ping test, validation, PoE සහ PDF වාර්තා 10) සමඟ Virtual Windows PC, Traffic Monitor, AI Network Engineer, CCTV Control Room සහ IT Tools Center යන IT World මොඩියුල සජීවීව එකම ගොඩනැගිලි topology එක මත ධාවනය වේ!',
+      en: 'Separates responsibilities cleanly into two workspaces: (1) Virtual Office Builder — create buildings, floors, departments, rooms/walls, and structural connections between departments, floors, and the server room (visible in Global Office View, Floor Overview, and Connections Manager). (2) ONE Combined Integrated Simulator — click "OPEN INTEGRATED SIMULATOR" to place, configure, cable, and test ALL Network and CCTV devices together on the shared floor plan, with cross-department/cross-floor cabling and live NVR camera reachability discovery. Embedded Virtual PC, Traffic Monitor, AI Network Engineer, CCTV Control Room, and IT Tools Center all run directly on the active building topology.',
+      si: 'වැඩබිම වගකීම් දෙකකට පැහැදිලිව වෙන් කර ඇත: (1) Virtual Office Builder — ගොඩනැගිලි, මහල්, දෙපාර්තමේන්තු, කාමර/බිත්ති සහ දෙපාර්තමේන්තු/මහල්/server room අතර structural සම්බන්ධතා නිර්මාණය කිරීම (Global Office View, Floor Overview සහ Connections Manager හි දිස්වේ). (2) ඒකාබද්ධ Integrated Simulator — "OPEN INTEGRATED SIMULATOR" ක්ලික් කර සියලුම Network සහ CCTV උපකරණ එකම floor plan එක මත තබා, වින්‍යාස කර, කේබල් යොදා පරීක්ෂා කළ හැක.',
     },
     whyUseful: {
-      en: 'You never have to leave your office building design to run CMD ping tests, inspect live packets, ask the AI Engineer for fault checks, view the multi-camera CCTV wall, or calculate subnets and rack layouts.',
-      si: 'CMD ping, packet පරීක්ෂාව, AI Engineer දෝෂ විශ්ලේෂණය, CCTV wall හෝ subnet/rack ගණනය සඳහා office builder එකෙන් පිටතට යාමට අවශ්‍ය නැත.',
+      en: 'Structural department/floor links never fake device-to-device connectivity, so you design realistic building architecture first and wire real simulated Network & CCTV links inside the combined Integrated Simulator.',
+      si: 'Structural සම්බන්ධතා මගින් ව්‍යාජ device connectivity නිර්මාණය නොවේ; මුලින් ගොඩනැගිලි ව්‍යුහය සාදා, පසුව Integrated Simulator තුළ සැබෑ Network සහ CCTV සම්බන්ධතා ගොඩනැගිය හැක.',
     },
     whereToFind: {
       en: 'Top Navbar → IT World → "Virtual IT Office" (URL: /office).',
@@ -813,35 +798,35 @@ export const APP_GUIDE_PART_1: AppGuideSection[] = [
     },
     steps: {
       en: [
-        'Click "Start Blank" to build from zero, or "4F Template" to explore a pre-built corporate tower.',
-        'Use the top tab bar to switch between Building Design views (Overview, Floor Plan, Department, Topology, Server Room) and live IT World labs (Virtual PC, Traffic, AI Eng, CCTV Wall, IT Tools).',
-        'Use the left sidebar Explorer to add/rename/reorder/duplicate/delete floors and departments, or switch architectures (Centralized, Distributed, Hybrid, Independent).',
-        'Use the right Inspector to configure IP/VLAN/MAC/FOV/HDD/Room openings, move departments between floors, review issues, cables, and PoE.',
-        'Open the 40-section "Office Builder (40-Part)" tab in this guide for step-by-step mastery of every building feature.',
+        'Create Building: Click "Start Blank" to build from scratch (or explore the optional 4F Template).',
+        'Create Floors & Departments: Use the left Explorer to add floors, departments, and set room dimensions and walls in Layout view.',
+        'Connect Departments / Floors (Structural): Click "Connect Depts / Floors" to link departments, floors, or the server room. Note: structural links organize the building and do NOT grant automatic device connectivity.',
+        'Open Integrated Simulator: Select a department, floor, or server room and click the right-side "OPEN INTEGRATED SIMULATOR" button.',
+        'Add, Configure, Connect & Test Devices: Use the unified 10-category device panel to add Network & CCTV devices together, link across departments/floors, test Ping/NVR discovery, and click Save.',
       ],
       si: [
-        'මුල සිටම සෑදීමට "Start Blank" හෝ උදාහරණයක් බැලීමට "4F Template" ක්ලික් කරන්න.',
-        'ඉහළ tab bar එකෙන් Design views (Overview, Floor Plan, Department, Topology, Server Room) සහ සජීවී IT World labs (Virtual PC, Traffic, AI Eng, CCTV Wall, IT Tools) අතර මාරු වන්න.',
-        'වම් Explorer එකෙන් මහල්/දෙපාර්තමේන්තු කළමනාකරණය කර architecture (Centralized, Distributed, Hybrid, Independent) වෙනස් කරන්න.',
-        'දකුණු Inspector එකෙන් IP/VLAN/MAC/FOV/HDD/දොර-ජනෙල්, department මාරු කිරීම, issues, cables සහ PoE පාලනය කරන්න.',
-        'ගොඩනැගිලි සැලසුම් විශේෂාංග ගැඹුරින් ඉගෙනගැනීමට මෙම මාර්ගෝපදේශයේ "Office Builder (40-Part)" ටැබය බලන්න.',
+        'ගොඩනැගිල්ලක් සාදන්න: මුල සිටම සෑදීමට "Start Blank" ක්ලික් කරන්න (හෝ 4F Template භාවිතා කරන්න).',
+        'මහල් සහ දෙපාර්තමේන්තු සාදන්න: වම් Explorer එකෙන් මහල්, දෙපාර්තමේන්තු එක් කර Layout view හි කාමර සහ බිත්ති සකසන්න.',
+        'දෙපාර්තමේන්තු / මහල් සම්බන්ධ කරන්න: "Connect Depts / Floors" මගින් structural සම්බන්ධතා සාදන්න. මෙයින් ස්වයංක්‍රීය device connectivity නොලැබේ.',
+        'Integrated Simulator විවෘත කරන්න: දෙපාර්තමේන්තුවක්/මහලක් තෝරා දකුණු පස "OPEN INTEGRATED SIMULATOR" බොත්තම ක්ලික් කරන්න.',
+        'උපකරණ එක් කර, සකසා, සම්බන්ධ කර, පරීක්ෂා කර සුරකින්න: ඒකාබද්ධ device panel එකෙන් Network සහ CCTV උපකරණ එක් කර, කේබල් යොදා, Ping/NVR discovery පරීක්ෂා කර Save ක්ලික් කරන්න.',
       ],
     },
     example: {
-      en: 'Design a 2-floor office in Department view, cable it in Topology view, click the "AI Eng" tab to audit any IP/VLAN faults, then click "Virtual PC" to ping across departments.',
-      si: 'Department view එකේ මහල් 2ක කාර්යාලයක් නිර්මාණය කර, Topology view එකේ කේබල් යොදා, "AI Eng" මගින් දෝෂ පරීක්ෂා කර, "Virtual PC" මගින් ping කරන්න.',
+      en: 'Create a 2-floor office (Floor 1: Security & Lobby, Floor 2: IT Dept), connect Floor 1 ↔ Floor 2 structurally, open Integrated Simulator to place 4 IP cameras + PoE switch in Security and a switch + NVR in IT Dept, then bridge the switches to see NVR camera discovery activate.',
+      si: 'මහල් 2ක කාර්යාලයක් සාදා Floor 1 ↔ Floor 2 සම්බන්ධ කර, Integrated Simulator තුළ Security හි IP cameras 4ක් + PoE switch එකක්ද IT Dept හි switch + NVR එකක්ද තබා bridge කළ විට NVR camera discovery සක්‍රිය වේ.',
     },
     expectedResult: {
-      en: 'Changes made inside Virtual PC or CCTV Control Room immediately update the active building project with full Undo/Redo and Save support.',
-      si: 'Virtual PC හෝ CCTV Control Room හි සිදු කරන වෙනස්කම් Undo/Redo සහ Save සමඟ වහාම වත්මන් ගොඩනැගිලි ව්‍යාපෘතියට යාවත්කාලීන වේ.',
+      en: 'Building structure and structuralLinks stay strictly separate from simulated device links, with full Undo/Redo and Save support.',
+      si: 'ගොඩනැගිලි ව්‍යුහය සහ structuralLinks සමාකරණ device links වලින් වෙනම සුරැකේ.',
     },
     tips: {
       en: [
-        'Use the "All Rooms" dropdown inside Department or Server Room view to focus on one room at a time.',
+        'Use Global Office View to inspect all floors, structural connections, and jump directly into any department Layout or Integrated Simulator.',
         'Click "How to Use" in the Office Builder toolbar anytime to jump back here.',
       ],
       si: [
-        'එක් කාමරයක් පමණක් focus කර බැලීමට Department/Server Room view හි "All Rooms" dropdown එක භාවිතා කරන්න.',
+        'සියලුම මහල් සහ structural සම්බන්ධතා බැලීමට සහ ඕනෑම දෙපාර්තමේන්තුවක Layout හෝ Integrated Simulator වෙත යාමට Global Office View භාවිතා කරන්න.',
         'ඕනෑම වේලාවක toolbar හි "How to Use" ක්ලික් කර මෙම මාර්ගෝපදේශයට පැමිණෙන්න.',
       ],
     },

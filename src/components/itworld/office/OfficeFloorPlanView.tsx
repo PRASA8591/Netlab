@@ -6,15 +6,17 @@ import {
   CheckCircle2,
   Copy,
   FolderPlus,
+  GitBranch,
+  Layers,
   Monitor,
-  Network,
-  Plus,
+  Play,
   Server,
   Trash2,
 } from 'lucide-react';
 import type {
   OfficeDepartment,
   OfficeFloor,
+  OfficeStructuralLink,
   OfficeValidationIssue,
   VirtualOfficeProject,
 } from '../../../types/itWorld';
@@ -24,21 +26,21 @@ import {
   formatDeptMeasure,
   getDepartmentBoundaryPx,
 } from '../../../engine/officeBuildingEngine';
-import type { DeviceType } from '../../../types/network';
-import type { CctvDeviceType } from '../../../types/cctv';
-import type { OfficeDepartmentSubView } from '../../../types/itWorld';
+import { resolveStructuralEndpointLabel } from '../../../engine/officeUnifiedEngine';
 
 interface OfficeFloorPlanViewProps {
   project: VirtualOfficeProject;
   floor: OfficeFloor;
   issues: OfficeValidationIssue[];
-  onOpenDepartment: (deptId: string, subView?: OfficeDepartmentSubView) => void;
+  onOpenDepartmentLayout: (deptId: string) => void;
+  onOpenIntegratedSimulator: (floorId: string, deptId?: string) => void;
   onAddDepartment: (opts: { name: string; code?: string; type?: OfficeDepartment['type']; color?: string }) => void;
   onDuplicateDepartment: (deptId: string) => void;
   onRequestDeleteDepartment: (dept: OfficeDepartment) => void;
-  onAddFloorDevice: (kind: 'network' | 'cctv', type: DeviceType | CctvDeviceType) => void;
+  onOpenStructuralConnect: () => void;
+  onRequestRemoveStructuralLink: (link: OfficeStructuralLink, label: string) => void;
   onSelectPlacement: (placementId: string) => void;
-  onOpenTopology: () => void;
+  onOpenConnections: () => void;
   onJumpToIssue: (issue: OfficeValidationIssue) => void;
 }
 
@@ -46,13 +48,15 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
   project,
   floor,
   issues,
-  onOpenDepartment,
+  onOpenDepartmentLayout,
+  onOpenIntegratedSimulator,
   onAddDepartment,
   onDuplicateDepartment,
   onRequestDeleteDepartment,
-  onAddFloorDevice,
+  onOpenStructuralConnect,
+  onRequestRemoveStructuralLink,
   onSelectPlacement,
-  onOpenTopology,
+  onOpenConnections,
   onJumpToIssue,
 }) => {
   const [showAddDept, setShowAddDept] = useState(false);
@@ -61,6 +65,9 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
 
   const floorIssues = issues.filter((i) => i.floorId === floor.id);
   const idfDevices = project.equipment.filter((e) => e.scope === 'floor' && e.floorId === floor.id);
+  const floorStructuralLinks = (project.structuralLinks || []).filter(
+    (lk) => lk.sourceFloorId === floor.id || lk.targetFloorId === floor.id
+  );
 
   // Check if any floor IDF network device connects to server room
   const srNetIds = new Set(
@@ -111,20 +118,27 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
               }`}
             >
               {hasCoreUplink ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
-              {hasCoreUplink ? 'Uplinked to Server Room' : 'No Server Room Uplink'}
+              {hasCoreUplink ? 'Simulated Core Uplink Active' : 'No Simulated Core Uplink'}
             </span>
           </div>
           <p className="text-xs text-[var(--nl-text-secondary)] mt-1">
-            Each department card below is an independent workspace with its own rooms, VLAN, devices, and CCTV layout.
+            Manage departments, layouts, and structural links here. Open the Integrated Simulator to add and connect Network &amp; CCTV devices.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={onOpenTopology}
-            className="px-3 py-1.5 rounded-lg bg-[var(--nl-bg-surface-2)] hover:border-sky-500 border border-[var(--nl-border)] text-xs font-semibold text-[var(--nl-text-primary)] flex items-center gap-1.5"
+            onClick={onOpenStructuralConnect}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5"
           >
-            <Network className="w-3.5 h-3.5 text-indigo-400" /> Floor Links
+            <GitBranch className="w-3.5 h-3.5" /> Connect Depts / Floors
+          </button>
+          <button
+            type="button"
+            onClick={onOpenConnections}
+            className="px-3 py-1.5 rounded-lg bg-[var(--nl-bg-surface-2)] hover:border-sky-500 border border-[var(--nl-border)] text-xs font-semibold text-[var(--nl-text-primary)]"
+          >
+            All Connections
           </button>
           <button
             type="button"
@@ -168,7 +182,7 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
             <input
               value={deptName}
               onChange={(e) => setDeptName(e.target.value)}
-              placeholder="e.g. Accounts Department"
+              placeholder="e.g. Security Department"
               className="w-full px-2.5 py-2 rounded-lg bg-[var(--nl-bg-app)] border border-[var(--nl-border)] text-xs text-[var(--nl-text-primary)] focus:outline-none focus:border-sky-500"
             />
           </div>
@@ -190,6 +204,54 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
         </form>
       )}
 
+      {/* Structural Connections Involving This Floor */}
+      {floorStructuralLinks.length > 0 && (
+        <section className="rounded-xl bg-[var(--nl-bg-surface)] border border-emerald-500/35 p-4 space-y-2.5">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+            <GitBranch className="w-3.5 h-3.5" /> Structural Connections Involving {floor.name} ({floorStructuralLinks.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {floorStructuralLinks.map((lk) => {
+              const src = resolveStructuralEndpointLabel(project, {
+                type: lk.sourceType,
+                floorId: lk.sourceFloorId,
+                departmentId: lk.sourceDepartmentId,
+              });
+              const dst = resolveStructuralEndpointLabel(project, {
+                type: lk.targetType,
+                floorId: lk.targetFloorId,
+                departmentId: lk.targetDepartmentId,
+              });
+              return (
+                <div
+                  key={lk.id}
+                  className="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-[var(--nl-text-primary)] truncate">
+                      {src.departmentName} ↔ {dst.departmentName}
+                    </div>
+                    <div className="text-[10px] text-[var(--nl-text-muted)] font-mono">
+                      {lk.linkKind} · {lk.medium} · {lk.status}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestRemoveStructuralLink(lk, `${src.departmentName} ↔ ${dst.departmentName}`)
+                    }
+                    title="Remove structural connection"
+                    className="p-1.5 rounded hover:bg-red-500/20 text-red-400 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Department Layout Grid */}
       <section className="space-y-2.5">
         <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--nl-text-muted)]">
@@ -197,14 +259,16 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
         </h3>
         {floor.departments.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--nl-border)] bg-[var(--nl-bg-surface)] p-8 text-center text-xs text-[var(--nl-text-muted)]">
-            No departments on this floor yet. Click &ldquo;Add Department&rdquo; to create an independent workspace.
+            No departments on this floor yet. Click &ldquo;Add Department&rdquo; to create a workspace.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {floor.departments.map((dept) => {
               const eq = project.equipment.filter((e) => e.scope === 'department' && e.departmentId === dept.id);
               const netCount = eq.filter((e) => e.kind === 'network').length;
-              const camCount = eq.filter((e) => ['ip-dome', 'ip-bullet', 'ptz-camera', 'indoor-camera', 'outdoor-camera'].includes(String(e.deviceType))).length;
+              const camCount = eq.filter((e) =>
+                ['ip-dome', 'ip-bullet', 'ptz-camera', 'indoor-camera', 'outdoor-camera'].includes(String(e.deviceType))
+              ).length;
               const deptIssues = floorIssues.filter((i) => i.departmentId === dept.id);
               const errs = deptIssues.filter((i) => i.severity === 'critical').length;
               const warns = deptIssues.filter((i) => i.severity === 'warning').length;
@@ -245,7 +309,6 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
                       )}
                     </div>
 
-                    {/* Mini Shared Floor-Plan Preview (same dimensions, walls & rooms) */}
                     {(() => {
                       const b = getDepartmentBoundaryPx(dept, DEPT_PIXELS_PER_METER);
                       const deptWalls = dept.walls || [];
@@ -328,27 +391,20 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
                   </div>
 
                   <div className="px-4 py-2.5 border-t border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)]/50 flex items-center justify-between gap-2">
-                    <div className="flex-1 flex items-center gap-1">
+                    <div className="flex-1 flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onOpenDepartment(dept.id, 'layout')}
-                        className="flex-1 px-2 py-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white text-[11px] font-semibold"
+                        onClick={() => onOpenDepartmentLayout(dept.id)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] hover:border-amber-500 text-[11px] font-semibold text-[var(--nl-text-primary)] flex items-center gap-1"
                       >
-                        Layout
+                        <Layers className="w-3 h-3 text-amber-400" /> Layout
                       </button>
                       <button
                         type="button"
-                        onClick={() => onOpenDepartment(dept.id, 'network')}
-                        className="flex-1 px-2 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold"
+                        onClick={() => onOpenIntegratedSimulator(floor.id, dept.id)}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
                       >
-                        Network
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenDepartment(dept.id, 'cctv')}
-                        className="flex-1 px-2 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold"
-                      >
-                        CCTV
+                        <Play className="w-3 h-3" /> Open Integrated Simulator
                       </button>
                     </div>
                     <button
@@ -375,7 +431,7 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
         )}
       </section>
 
-      {/* Floor Distribution Closet (IDF) */}
+      {/* Floor Distribution Closet (IDF) Summary */}
       <section className="rounded-xl bg-[var(--nl-bg-surface)] border border-[var(--nl-border)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -384,38 +440,22 @@ export const OfficeFloorPlanView: React.FC<OfficeFloorPlanViewProps> = ({
               {floor.idfRoomName || `${floor.name} Distribution Closet (IDF)`}
             </h3>
             <p className="text-[11px] text-[var(--nl-text-secondary)] mt-0.5">
-              Shared floor-level distribution switches, PoE switches, or floor NVRs aggregating this floor&apos;s departments.
+              Add floor-level switches, PoE switches, or NVRs through the Integrated Simulator.
             </p>
           </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => onAddFloorDevice('network', 'switch-l3')}
-              className="px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[10px] font-semibold text-[var(--nl-text-primary)] flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" /> Dist SW (L3)
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddFloorDevice('cctv', 'poe-switch')}
-              className="px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[10px] font-semibold text-[var(--nl-text-primary)] flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" /> PoE Switch
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddFloorDevice('cctv', 'nvr')}
-              className="px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[10px] font-semibold text-[var(--nl-text-primary)] flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" /> Floor NVR
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onOpenIntegratedSimulator(floor.id, undefined)}
+            className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1.5"
+          >
+            <Play className="w-3 h-3" /> Open Integrated Simulator
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {idfDevices.length === 0 ? (
-            <div className="col-span-full py-4 text-center text-xs text-[var(--nl-text-muted)] italic">
-              No floor distribution devices placed yet. Add a Dist SW (L3) or PoE Switch above.
+            <div className="col-span-full py-3 text-center text-xs text-[var(--nl-text-muted)] italic">
+              No floor distribution devices placed yet. Launch the Integrated Simulator to add equipment.
             </div>
           ) : (
             idfDevices.map((eq) => (

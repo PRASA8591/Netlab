@@ -15,11 +15,13 @@ import {
   Download,
   ExternalLink,
   FileText,
+  GitBranch,
   Globe2,
   Layers,
   Menu,
   Monitor,
   Network,
+  Play,
   Redo2,
   Save,
   Server,
@@ -43,6 +45,7 @@ import type {
   OfficeInfraDeviceType,
   OfficeInfrastructureMode,
   OfficeMainView,
+  OfficeStructuralLink,
   OfficeMeasurementUnit,
   OfficeRoom,
   OfficeSaveScope,
@@ -105,8 +108,12 @@ import { UnifiedConnectionManagerView } from './office/UnifiedConnectionManagerV
 import { GlobalDeviceInventoryView } from './office/GlobalDeviceInventoryView';
 import { UnifiedDevicePanel } from './office/UnifiedDevicePanel';
 import { UnifiedConnectModal } from './office/UnifiedConnectModal';
+import { StructuralConnectModal } from './office/StructuralConnectModal';
 import { UnifiedDeviceConfigPanel } from './office/UnifiedDeviceConfigPanel';
-import { disconnectAnyOfficeConnection } from '../../engine/officeUnifiedEngine';
+import {
+  disconnectAnyOfficeConnection,
+  removeStructuralLink,
+} from '../../engine/officeUnifiedEngine';
 import { VirtualWindowsPcView } from './VirtualWindowsPcView';
 import { TrafficMonitorView } from './TrafficMonitorView';
 import { AiNetworkEngineerView } from './AiNetworkEngineerView';
@@ -185,6 +192,8 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [connectInitialSource, setConnectInitialSource] = useState<OfficeDeviceRef | null>(null);
+  const [structuralConnectOpen, setStructuralConnectOpen] = useState(false);
+  const [integratedSimScope, setIntegratedSimScope] = useState<'department' | 'floor' | 'server-room'>('department');
   const [showUnifiedPalette, setShowUnifiedPalette] = useState(true);
 
   // Undo / Redo stack
@@ -407,18 +416,25 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
 
   const scopedCanvasRooms = useMemo(() => {
     if (activeView === 'server-room') return project.serverRoom?.rooms || [];
+    if (activeView === 'integrated-simulator' && integratedSimScope === 'server-room') {
+      return project.serverRoom?.rooms || [];
+    }
+    if (activeView === 'integrated-simulator' && integratedSimScope === 'floor') return [];
     return activeDept?.rooms || [];
-  }, [activeDept, activeView, project.serverRoom]);
+  }, [activeDept, activeView, integratedSimScope, project.serverRoom]);
 
   const scopedCanvasEquipment = useMemo(() => {
-    if (activeView === 'server-room') {
+    if (activeView === 'server-room' || (activeView === 'integrated-simulator' && integratedSimScope === 'server-room')) {
       return project.equipment.filter((e) => e.scope === 'server-room');
+    }
+    if (activeView === 'integrated-simulator' && integratedSimScope === 'floor' && activeFloor) {
+      return project.equipment.filter((e) => e.scope === 'floor' && e.floorId === activeFloor.id);
     }
     if (!activeDept) return [];
     return project.equipment.filter(
       (e) => e.scope === 'department' && e.departmentId === activeDept.id
     );
-  }, [activeDept, activeView, project.equipment]);
+  }, [activeDept, activeFloor, activeView, integratedSimScope, project.equipment]);
 
   const selectedPlacement = useMemo(
     () => project.equipment.find((e) => e.id === selectedPlacementId) || null,
@@ -621,6 +637,45 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
     });
   };
 
+  const openIntegratedSimulator = useCallback(
+    (floorId?: string, deptId?: string, scopeOverride?: 'department' | 'floor' | 'server-room') => {
+      if (scopeOverride === 'server-room' || (!floorId && !deptId && activeView === 'server-room')) {
+        setIntegratedSimScope('server-room');
+      } else if (scopeOverride === 'floor' || (floorId && !deptId)) {
+        if (floorId) setSelectedFloorId(floorId);
+        setIntegratedSimScope('floor');
+      } else {
+        const fId = floorId || activeFloor?.id;
+        const dId = deptId || activeDept?.id;
+        if (fId) setSelectedFloorId(fId);
+        if (dId) setSelectedDepartmentId(dId);
+        setIntegratedSimScope(dId ? 'department' : 'server-room');
+      }
+      setSelectedPlacementId(null);
+      setSelectedRoomId(null);
+      setSelectedWallId(null);
+      setActiveView('integrated-simulator');
+    },
+    [activeDept?.id, activeFloor?.id, activeView]
+  );
+
+  const handleRequestRemoveStructuralLink = useCallback(
+    (link: OfficeStructuralLink, label: string) => {
+      requestDelete({
+        variant: 'delete',
+        title: 'Remove Structural Connection?',
+        message: `Remove building infrastructure link "${label}"? Simulated device cables are not affected.`,
+        itemName: label,
+        confirmLabel: 'Remove',
+        onConfirm: () => {
+          commit(removeStructuralLink(project, link.id), true, 'layout');
+          flash('ok', `Removed structural connection "${label}".`);
+        },
+      });
+    },
+    [commit, flash, project, requestDelete]
+  );
+
   const handleJumpToUnifiedDevice = (
     kind: 'network' | 'cctv' | 'infra',
     deviceId: string | undefined,
@@ -634,15 +689,16 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
     const targetFloor = floorId || eq?.floorId;
     const targetDept = departmentId || eq?.departmentId;
     if (eq?.scope === 'server-room' || (!targetDept && eq?.scope !== 'floor')) {
-      setActiveView('server-room');
+      setIntegratedSimScope('server-room');
     } else if (targetDept && targetFloor) {
       setSelectedFloorId(targetFloor);
       setSelectedDepartmentId(targetDept);
-      setActiveView('department');
+      setIntegratedSimScope('department');
     } else if (targetFloor) {
       setSelectedFloorId(targetFloor);
-      setActiveView('floor-view');
+      setIntegratedSimScope('floor');
     }
+    setActiveView('integrated-simulator');
     if (eq) {
       setSelectedPlacementId(eq.id);
       setSelectedRoomId(null);
@@ -681,18 +737,41 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
           </button>
 
           {/* Persistent Back + Location Breadcrumb: Building → Floor → Department → Workspace */}
-          {(activeView === 'floor-view' || activeView === 'department' || activeView === 'server-room') && (
+          {(activeView === 'floor-view' ||
+            activeView === 'department' ||
+            activeView === 'server-room' ||
+            activeView === 'integrated-simulator') && (
             <button
               type="button"
               onClick={() =>
-                setActiveView(activeView === 'department' ? 'floor-view' : 'overview')
+                setActiveView(
+                  activeView === 'integrated-simulator'
+                    ? integratedSimScope === 'server-room'
+                      ? 'server-room'
+                      : integratedSimScope === 'floor'
+                      ? 'floor-view'
+                      : 'department'
+                    : activeView === 'department'
+                    ? 'floor-view'
+                    : 'overview'
+                )
               }
-              title={activeView === 'department' ? 'Back to Floor Plan' : 'Back to Project Overview'}
+              title={
+                activeView === 'integrated-simulator'
+                  ? 'Back to Office Builder'
+                  : activeView === 'department'
+                  ? 'Back to Floor Plan'
+                  : 'Back to Project Overview'
+              }
               className="px-2 py-1 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[11px] font-medium text-[var(--nl-text-secondary)] hover:text-[var(--nl-text-primary)] flex items-center gap-1 shrink-0"
             >
               <ArrowLeft className="w-3 h-3" />
               <span className="hidden sm:inline">
-                {activeView === 'department' ? 'Floor' : 'Project'}
+                {activeView === 'integrated-simulator'
+                  ? 'Builder'
+                  : activeView === 'department'
+                  ? 'Floor'
+                  : 'Project'}
               </span>
             </button>
           )}
@@ -707,13 +786,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             >
               {project.name}
             </button>
-            {activeView === 'server-room' && (
+            {(activeView === 'server-room' ||
+              (activeView === 'integrated-simulator' && integratedSimScope === 'server-room')) && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
                 <span className="text-rose-400 font-semibold whitespace-nowrap">Central Server Room</span>
               </>
             )}
-            {(activeView === 'floor-view' || activeView === 'department') && floors.length > 0 && (
+            {(activeView === 'floor-view' ||
+              activeView === 'department' ||
+              (activeView === 'integrated-simulator' && integratedSimScope !== 'server-room')) &&
+              floors.length > 0 && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
                 <select
@@ -741,7 +824,10 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 </select>
               </>
             )}
-            {activeView === 'department' && activeFloor && activeFloor.departments.length > 0 && (
+            {(activeView === 'department' ||
+              (activeView === 'integrated-simulator' && integratedSimScope === 'department')) &&
+              activeFloor &&
+              activeFloor.departments.length > 0 && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
                 <select
@@ -761,9 +847,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                     </option>
                   ))}
                 </select>
+              </>
+            )}
+            {(activeView === 'department' || activeView === 'integrated-simulator') && (
+              <>
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--nl-text-muted)] shrink-0" />
-                <span className="text-[11px] font-bold uppercase text-amber-400 whitespace-nowrap">
-                  {deptSubView}
+                <span
+                  className={`text-[11px] font-bold uppercase whitespace-nowrap ${
+                    activeView === 'integrated-simulator' ? 'text-sky-400' : 'text-amber-400'
+                  }`}
+                >
+                  {activeView === 'integrated-simulator' ? 'Integrated Simulator' : 'Layout'}
                 </span>
               </>
             )}
@@ -776,7 +870,8 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             { id: 'overview', label: 'Overview', icon: Building2 },
             { id: 'global-office', label: 'Global Office', icon: Globe2 },
             { id: 'floor-view', label: 'Floor Plan', icon: Layers },
-            { id: 'department', label: 'Unified Lab', icon: SlidersHorizontal },
+            { id: 'department', label: 'Layout', icon: SlidersHorizontal },
+            { id: 'integrated-simulator', label: 'Integrated Sim', icon: Play },
             { id: 'connections', label: 'Connections', icon: Cable },
             { id: 'inventory', label: 'Inventory', icon: Database },
             { id: 'topology', label: 'Topology', icon: Network },
@@ -1292,9 +1387,14 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 setSelectedPlacementId(null);
                 setActiveView('department');
               }}
+              onOpenIntegratedSimulator={(flId, deptId) =>
+                openIntegratedSimulator(flId, deptId, !flId && !deptId ? 'server-room' : undefined)
+              }
               onOpenServerRoom={() => setActiveView('server-room')}
+              onOpenStructuralConnect={() => setStructuralConnectOpen(true)}
               onOpenConnectModal={() => openConnectModal(null)}
               onOpenConnectionManager={() => setActiveView('connections')}
+              onRequestRemoveStructuralLink={handleRequestRemoveStructuralLink}
             />
           )}
 
@@ -1302,7 +1402,9 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
             <UnifiedConnectionManagerView
               project={project}
               onOpenConnectModal={() => openConnectModal(null)}
+              onOpenStructuralConnect={() => setStructuralConnectOpen(true)}
               onRequestDisconnect={handleRequestDisconnectUnified}
+              onRequestRemoveStructuralLink={handleRequestRemoveStructuralLink}
               onJumpToDevice={(kind, deviceId, flId, deptId) =>
                 handleJumpToUnifiedDevice(kind, deviceId, flId, deptId)
               }
@@ -1321,14 +1423,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               project={project}
               floor={activeFloor}
               issues={issues}
-              onOpenDepartment={(deptId, subView) => {
+              onOpenDepartmentLayout={(deptId) => {
                 setSelectedDepartmentId(deptId);
                 setSelectedPlacementId(null);
                 setSelectedRoomId(null);
                 setSelectedWallId(null);
-                if (subView) setDeptSubView(subView);
+                setDeptSubView('layout');
                 setActiveView('department');
               }}
+              onOpenIntegratedSimulator={(flId, deptId) =>
+                openIntegratedSimulator(flId, deptId, deptId ? 'department' : 'floor')
+              }
               onAddDepartment={(opts) => {
                 const res = addDepartmentToFloor(project, activeFloor.id, opts);
                 if (res.department) {
@@ -1349,32 +1454,61 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   onConfirm: () => commit(removeDepartmentFromBuilding(project, activeFloor.id, dept.id)),
                 });
               }}
-              onAddFloorDevice={(kind, type) => {
-                const res = addBuildingDevice(project, {
-                  kind,
-                  deviceType: type,
-                  scope: 'floor',
-                  floorId: activeFloor.id,
-                  x: 420,
-                  y: 320,
-                });
-                commit(res.project);
-                setSelectedPlacementId(res.placement.id);
-                setInspectorTab('props');
-                flash('ok', `Added ${res.placement.label} to ${activeFloor.name} IDF.`);
-              }}
+              onOpenStructuralConnect={() => setStructuralConnectOpen(true)}
+              onRequestRemoveStructuralLink={handleRequestRemoveStructuralLink}
               onSelectPlacement={(id) => {
                 setSelectedPlacementId(id);
                 setInspectorTab('props');
               }}
-              onOpenTopology={() => setActiveView('topology')}
+              onOpenConnections={() => setActiveView('connections')}
               onJumpToIssue={jumpToIssue}
             />
           )}
 
-          {(activeView === 'department' || activeView === 'server-room') && (
-            <div className="flex-1 flex min-h-0 overflow-hidden relative">
-              {showUnifiedPalette && (
+          {(activeView === 'department' || activeView === 'server-room' || activeView === 'integrated-simulator') && (
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {activeView === 'integrated-simulator' && (
+                <div className="px-3 py-1.5 border-b border-sky-500/35 bg-sky-500/10 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold uppercase tracking-wider">
+                      Integrated Simulator
+                    </span>
+                    <span className="font-semibold text-[var(--nl-text-primary)]">{project.name}</span>
+                    <span className="text-[var(--nl-text-muted)]">·</span>
+                    <span className="text-[var(--nl-text-secondary)]">
+                      {integratedSimScope === 'server-room'
+                        ? project.serverRoom?.name || 'Central Server Room'
+                        : integratedSimScope === 'floor'
+                        ? `${activeFloor?.name || 'Floor'} (IDF / Backbone)`
+                        : `${activeFloor?.name || 'Floor'} → ${activeDept?.name || 'Department'}`}
+                    </span>
+                    {integratedSimScope === 'department' && activeDept && (
+                      <span className="font-mono text-[10px] text-sky-400">
+                        ({activeDept.widthMeters ?? 20}m × {activeDept.heightMeters ?? 15}m)
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveView(
+                          integratedSimScope === 'server-room'
+                            ? 'server-room'
+                            : integratedSimScope === 'floor'
+                            ? 'floor-view'
+                            : 'department'
+                        )
+                      }
+                      className="px-2 py-0.5 rounded border border-[var(--nl-border)] bg-[var(--nl-bg-surface)] text-[10px] font-semibold hover:border-sky-500"
+                    >
+                      ← Back to Office Builder
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex-1 flex min-h-0 overflow-hidden relative">
+              {activeView === 'integrated-simulator' && showUnifiedPalette && (
                 <div className="hidden md:flex w-56 xl:w-60 shrink-0 min-h-0">
                   <UnifiedDevicePanel
                     onAddDevice={(item) => {
@@ -1383,9 +1517,9 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                       const res = addBuildingDevice(project, {
                         kind: item.kind,
                         deviceType: item.type,
-                        scope: activeView === 'server-room' ? 'server-room' : 'department',
-                        floorId: activeFloor?.id,
-                        departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                        scope: integratedSimScope,
+                        floorId: integratedSimScope === 'server-room' ? undefined : activeFloor?.id,
+                        departmentId: integratedSimScope === 'department' ? activeDept?.id : undefined,
                         x: baseX,
                         y: baseY,
                         label: item.defaultLabel,
@@ -1393,33 +1527,53 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                       commit(res.project, true, 'full');
                       setSelectedPlacementId(res.placement.id);
                       setInspectorTab('props');
-                      flash('ok', `Added ${res.placement.label} to workspace.`);
+                      flash('ok', `Added ${res.placement.label} to Integrated Simulator.`);
                     }}
                     onCloseMobile={() => setShowUnifiedPalette(false)}
                   />
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => setShowUnifiedPalette((v) => !v)}
-                title={showUnifiedPalette ? 'Hide Unified Device Panel' : 'Show Unified Device Panel'}
-                className="hidden md:flex items-center justify-center absolute top-1/2 -translate-y-1/2 z-10 w-5 h-16 rounded-r-md border border-l-0 border-[var(--nl-border)] bg-[var(--nl-bg-surface)] text-[10px] font-bold text-[var(--nl-text-muted)] hover:text-sky-400 shadow"
-                style={{ left: showUnifiedPalette ? '14rem' : '0px' }}
-              >
-                {showUnifiedPalette ? '‹' : '›'}
-              </button>
+              {activeView === 'integrated-simulator' && (
+                <button
+                  type="button"
+                  onClick={() => setShowUnifiedPalette((v) => !v)}
+                  title={showUnifiedPalette ? 'Hide Unified Device Panel' : 'Show Unified Device Panel'}
+                  className="hidden md:flex items-center justify-center absolute top-1/2 -translate-y-1/2 z-10 w-5 h-16 rounded-r-md border border-l-0 border-[var(--nl-border)] bg-[var(--nl-bg-surface)] text-[10px] font-bold text-[var(--nl-text-muted)] hover:text-sky-400 shadow"
+                  style={{ left: showUnifiedPalette ? '14rem' : '0px' }}
+                >
+                  {showUnifiedPalette ? '‹' : '›'}
+                </button>
+              )}
               <OfficeDepartmentCanvas
                 project={project}
-                mode={activeView === 'server-room' ? 'server-room' : 'department'}
+                mode={
+                  activeView === 'server-room' ||
+                  (activeView === 'integrated-simulator' && integratedSimScope === 'server-room')
+                    ? 'server-room'
+                    : 'department'
+                }
                 deptSubView={deptSubView}
                 onChangeDeptSubView={setDeptSubView}
-                department={activeView === 'department' ? activeDept : undefined}
+                department={
+                  activeView === 'department' ||
+                  (activeView === 'integrated-simulator' && integratedSimScope === 'department')
+                    ? activeDept
+                    : undefined
+                }
                 rooms={scopedCanvasRooms}
                 equipment={scopedCanvasEquipment}
                 selectedPlacementId={selectedPlacementId}
                 selectedRoomId={selectedRoomId}
                 selectedWallId={selectedWallId}
                 unifiedMode={true}
+                layoutOnly={activeView === 'department' || activeView === 'server-room'}
+                onOpenIntegratedSimulator={() =>
+                  openIntegratedSimulator(
+                    activeFloor?.id,
+                    activeView === 'department' ? activeDept?.id : undefined,
+                    activeView === 'server-room' ? 'server-room' : 'department'
+                  )
+                }
                 onOpenCrossConnect={() =>
                   openConnectModal(
                     selectedPlacement?.deviceRefId &&
@@ -1463,12 +1617,18 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
               onMoveRoom={(id, x, y) => updateRoom(id, (r) => ({ ...r, x, y }))}
               onResizeRoom={(id, width, height) => updateRoom(id, (r) => ({ ...r, width, height }))}
               onAddDevice={(kind: OfficeEquipmentKind, type: DeviceType | CctvDeviceType | OfficeInfraDeviceType, x: number, y: number, label?: string) => {
+                const targetScope =
+                  activeView === 'integrated-simulator'
+                    ? integratedSimScope
+                    : activeView === 'server-room'
+                    ? 'server-room'
+                    : 'department';
                 const res = addBuildingDevice(project, {
                   kind,
                   deviceType: type,
-                  scope: activeView === 'server-room' ? 'server-room' : 'department',
-                  floorId: activeFloor?.id,
-                  departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                  scope: targetScope,
+                  floorId: targetScope === 'server-room' ? undefined : activeFloor?.id,
+                  departmentId: targetScope === 'department' ? activeDept?.id : undefined,
                   x,
                   y,
                   label,
@@ -1478,20 +1638,23 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                 setInspectorTab('props');
               }}
               onAddRoom={(name) => {
+                const isServerRoomTarget =
+                  activeView === 'server-room' ||
+                  (activeView === 'integrated-simulator' && integratedSimScope === 'server-room');
                 const newRoom: OfficeRoom = {
                   id: `rm_${Date.now().toString(36)}`,
                   name,
-                  roomType: activeView === 'server-room' ? 'server-room' : 'custom',
-                  floorId: activeFloor?.id,
-                  departmentId: activeView === 'department' ? activeDept?.id : undefined,
+                  roomType: isServerRoomTarget ? 'server-room' : 'custom',
+                  floorId: isServerRoomTarget ? undefined : activeFloor?.id,
+                  departmentId: isServerRoomTarget ? undefined : activeDept?.id,
                   x: 80 + scopedCanvasRooms.length * 30,
                   y: 80 + scopedCanvasRooms.length * 25,
                   width: 240,
                   height: 160,
-                  color: activeView === 'server-room' ? '#ef4444' : activeDept?.color || '#0ea5e9',
+                  color: isServerRoomTarget ? '#ef4444' : activeDept?.color || '#0ea5e9',
                   openings: [{ id: `op_${Date.now()}`, kind: 'door', wall: 'bottom', offsetRatio: 0.5, widthPx: 40 }],
                 };
-                if (activeView === 'server-room' && project.serverRoom) {
+                if (isServerRoomTarget && project.serverRoom) {
                   commit({
                     ...project,
                     serverRoom: {
@@ -1565,7 +1728,8 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   ),
                 }, true, 'layout');
               }}
-            />
+              />
+              </div>
             </div>
           )}
 
@@ -2189,50 +2353,48 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
                   </div>
                 )}
 
-                {/* Deep-link Simulators */}
-                <div className="pt-3 border-t border-[var(--nl-border)] space-y-1.5">
+                {/* Unified Integrated Simulator Launcher */}
+                <div className="pt-3 border-t border-[var(--nl-border)] space-y-2">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--nl-text-muted)]">
-                    Launch Integrated Simulators
+                    Launch Integrated Simulator
+                  </div>
+                  <div className="text-[10px] text-[var(--nl-text-secondary)]">
+                    Context:{' '}
+                    <span className="font-semibold text-[var(--nl-text-primary)]">
+                      {activeView === 'server-room'
+                        ? project.serverRoom?.name || 'Central Server Room'
+                        : activeView === 'floor-view'
+                        ? `${activeFloor?.name || 'Floor'} (IDF)`
+                        : activeDept
+                        ? `${activeFloor?.name || 'Floor'} / ${activeDept.name}`
+                        : project.name}
+                    </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
-                      void flushSave().then(() =>
-                        onOpenNetworkSimulator({
-                          floorId: activeFloor?.id,
-                          departmentId: activeDept?.id,
-                          subView: 'network',
-                        })
+                      openIntegratedSimulator(
+                        activeFloor?.id,
+                        activeView === 'server-room' || activeView === 'floor-view'
+                          ? undefined
+                          : activeDept?.id,
+                        activeView === 'server-room'
+                          ? 'server-room'
+                          : activeView === 'floor-view'
+                          ? 'floor'
+                          : 'department'
                       );
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-sky-500 text-[11px] font-medium flex items-center justify-between"
+                    className="w-full px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow"
                   >
-                    <span className="flex items-center gap-1.5"><Network className="w-3.5 h-3.5 text-sky-400" /> Network Simulator</span>
-                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                    <Play className="w-3.5 h-3.5" /> OPEN INTEGRATED SIMULATOR
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      void flushSave().then(() =>
-                        onOpenCctvLab({
-                          floorId: activeFloor?.id,
-                          departmentId: activeDept?.id,
-                          subView: 'cctv',
-                        })
-                      );
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
+                    onClick={() => setStructuralConnectOpen(true)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:border-emerald-400 text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <span className="flex items-center gap-1.5"><Camera className="w-3.5 h-3.5 text-teal-400" /> CCTV Simulator Lab</span>
-                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenControlRoom}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] hover:border-teal-500 text-[11px] font-medium flex items-center justify-between"
-                  >
-                    <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-teal-400" /> Standalone Control Room</span>
-                    <ExternalLink className="w-3 h-3 text-[var(--nl-text-muted)]" />
+                    <GitBranch className="w-3.5 h-3.5" /> Connect Depts / Floors
                   </button>
                   {onOpenChallenges && (
                     <button
@@ -2357,7 +2519,7 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
         onClose={() => setReportOpen(false)}
       />
 
-      {/* Reusable Cross-Department / Cross-System Connect Modal */}
+      {/* Reusable Cross-Department / Cross-System Device Connect Modal */}
       <UnifiedConnectModal
         open={connectModalOpen}
         project={project}
@@ -2365,6 +2527,17 @@ export const VirtualOfficeBuilderView: React.FC<VirtualOfficeBuilderViewProps> =
         onClose={() => setConnectModalOpen(false)}
         onConnected={(nextProj, summary) => {
           commit(nextProj, true, 'connections');
+          flash('ok', summary);
+        }}
+      />
+
+      {/* Builder-Level Structural Department / Floor Connection Modal */}
+      <StructuralConnectModal
+        isOpen={structuralConnectOpen}
+        project={project}
+        onClose={() => setStructuralConnectOpen(false)}
+        onConnected={(nextProj, summary) => {
+          commit(nextProj, true, 'layout');
           flash('ok', summary);
         }}
       />

@@ -103,6 +103,7 @@ export type OfficeMainView =
   | 'global-office'
   | 'floor-view'
   | 'department'
+  | 'integrated-simulator'
   | 'topology'
   | 'connections'
   | 'inventory'
@@ -112,6 +113,29 @@ export type OfficeMainView =
   | 'ai-engineer'
   | 'cctv-control'
   | 'it-tools';
+
+export type OfficeStructuralLinkKind = 'inter-department' | 'inter-floor' | 'server-room-uplink';
+export type OfficeStructuralEndpointType = 'department' | 'floor' | 'server-room';
+
+/**
+ * Building-level infrastructure relationship between departments, floors, and the server room.
+ * Strictly separate from simulated device-to-device connections — does NOT grant network reachability.
+ */
+export interface OfficeStructuralLink {
+  id: string;
+  label?: string;
+  linkKind: OfficeStructuralLinkKind;
+  medium: 'fiber' | 'ethernet' | 'wireless-bridge' | 'conduit';
+  sourceType: OfficeStructuralEndpointType;
+  sourceFloorId?: string;
+  sourceDepartmentId?: string;
+  targetType: OfficeStructuralEndpointType;
+  targetFloorId?: string;
+  targetDepartmentId?: string;
+  status: 'planned' | 'provisioned' | 'disabled';
+  notes?: string;
+  createdAt: number;
+}
 
 export interface OfficeCrossSystemLink {
   id: string;
@@ -408,6 +432,8 @@ export interface VirtualOfficeProject {
   cctvTopology: CctvTopologyState;
   /** Persistent cross-system links bridging CCTV PoE/NVR/IP-Camera ↔ Network switches/routers/core */
   crossSystemLinks?: OfficeCrossSystemLink[];
+  /** Building-level structural relationships (separate from actual device-to-device connections) */
+  structuralLinks?: OfficeStructuralLink[];
   vlanPlan: Array<{
     id: number;
     name: string;

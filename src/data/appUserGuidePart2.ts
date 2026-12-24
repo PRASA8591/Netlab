@@ -103,8 +103,8 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
       si: 'ප්‍රශ්නාවලි (වර්ග 6), ලකුණු, ප්‍රගතිය සහ සහතික',
     },
     whatItDoes: {
-      en: 'QuizRunner supports 6 question types: MCQ, True/False, Fill-in-the-Blank, IP Addressing, Subnetting, and Practical scenarios, with instant bilingual explanations. Admin-managed custom quizzes are graded server-side via POST /api/quiz/grade so answer keys stay hidden in /quizKeys. Tracks completed lessons, streaks, XP, and certificates.',
-      si: 'QuizRunner ප්‍රශ්න වර්ග 6ක් සඳහා සහය දක්වයි: MCQ, True/False, Fill-in-the-Blank, IP Addressing, Subnetting සහ Practical. Admin විසින් සකසන ලද quizzes POST /api/quiz/grade හරහා සේවාදායකයෙන් පරීක්ෂා කෙරේ. පාඩම් ප්‍රගතිය, streaks, XP සහ සහතික සටහන් කරයි.',
+      en: 'QuizRunner supports 6 question types: MCQ, True/False, Fill-in-the-Blank, IP Addressing, Subnetting, and Practical scenarios, with instant bilingual explanations. Custom quizzes are graded securely on the server. Tracks completed lessons, streaks, XP, and certificates.',
+      si: 'QuizRunner ප්‍රශ්න වර්ග 6ක් සඳහා සහය දක්වයි: MCQ, True/False, Fill-in-the-Blank, IP Addressing, Subnetting සහ Practical. අමතර quizzes සේවාදායකයෙන් ආරක්ෂිතව පරීක්ෂා කෙරේ. පාඩම් ප්‍රගතිය, streaks, XP සහ සහතික සටහන් කරයි.',
     },
     whyUseful: {
       en: 'Gives honest, tamper-resistant scoring and immediate explanations so mistakes turn into clear understanding.',
@@ -332,155 +332,11 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
     },
   },
 
-  // ─── 1.7 ADMIN DASHBOARD (29–31) — CLEARLY ADMIN ONLY ──────────────────────────
-  {
-    id: 'admin-overview-rbac',
-    module: 'admin',
-    number: 29,
-    adminOnly: true,
-    title: {
-      en: 'Admin & Super Admin Console Overview (Authorized Personnel Only)',
-      si: 'Admin සහ Super Admin පාලන පුවරුව (බලයලත් පරිපාලකයින්ට පමණි)',
-    },
-    whatItDoes: {
-      en: 'Protected administrative console (/admin/*) enforced by server-signed Firebase Custom Claims (admin: true, superAdmin: true)—never editable client fields. Normal students CANNOT access these routes. Includes 12 sections: Overview (with Admin SDK health diagnostics), Users, Role Management*, Courses, Lessons, Quizzes, Student Analytics, Certificates, Announcements, Reports, Audit Logs*, and Admin Settings* (*Super Admin only).',
-      si: 'සේවාදායකයෙන් අත්සන් කළ Firebase Custom Claims (admin: true, superAdmin: true) මගින් පමණක් ආරක්ෂා කළ පාලන පුවරුවකි (/admin/*). සාමාන්‍ය ශිෂ්‍යයින්ට මෙයට ප්‍රවේශ විය නොහැක. කොටස් 12ක් ඇත: Overview, Users, Role Management*, Courses, Lessons, Quizzes, Student Analytics, Certificates, Announcements, Reports, Audit Logs* සහ Admin Settings* (*Super Admin පමණි).',
-    },
-    whyUseful: {
-      en: 'Allows educators and platform administrators to maintain Academy content, monitor student completion, verify certificates, and audit privileged actions safely.',
-      si: 'Academy අන්තර්ගතය යාවත්කාලීන කිරීමට, ශිෂ්‍ය ප්‍රගතිය බැලීමට, සහතික තහවුරු කිරීමට සහ ආරක්ෂිතව පාලනය කිරීමට උපකාරී වේ.',
-    },
-    whereToFind: {
-      en: 'Visible ONLY to authorized Admins in the Top Navbar ("Admin" / "Super Admin") → /admin.',
-      si: 'බලයලත් පරිපාලකයින්ට පමණක් ඉහළ Navbar හි ("Admin" / "Super Admin") දිස්වේ → /admin.',
-    },
-    steps: {
-      en: [
-        'Sign in using an account granted server-signed Admin or Super Admin Custom Claims.',
-        'Click "Admin" or "Super Admin" in the top Navbar.',
-        'Check the Overview tab to confirm Admin SDK, Auth Verification, and Firestore reachability status.',
-        'Confirm important administrative actions in the AdminConfirmModal popup before they execute.',
-      ],
-      si: [
-        'Admin හෝ Super Admin Custom Claims ඇති ගිණුමකින් Sign In වන්න.',
-        'ඉහළ Navbar හි "Admin" හෝ "Super Admin" ක්ලික් කරන්න.',
-        'Admin SDK, Auth සහ Firestore තත්ත්වය Overview ටැබයෙන් පරීක්ෂා කරන්න.',
-        'වැදගත් වෙනස්කම් ක්‍රියාත්මක කිරීමට පෙර AdminConfirmModal පොප්-අප් එක තහවුරු කරන්න.',
-      ],
-    },
-    example: {
-      en: 'Normal Admin clicks Users to view and support student accounts; Super Admin alone can access Role Management, Audit Logs, and Admin Settings.',
-      si: 'සාමාන්‍ය Admin හට Users හරහා ශිෂ්‍ය ගිණුම් කළමනාකරණය කළ හැකි අතර Role Management, Audit Logs සහ Admin Settings Super Admin හට පමණක් විවෘත වේ.',
-    },
-    tips: {
-      en: [
-        'If a newly promoted Admin does not see the button yet, sign out and sign back in to refresh ID token claims.',
-      ],
-      si: [
-        'නව Admin බලතල ලැබුණු පසු බොත්තම නොපෙනේ නම්, ID token අලුත් කිරීමට Sign Out වී නැවත Sign In වන්න.',
-      ],
-    },
-  },
-  {
-    id: 'admin-content-certs',
-    module: 'admin',
-    number: 30,
-    adminOnly: true,
-    title: {
-      en: 'Managing Courses, Lessons, Quizzes, Students & Certificates',
-      si: 'පාඨමාලා, පාඩම්, ප්‍රශ්නාවලි, ශිෂ්‍යයින් සහ සහතික කළමනාකරණය',
-    },
-    whatItDoes: {
-      en: 'AdminContentManager lets Admins create/edit/publish/unpublish Courses, Lessons, and Managed Quizzes (answer keys saved strictly in server/admin-only /quizKeys). Student Analytics tracks completions and quiz attempts, while Certificates includes verification code lookup.',
-      si: 'AdminContentManager මගින් Courses, Lessons සහ Quizzes සෑදීම/සංස්කරණය/ප්‍රකාශයට පත් කිරීම කළ හැක (පිළිතුරු /quizKeys හි ආරක්ෂිතව තබයි). Student Analytics සහ Certificates lookup ද ඇත.',
-    },
-    whyUseful: {
-      en: 'Keeps built-in curriculum intact while letting instructors add or override bilingual courses safely.',
-      si: 'මුල් පාඨමාලා නොවෙනස්ව තබාගනිමින් නව ද්විභාෂා පාඨමාලා හෝ පාඩම් ආරක්ෂිතව එක් කළ හැක.',
-    },
-    whereToFind: {
-      en: 'Admin Dashboard → Courses, Lessons, Quizzes, Student Analytics, Certificates, Reports.',
-      si: 'Admin Dashboard → Courses, Lessons, Quizzes, Student Analytics, Certificates, Reports.',
-    },
-    steps: {
-      en: [
-        'Open Courses, Lessons, or Quizzes to create a new draft or update an existing override.',
-        'Toggle Published when ready for students to view.',
-        'In Certificates, paste a verification code (e.g., PTN-LEVEL1-...) to confirm authenticity.',
-      ],
-      si: [
-        'නව අන්තර්ගතයක් සෑදීමට හෝ යාවත්කාලීන කිරීමට Courses, Lessons හෝ Quizzes විවෘත කරන්න.',
-        'ශිෂ්‍යයින්ට පෙන්වීමට සූදානම් වූ විට Published සක්‍රිය කරන්න.',
-        'සහතිකයක් තහවුරු කිරීමට Certificates හි verification code ඇතුළත් කරන්න.',
-      ],
-    },
-    example: {
-      en: 'Create a draft course with published: false—only Admins preview drafts until toggled to published: true.',
-      si: 'published: false ලෙස draft පාඨමාලාවක් සාදන්න—published: true කරන තෙක් එය පරිපාලකයින්ට පමණක් පෙනේ.',
-    },
-    tips: {
-      en: [
-        'Every delete and role change asks for confirmation in AdminConfirmModal first.',
-      ],
-      si: [
-        'සෑම delete සහ role වෙනසකටම පෙර AdminConfirmModal තහවුරු කිරීම අසනු ලැබේ.',
-      ],
-    },
-  },
-  {
-    id: 'admin-super-only',
-    module: 'admin',
-    number: 31,
-    adminOnly: true,
-    title: {
-      en: 'Super Admin Controls: Roles, Announcements, Audit Logs & Settings',
-      si: 'Super Admin පාලන: Roles, Announcements, Audit Logs සහ Settings',
-    },
-    whatItDoes: {
-      en: 'Strictly restricted to Super Admins: promote/revoke Admin roles (self-demotion blocked), disable/delete user accounts, publish global Dashboard Announcements, inspect immutable server-written Audit Logs, and update system settings (e.g., allowing new registrations).',
-      si: 'Super Admin වරුන්ට පමණක් සීමා වේ: Admin භූමිකා පිරිනැමීම/ඉවත් කිරීම, ගිණුම් disable/delete කිරීම, Dashboard නිවේදන පළ කිරීම, Audit Logs පරීක්ෂා කිරීම සහ system settings යාවත්කාලීන කිරීම.',
-    },
-    whyUseful: {
-      en: 'Guarantees least-privilege governance and a permanent tamper-proof trail for every sensitive admin action.',
-      si: 'සෑම වැදගත් පරිපාලන ක්‍රියාවකටම ආරක්ෂිත වාර්තාවක් සහ වගකීමක් සහතික කරයි.',
-    },
-    whereToFind: {
-      en: 'Admin Dashboard (Super Admin only) → Role Management, Announcements, Audit Logs, Admin Settings.',
-      si: 'Admin Dashboard (Super Admin පමණි) → Role Management, Announcements, Audit Logs, Admin Settings.',
-    },
-    steps: {
-      en: [
-        'Open Role Management to promote a verified user to Admin or revoke privileges.',
-        'Open Announcements to broadcast maintenance or new course notices to all Dashboards.',
-        'Open Audit Logs to review who performed privileged actions and when.',
-        'Open Admin Settings to configure runtime settings like new user registration availability.',
-      ],
-      si: [
-        'පරිශීලකයෙකු Admin කිරීමට හෝ ඉවත් කිරීමට Role Management විවෘත කරන්න.',
-        'සියලුම Dashboards වෙත දැනුම්දීම් යැවීමට Announcements භාවිතා කරන්න.',
-        'පරිපාලන ක්‍රියා ඉතිහාසය බැලීමට Audit Logs විවෘත කරන්න.',
-        'ලියාපදිංචිය වැනි සැකසුම් වෙනස් කිරීමට Admin Settings භාවිතා කරන්න.',
-      ],
-    },
-    example: {
-      en: 'Temporarily turn off new registrations in Admin Settings during scheduled maintenance, then review the entry in Audit Logs.',
-      si: 'නඩත්තු කාලයකදී Admin Settings හි නව ලියාපදිංචිය නවතා Audit Logs හි සටහන පරීක්ෂා කරන්න.',
-    },
-    tips: {
-      en: [
-        'Audit logs are strictly read-only from the browser—only the server Admin SDK can write them.',
-      ],
-      si: [
-        'Audit logs වෙත ලිවිය හැක්කේ සේවාදායකයේ Admin SDK එකට පමණි.',
-      ],
-    },
-  },
-
-  // ─── 1.8 ACCOUNT, EMAIL OTP, PROFILE & HELP (32–34) ───────────────────────────
+  // ─── 1.7 ACCOUNT, EMAIL OTP, PROFILE & HELP (29–31) ───────────────────────────
   {
     id: 'acct-otp-auth',
     module: 'account',
-    number: 32,
+    number: 29,
     diagram: 'otp-flow',
     title: {
       en: 'Registration, Email OTP Verification, Login & Password Reset',
@@ -528,7 +384,7 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
   {
     id: 'acct-profile-settings',
     module: 'account',
-    number: 33,
+    number: 30,
     title: {
       en: 'Profile Modal, Language Persistence, Theme & Logout',
       si: 'Profile Modal, භාෂාව, තේමාව සහ Sign Out',
@@ -575,7 +431,7 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
   {
     id: 'acct-errors-help',
     module: 'account',
-    number: 34,
+    number: 31,
     title: {
       en: 'Common Error Messages, Offline Handling & Support',
       si: 'පොදු දෝෂ පණිවිඩ, Offline හැසිරවීම සහ සහාය',
@@ -585,7 +441,7 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
       si: 'අන්තර්ජාලය විසන්ධි වූ විට, Firestore අවසර දෝෂ, OTP සීමාවන් හෝ server වින්‍යාස ගැටළු වලදී දිස්වන පණිවිඩ පැහැදිලි කරයි.',
     },
     whyUseful: {
-      en: 'Helps learners and administrators quickly resolve issues without losing unsaved work.',
+      en: 'Helps learners quickly resolve issues without losing unsaved work.',
       si: 'සුරැකි නැති වැඩ නැති නොකර ගැටළු ඉක්මනින් විසඳාගැනීමට උපකාරී වේ.',
     },
     whereToFind: {
@@ -595,9 +451,9 @@ export const APP_GUIDE_PART_2: AppGuideSection[] = [
     steps: {
       en: [
         '"Offline" banner: Keep designing—your work autosaves locally. Click Retry Cloud Sync once back online.',
-        '"Permission denied": Verify you are signed into the owner account and latest firestore.rules are deployed.',
+        '"Permission denied": Verify you are signed into the owner account and reconnect if your session expired.',
         '"Cooldown active / Rate limited" (OTP): Wait for the countdown timer before clicking Resend.',
-        '"Service unavailable (503)" on OTP/Admin routes: Server environment variables (e.g., FIREBASE_SERVICE_ACCOUNT_JSON) are missing on the host.',
+        '"Service unavailable (503)" on OTP routes: The email verification service is temporarily unavailable. Try again shortly.',
       ],
       si: [
         '"Offline" දැනුම්දීම: ඔබේ වැඩ local ලෙස autosave වේ. අන්තර්ජාලය ලැබුණු පසු Retry Cloud Sync ක්ලික් කරන්න.',

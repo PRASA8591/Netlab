@@ -82,6 +82,9 @@ interface OfficeDepartmentCanvasProps {
   onRotatePlacement: (id: string) => void;
   /** Shows Network, CCTV & cross-system links simultaneously on the shared floor plan */
   unifiedMode?: boolean;
+  /** When true (Office Builder layout view), only Walls & Rooms can be edited — devices are added via the Integrated Simulator */
+  layoutOnly?: boolean;
+  onOpenIntegratedSimulator?: () => void;
   onOpenCrossConnect?: () => void;
 }
 
@@ -154,6 +157,8 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
   onConnectDevices,
   onRotatePlacement,
   unifiedMode = true,
+  layoutOnly = false,
+  onOpenIntegratedSimulator,
   onOpenCrossConnect,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -198,6 +203,14 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
       setCableSourceId(null);
     }
   }, [deptSubView]);
+
+  useEffect(() => {
+    if (layoutOnly) {
+      setCableMode('off');
+      setCableSourceId(null);
+      setPaletteTab((cur) => (cur === 'wall' || cur === 'room' ? cur : 'wall'));
+    }
+  }, [layoutOnly]);
 
   const ppm = DEPT_PIXELS_PER_METER;
   const boundary = useMemo(
@@ -595,8 +608,8 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
           </div>
         </div>
 
-        {/* Department Layout | Network | CCTV Shared Sub-View Tabs */}
-        {mode === 'department' && onChangeDeptSubView && (
+        {/* Department Layout | Network | CCTV Shared Sub-View Tabs (hidden in unified & layoutOnly modes) */}
+        {!unifiedMode && !layoutOnly && mode === 'department' && onChangeDeptSubView && (
           <div className="flex items-center gap-0.5 rounded-lg border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 shrink-0">
             {(
               [
@@ -622,6 +635,15 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
               );
             })}
           </div>
+        )}
+        {layoutOnly && onOpenIntegratedSimulator && (
+          <button
+            type="button"
+            onClick={onOpenIntegratedSimulator}
+            className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0"
+          >
+            <Network className="w-3.5 h-3.5" /> Open Integrated Simulator
+          </button>
         )}
 
         {/* Canvas Controls */}
@@ -810,22 +832,26 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
         </div>
       </div>
 
-      {/* Categorized Drag-and-Drop Device, Room & Wall Library */}
+      {/* Categorized Drag-and-Drop Layout Toolbar (Builder shows Walls & Room only; Simulator handles devices) */}
       <div className="px-3 py-1.5 border-b border-[var(--nl-border)] bg-[var(--nl-bg-surface-2)]/60 flex items-center gap-2 overflow-x-auto shrink-0">
         <div className="flex items-center rounded-md border border-[var(--nl-border)] bg-[var(--nl-bg-app)] p-0.5 shrink-0">
-          {(
-            [
-              ['wall', 'Walls'],
-              ['room', 'Room'],
-              ['end-user', 'End User'],
-              ['network', 'Network'],
-              ['server', 'Servers'],
-              ['infra', 'Infra'],
-              ['cameras', 'Cameras'],
-              ['recording', 'Recording'],
-              ['cctv-net', 'CCTV Net'],
-              ['cctv-other', 'Other'],
-            ] as Array<[typeof paletteTab, string]>
+          {(layoutOnly
+            ? ([
+                ['wall', 'Walls'],
+                ['room', 'Room'],
+              ] as Array<[typeof paletteTab, string]>)
+            : ([
+                ['wall', 'Walls'],
+                ['room', 'Room'],
+                ['end-user', 'End User'],
+                ['network', 'Network'],
+                ['server', 'Servers'],
+                ['infra', 'Infra'],
+                ['cameras', 'Cameras'],
+                ['recording', 'Recording'],
+                ['cctv-net', 'CCTV Net'],
+                ['cctv-other', 'Other'],
+              ] as Array<[typeof paletteTab, string]>)
           ).map(([id, label]) => (
             <button
               key={id}
@@ -841,6 +867,20 @@ export const OfficeDepartmentCanvas: React.FC<OfficeDepartmentCanvasProps> = ({
             </button>
           ))}
         </div>
+
+        {layoutOnly && paletteTab !== 'wall' && paletteTab !== 'room' && (
+          <span className="text-[11px] text-[var(--nl-text-muted)] whitespace-nowrap">
+            Use <strong>Walls</strong> or <strong>Room</strong> here — add Network &amp; CCTV devices inside the{' '}
+            <button
+              type="button"
+              onClick={onOpenIntegratedSimulator}
+              className="text-sky-400 font-semibold underline"
+            >
+              Integrated Simulator
+            </button>
+            .
+          </span>
+        )}
 
         <div className="flex items-center gap-1.5 flex-nowrap">
           {paletteTab === 'wall' && (

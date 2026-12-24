@@ -12,6 +12,9 @@ import type {
   OfficeConnectionScope,
   OfficeCrossSystemLink,
   OfficeDeviceRef,
+  OfficeStructuralEndpointType,
+  OfficeStructuralLink,
+  OfficeStructuralLinkKind,
   OfficeUnifiedConnectionRecord,
   OfficeUnifiedDeviceRecord,
   VirtualOfficeProject,
@@ -1266,4 +1269,150 @@ export function getCameraNvrStatusMap(
     }
   }
   return result;
+}
+
+// ─── Structural Office Relationships (Builder-Level — separate from Device Links) ───
+
+export interface StructuralEndpointSpec {
+  type: OfficeStructuralEndpointType;
+  floorId?: string;
+  departmentId?: string;
+}
+
+function sameStructuralEndpoint(a: StructuralEndpointSpec, b: StructuralEndpointSpec): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type === 'server-room') return true;
+  if (a.type === 'floor') return a.floorId === b.floorId;
+  return a.departmentId === b.departmentId;
+}
+
+function deriveStructuralLinkKind(
+  src: StructuralEndpointSpec,
+  dst: StructuralEndpointSpec
+): OfficeStructuralLinkKind {
+  if (src.type === 'server-room' || dst.type === 'server-room') return 'server-room-uplink';
+  if (src.type === 'floor' && dst.type === 'floor') return 'inter-floor';
+  if (src.floorId && dst.floorId && src.floorId !== dst.floorId) return 'inter-floor';
+  return 'inter-department';
+}
+
+export function resolveStructuralEndpointLabel(
+  project: VirtualOfficeProject,
+  spec: StructuralEndpointSpec
+): { title: string; floorName: string; departmentName: string } {
+  if (spec.type === 'server-room') {
+    const name = project.serverRoom?.name || 'Central Server Room';
+    return { title: name, floorName: 'Core', departmentName: name };
+  }
+  const fl = (project.floors || []).find((f) => f.id === spec.floorId);
+  if (spec.type === 'floor') {
+    return {
+      title: fl?.name || 'Floor',
+      floorName: fl?.name || 'Floor',
+      departmentName: 'Floor Backbone / IDF',
+    };
+  }
+  const found = findDepartmentById(project, spec.departmentId);
+  const floorName = found?.floor.name || fl?.name || 'Floor';
+  const departmentName = found?.department.name || 'Department';
+  return {
+    title: `${departmentName} (${floorName})`,
+    floorName,
+    departmentName,
+  };
+}
+
+export function addStructuralLink(
+  project: VirtualOfficeProject,
+  source: StructuralEndpointSpec,
+  target: StructuralEndpointSpec,
+  opts?: {
+    medium?: OfficeStructuralLink['medium'];
+    status?: OfficeStructuralLink['status'];
+    label?: string;
+    notes?: string;
+  }
+): { ok: boolean; reason?: string; link?: OfficeStructuralLink; project: VirtualOfficeProject } {
+  const norm = normalizeOfficeProject(project);
+  if (sameStructuralEndpoint(source, target)) {
+    return { ok: false, reason: 'Cannot connect a location to itself.', project: norm };
+  }
+  const existing = norm.structuralLinks || [];
+  const dup = existing.some(
+    (lk) =>
+      (sameStructuralEndpoint(
+        { type: lk.sourceType, floorId: lk.sourceFloorId, departmentId: lk.sourceDepartmentId },
+        source
+      ) &&
+        sameStructuralEndpoint(
+          { type: lk.targetType, floorId: lk.targetFloorId, departmentId: lk.targetDepartmentId },
+          target
+        )) ||
+      (sameStructuralEndpoint(
+        { type: lk.sourceType, floorId: lk.sourceFloorId, departmentId: lk.sourceDepartmentId },
+        target
+      ) &&
+        sameStructuralEndpoint(
+          { type: lk.targetType, floorId: lk.targetFloorId, departmentId: lk.targetDepartmentId },
+          source
+        ))
+  );
+  if (dup) {
+    return {
+      ok: false,
+      reason: 'A structural connection between these two locations already exists.',
+      project: norm,
+    };
+  }
+  const link: OfficeStructuralLink = {
+    id: uid('str'),
+    label: opts?.label?.trim() || undefined,
+    linkKind: deriveStructuralLinkKind(source, target),
+    medium: opts?.medium || 'fiber',
+    sourceType: source.type,
+    sourceFloorId: source.floorId,
+    sourceDepartmentId: source.departmentId,
+    targetType: target.type,
+    targetFloorId: target.floorId,
+    targetDepartmentId: target.departmentId,
+    status: opts?.status || 'provisioned',
+    notes: opts?.notes?.trim() || undefined,
+    createdAt: Date.now(),
+  };
+  return {
+    ok: true,
+    link,
+    project: {
+      ...norm,
+      structuralLinks: [...existing, link],
+      updatedAt: Date.now(),
+    },
+  };
+}
+
+export function updateStructuralLinkStatus(
+  project: VirtualOfficeProject,
+  linkId: string,
+  status: OfficeStructuralLink['status']
+): VirtualOfficeProject {
+  const norm = normalizeOfficeProject(project);
+  return {
+    ...norm,
+    structuralLinks: (norm.structuralLinks || []).map((lk) =>
+      lk.id === linkId ? { ...lk, status } : lk
+    ),
+    updatedAt: Date.now(),
+  };
+}
+
+export function removeStructuralLink(
+  project: VirtualOfficeProject,
+  linkId: string
+): VirtualOfficeProject {
+  const norm = normalizeOfficeProject(project);
+  return {
+    ...norm,
+    structuralLinks: (norm.structuralLinks || []).filter((lk) => lk.id !== linkId),
+    updatedAt: Date.now(),
+  };
 }

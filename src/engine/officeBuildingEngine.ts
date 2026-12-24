@@ -1273,6 +1273,7 @@ export function connectCctvDevicesInOffice(
  */
 export function normalizeOfficeProject(raw: VirtualOfficeProject): VirtualOfficeProject {
   const crossSystemLinks = Array.isArray(raw.crossSystemLinks) ? raw.crossSystemLinks : [];
+  const structuralLinks = Array.isArray(raw.structuralLinks) ? raw.structuralLinks : [];
   if (raw.floors && raw.floors.length > 0 && raw.serverRoom) {
     return {
       ...raw,
@@ -1281,6 +1282,7 @@ export function normalizeOfficeProject(raw: VirtualOfficeProject): VirtualOffice
       cctvArchitecture: raw.cctvArchitecture || 'centralized',
       version: typeof raw.version === 'number' ? raw.version : 1,
       crossSystemLinks,
+      structuralLinks,
       floors: raw.floors.map((fl) => ({
         ...fl,
         departments: (fl.departments || []).map((d) => {
@@ -1466,6 +1468,7 @@ export function createBlankBuildingProject(name = 'New Virtual IT Building'): Vi
     networkTopology: { devices: [], connections: [], groups: [] },
     cctvTopology: { systemMode: 'ip', devices: [], connections: [] },
     crossSystemLinks: [],
+    structuralLinks: [],
     vlanPlan: [
       { id: 10, name: 'General Office', subnet: '192.168.10.0/24', gateway: '192.168.10.1', purpose: 'office' },
       { id: 50, name: 'IP CCTV', subnet: '192.168.50.0/24', gateway: '192.168.50.1', purpose: 'cctv' },
@@ -2009,6 +2012,9 @@ export function removeFloorFromBuilding(
   return {
     ...next,
     floors,
+    structuralLinks: (next.structuralLinks || []).filter(
+      (lk) => lk.sourceFloorId !== floorId && lk.targetFloorId !== floorId
+    ),
     vlanPlan: next.vlanPlan.filter(
       (v) => !v.departmentId || floors.some((f) => f.departments.some((d) => d.id === v.departmentId))
     ),
@@ -2275,6 +2281,9 @@ export function removeDepartmentFromBuilding(
       f.id === floorId
         ? { ...f, departments: f.departments.filter((d) => d.id !== departmentId) }
         : f
+    ),
+    structuralLinks: (next.structuralLinks || []).filter(
+      (lk) => lk.sourceDepartmentId !== departmentId && lk.targetDepartmentId !== departmentId
     ),
     vlanPlan: next.vlanPlan.filter((v) => v.departmentId !== departmentId),
     updatedAt: Date.now(),

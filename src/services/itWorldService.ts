@@ -203,6 +203,7 @@ export function applyOfficeScopePatch(
         networkTopology: incoming.networkTopology,
         cctvTopology: incoming.cctvTopology,
         crossSystemLinks: incoming.crossSystemLinks ?? [],
+        structuralLinks: incoming.structuralLinks ?? next.structuralLinks ?? [],
       };
     } else if (sc === 'layout') {
       next = {
@@ -212,6 +213,7 @@ export function applyOfficeScopePatch(
         rooms: incoming.rooms,
         equipment: incoming.equipment,
         pixelsPerMeter: incoming.pixelsPerMeter,
+        structuralLinks: incoming.structuralLinks ?? next.structuralLinks ?? [],
       };
     } else if (sc === 'equipment') {
       next = {
@@ -422,6 +424,7 @@ export async function saveCloudOfficeProjectComponent(
           patch.networkTopology = baseProj.networkTopology;
           patch.cctvTopology = baseProj.cctvTopology;
           patch.crossSystemLinks = baseProj.crossSystemLinks ?? [];
+          patch.structuralLinks = baseProj.structuralLinks ?? [];
         }
         if (scopes.includes('layout')) {
           patch.floors = baseProj.floors;
@@ -429,6 +432,7 @@ export async function saveCloudOfficeProjectComponent(
           patch.rooms = baseProj.rooms;
           patch.equipment = baseProj.equipment;
           patch.pixelsPerMeter = baseProj.pixelsPerMeter;
+          patch.structuralLinks = baseProj.structuralLinks ?? [];
         } else if (scopes.includes('equipment')) {
           patch.equipment = baseProj.equipment;
         }

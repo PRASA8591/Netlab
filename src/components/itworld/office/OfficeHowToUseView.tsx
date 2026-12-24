@@ -13,7 +13,6 @@ import {
   Lightbulb,
   MapPin,
   Search,
-  Shield,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -62,7 +61,6 @@ interface UnifiedGuideEntry {
   commonMistakes?: { en: string; si: string };
   diagram?: GuideDiagramKind;
   categoryLabel: { en: string; si: string };
-  adminOnly?: boolean;
 }
 
 const ALL_ENTRIES: UnifiedGuideEntry[] = [
@@ -83,7 +81,6 @@ const ALL_ENTRIES: UnifiedGuideEntry[] = [
     diagram: s.diagram,
     categoryLabel:
       APP_GUIDE_MODULES.find((m) => m.id === s.module)?.label || { en: s.module, si: s.module },
-    adminOnly: s.adminOnly,
   })),
   ...OFFICE_USER_GUIDE_SECTIONS.map((s) => ({
     key: `office:${s.id}`,
@@ -451,7 +448,6 @@ export const OfficeHowToUseView: React.FC<OfficeHowToUseViewProps> = ({
                   : 'bg-[var(--nl-bg-app)] text-[var(--nl-text-secondary)] border-[var(--nl-border)] hover:border-sky-500'
               }`}
             >
-              {mod.adminOnly && <Shield className="w-3 h-3 text-amber-400" />}
               <span>{mod.label[lang]}</span>
               <span className="opacity-65 font-mono text-[10px]">{count}</span>
             </button>
@@ -499,7 +495,6 @@ export const OfficeHowToUseView: React.FC<OfficeHowToUseViewProps> = ({
                   {entry.displayNum}
                 </span>
                 <span className="leading-snug flex-1">{entry.title[lang]}</span>
-                {entry.adminOnly && <Shield className="w-3 h-3 text-amber-400 shrink-0 mt-0.5" />}
               </button>
             ))}
             {filteredEntries.length === 0 && (
@@ -522,12 +517,6 @@ export const OfficeHowToUseView: React.FC<OfficeHowToUseViewProps> = ({
                   <span className="text-[11px] text-[var(--nl-text-muted)]">
                     {activeEntry.categoryLabel[lang]}
                   </span>
-                  {activeEntry.adminOnly && (
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-500 flex items-center gap-1">
-                      <Shield className="w-3 h-3" />
-                      {isSi ? 'පරිපාලකයින්ට පමණි' : 'Admin Only'}
-                    </span>
-                  )}
                 </div>
                 {activeModuleMeta?.targetView && onNavigate && (
                   <button
